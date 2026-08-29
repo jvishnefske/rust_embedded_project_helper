@@ -829,6 +829,69 @@ before anything is hashed.
 So the matrix's first find was a flaw in its own comparison rather than in the
 system. That is worth writing down as what it was.
 
+## What the model can and cannot say
+
+Four questions worth answering precisely, because the difference between
+"declarable" and "generated" is where a modelling tool misleads you.
+
+**State machines — yes, fully.** Table-based, event-triggered, with guards and
+actions as expressions, validated for unreachable rows, unreachable states and
+dropped events, and generated as a lookup rather than a search.
+
+**Pure functions — generated, but not callable from the model.** A named
+equation becomes an `#[inline] pub fn`, rendered in Rust, C and Python. What
+you cannot yet do is *use* one: the expression language's function set is
+closed to the C/Python intersection, so a guard cannot call `disc_area(r)`.
+Equations are leaves. Composition is the clearest missing feature here.
+
+**One signal on several transports — declarable, not fanned out.** An `i32`
+on CAN, serial and UDP multicast at once is expressed as three channels sharing
+a message type, one publisher, three transports. That validates, and each gets
+its own generated module with its own endpoint, its own payload ceiling and its
+own QoS check — the CAN one is refused if the message will not fit a frame, the
+UDP one if the channel demands reliability.
+
+What the model does *not* have is the idea that those three are **one signal**.
+They are three independent channels that happen to share a type, nothing checks
+they stay in step, and no generated node sends one value to all three — the
+device publishes its telemetry on one channel, and a mesh node publishes to one
+destination. Both are now reported (`fan-out-is-not-one-signal`,
+`fan-out-not-generated`) rather than left to be discovered, because a model that
+accepts something looks like a model that supports it.
+
+**Multi-input blocks and update rate — now checked, having been silent.** The
+generated `step()` runs every block exactly once per call, so a block diagram
+here is single-rate by construction. That was true before and unstated, which
+made this possible:
+
+```
+sensor   (100 Hz) ─┐
+                   ├─> Sub ─> ...
+setpoint  (10 Hz) ─┘
+```
+
+Well-formed as a graph. It resolves, schedules, compiles, and produces numbers
+in which one operand is nine steps stale. Nothing said so.
+
+A block may now declare `rate_hz`; rates propagate to whatever they drive, and
+a block whose inputs arrive at two different rates is an **error**, named at the
+block with both rates and both paths:
+
+```
+ERROR: rate-mismatch: err: inputs arrive at different rates (10 Hz via
+setpoint -> b; 100 Hz via sensor -> a). The generated step() runs every block
+once per call, so the slower operand would be stale and the arithmetic would
+mean nothing. Split the model, or resample before combining them.
+```
+
+Refused at generation rather than reported, on the same reasoning as an
+algebraic loop: the alternative is a plausible wrong answer. A model that
+declares no rates is unaffected — silence is not a contradiction.
+
+Still absent, and honestly so: there is no rate-transition block, no task
+partitioning, and no multi-rate schedule. The check tells you the model needs
+splitting; it does not split it.
+
 ## Status (MBSE core)
 
 Early. The core, traceability and validation work and are tested; there is no

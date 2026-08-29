@@ -15,8 +15,12 @@ order and produce a plausible wrong answer.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from model_based.blocks import BlockError, BlockKind
+
+if TYPE_CHECKING:  # pragma: no cover
+    from model_based.findings import Finding
 
 
 class GraphError(ValueError):
@@ -28,6 +32,10 @@ class BlockInstance:
     id: str
     kind: str
     params: dict[str, float] = field(default_factory=dict)
+    #: How often this block runs, when the model says. Optional because most
+    #: blocks inherit it from whatever drives them; see `rates` below for what
+    #: happens when two answers meet at one input.
+    rate_hz: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,3 +179,88 @@ def schedule(graph: BlockGraph, kinds: dict[str, BlockKind]) -> list[str]:
             "feedthrough; break it with a stateful block (e.g. UnitDelay)."
         )
     return scheduled
+
+
+# --------------------------------------------------------------------------
+# Rates
+# --------------------------------------------------------------------------
+#
+# The generated `step()` runs every block EXACTLY ONCE per call, so a block
+# diagram here is single-rate by construction. That is a real constraint and it
+# was, until now, an unstated one: a model could give two blocks different
+# rates and the generator would quietly run them at the same one.
+#
+# A multi-input block is where this stops being academic. Wire a 100 Hz sensor
+# and a 10 Hz setpoint into a Sum and the arithmetic is meaningless -- one
+# operand is nine steps stale -- but nothing about the graph is malformed, it
+# compiles, and it produces numbers. That is the worst failure a modelling tool
+# can have, so it is reported here rather than discovered on a bench.
+
+
+def rates(
+    graph: BlockGraph, kinds: dict[str, BlockKind]
+) -> tuple[dict[str, float | None], list["Finding"]]:
+    """Propagates declared rates through the graph and reports contradictions.
+
+    A block's rate is the rate of whatever drives it. A block with no driver
+    and no declared rate has no rate -- which is not an error, it is a model
+    that has not said, and everything downstream of it stays unsaid too.
+
+    Returns the rate of each block's output, and the findings.
+    """
+    from model_based.findings import Finding, sort_findings
+
+    findings: list[Finding] = []
+    declared = {b.id: b.rate_hz for b in graph.blocks}
+    for block_id, rate in declared.items():
+        if rate is not None and rate <= 0:
+            findings.append(Finding(
+                "ERROR", "bad-rate", block_id,
+                f"a rate of {rate} Hz is not a rate",
+            ))
+
+    sources: dict[str, list[tuple[str, str]]] = {b.id: [] for b in graph.blocks}
+    for conn in graph.connections:
+        if conn.source.block is not None and conn.target.block is not None:
+            sources[conn.target.block].append((conn.source.block, conn.target.port))
+
+    resolved: dict[str, float | None] = {}
+    for block_id in schedule(graph, kinds):
+        upstream: dict[float, list[str]] = {}
+        for source_id, port in sources[block_id]:
+            rate = resolved.get(source_id)
+            if rate is not None:
+                upstream.setdefault(rate, []).append(f"{source_id} -> {port}")
+
+        own = declared.get(block_id)
+        if len(upstream) > 1:
+            described = "; ".join(
+                f"{rate:g} Hz via {', '.join(paths)}"
+                for rate, paths in sorted(upstream.items())
+            )
+            findings.append(Finding(
+                "ERROR", "rate-mismatch", block_id,
+                f"inputs arrive at different rates ({described}). The generated "
+                "step() runs every block once per call, so the slower operand "
+                "would be stale and the arithmetic would mean nothing. Split "
+                "the model, or resample before combining them.",
+            ))
+        inherited = next(iter(upstream), None) if len(upstream) == 1 else None
+
+        if own is not None and inherited is not None and own != inherited:
+            findings.append(Finding(
+                "ERROR", "rate-conflict", block_id,
+                f"declares {own:g} Hz but is driven at {inherited:g} Hz; one "
+                "block cannot run at two rates in a single-rate schedule",
+            ))
+        resolved[block_id] = own if own is not None else inherited
+
+    stated = {rate for rate in resolved.values() if rate is not None}
+    if len(stated) > 1 and not any(f.code == "rate-mismatch" for f in findings):
+        findings.append(Finding(
+            "WARNING", "multi-rate-model", graph.name,
+            f"blocks run at {', '.join(f'{r:g}' for r in sorted(stated))} Hz, but "
+            "the generated schedule has one rate; nothing here resamples between "
+            "them",
+        ))
+    return resolved, sort_findings(findings)

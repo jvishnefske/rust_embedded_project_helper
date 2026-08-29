@@ -134,3 +134,90 @@ class TestResolve(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRates(unittest.TestCase):
+    """A block diagram here is single-rate, and that has to be said out loud.
+
+    The generated `step()` runs every block once per call. Wiring a fast signal
+    and a slow one into the same block is therefore meaningless -- one operand
+    is stale -- and it is also perfectly well-formed as a graph: it resolves,
+    it schedules, it compiles, and it produces numbers. Numbers get believed,
+    so this is the one class of error worth refusing rather than reporting.
+    """
+
+    def build(self, fast=100, slow=10):
+        from model_based.graph import BlockInstance
+
+        def conn(sb, sp, tb, tp):
+            return Connection(Endpoint(sb, sp), Endpoint(tb, tp))
+
+        return BlockGraph(
+            name="mixed", inputs=["fast", "slow"], outputs=["y"],
+            blocks=[
+                BlockInstance("sensor", "Gain", {"k": 1.0}, rate_hz=fast),
+                BlockInstance("setpoint", "Gain", {"k": 1.0}, rate_hz=slow),
+                BlockInstance("err", "Sub"),
+            ],
+            connections=[
+                conn(None, "fast", "sensor", "u"), conn(None, "slow", "setpoint", "u"),
+                conn("sensor", "y", "err", "a"), conn("setpoint", "y", "err", "b"),
+                conn("err", "y", None, "y"),
+            ],
+        )
+
+    def rates_of(self, graph):
+        from model_based.blocks import catalogue
+        from model_based.graph import rates, resolve
+
+        return rates(graph, resolve(graph, catalogue()))
+
+    def test_a_rate_propagates_to_whatever_it_drives(self):
+        resolved, findings = self.rates_of(self.build(fast=50, slow=50))
+        self.assertEqual(resolved["err"], 50)
+        self.assertEqual([f.code for f in findings], [])
+
+    def test_inputs_at_different_rates_are_an_error(self):
+        _resolved, findings = self.rates_of(self.build())
+        codes = [f.code for f in findings]
+        self.assertIn("rate-mismatch", codes)
+
+    def test_the_error_names_both_rates_and_both_paths(self):
+        """A report that says 'rates disagree' sends someone back to the model
+        to work out which two."""
+        _resolved, findings = self.rates_of(self.build())
+        message = next(f.message for f in findings if f.code == "rate-mismatch")
+        self.assertIn("10 Hz", message)
+        self.assertIn("100 Hz", message)
+        self.assertIn("sensor -> a", message)
+        self.assertIn("setpoint -> b", message)
+
+    def test_a_block_cannot_declare_a_rate_it_is_not_driven_at(self):
+        from model_based.graph import BlockInstance
+
+        graph = self.build(fast=100, slow=100)
+        graph.blocks[2] = BlockInstance("err", "Sub", {}, rate_hz=25)
+        _resolved, findings = self.rates_of(graph)
+        self.assertIn("rate-conflict", [f.code for f in findings])
+
+    def test_a_model_that_says_nothing_about_rate_is_not_an_error(self):
+        """Most models do not, and silence is not a contradiction."""
+        graph = self.build(fast=None, slow=None)
+        resolved, findings = self.rates_of(graph)
+        self.assertEqual(findings, [])
+        self.assertIsNone(resolved["err"])
+
+    def test_generation_refuses_a_contradicted_rate(self):
+        """Refused rather than reported: the alternative is plausible output."""
+        from model_based.blocks import catalogue
+        from model_based.codegen import generate_lib_rs
+
+        with self.assertRaises(GraphError) as caught:
+            generate_lib_rs(self.build(), catalogue())
+        self.assertIn("stale", str(caught.exception))
+
+    def test_a_single_rate_model_still_generates(self):
+        from model_based.blocks import catalogue
+        from model_based.codegen import generate_lib_rs
+
+        self.assertIn("pub fn step", generate_lib_rs(self.build(fast=20, slow=20), catalogue()))

@@ -44,7 +44,15 @@ from model_based.codegen_expr import generate_equations_rs
 from model_based.codegen_sm import generate_machine_rs
 from model_based.equations import Equation, equation_from_dict, equation_to_dict, validate_equations
 from model_based.findings import Finding, sort_findings
-from model_based.graph import BlockGraph, BlockInstance, Connection, Endpoint
+from model_based.blocks import BlockError
+from model_based.graph import (
+    BlockGraph,
+    BlockInstance,
+    Connection,
+    Endpoint,
+    GraphError,
+    resolve,
+)
 from model_based.statemachine import (
     StateMachine,
     machine_from_dict,
@@ -79,7 +87,8 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         graph = BlockGraph(
             name=blocks.get("name", "blocks"),
             blocks=[
-                BlockInstance(b["id"], b["kind"], dict(b.get("params", {})))
+                BlockInstance(b["id"], b["kind"], dict(b.get("params", {})),
+                              b.get("rate_hz"))
                 for b in blocks.get("blocks", [])
             ],
             connections=[
@@ -119,7 +128,9 @@ def document_to_dict(document: SystemDocument) -> dict[str, Any]:
             "inputs": list(graph.inputs),
             "outputs": list(graph.outputs),
             "blocks": [
-                {"id": b.id, "kind": b.kind, "params": b.params} for b in graph.blocks
+                {"id": b.id, "kind": b.kind, "params": b.params,
+                 **({"rate_hz": b.rate_hz} if b.rate_hz is not None else {})}
+                for b in graph.blocks
             ],
             "connections": [
                 {
@@ -170,6 +181,14 @@ def validate_document(
         findings += _prefixed(
             "channels", validate_channels(document.channels, transport_catalogue)
         )
+    if document.blocks is not None and document.blocks.blocks:
+        from model_based.graph import rates
+
+        try:
+            kinds = resolve(document.blocks, blocks or block_catalogue())
+            findings += _prefixed("blocks", rates(document.blocks, kinds)[1])
+        except (BlockError, GraphError) as exc:
+            findings.append(Finding("ERROR", "bad-graph", "blocks", str(exc)))
     if document.device is not None:
         findings += _prefixed(
             "device",

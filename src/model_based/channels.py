@@ -429,6 +429,30 @@ def validate_channels(
                 "not multicast; the sender must send once per subscriber",
             ))
 
+    # One value on several transports is expressible -- declare a channel per
+    # transport -- but it is N independent channels, not one signal, and no
+    # generator here fans a value out to all of them. Said out loud, because
+    # the model accepting it looks like the model supporting it.
+    by_name = {c.name: c for c in system.channels}
+    for node in system.nodes:
+        carried: dict[str, list[str]] = {}
+        for topic in node.publishes:
+            channel = by_name.get(topic)
+            if channel is not None:
+                carried.setdefault(channel.type, []).append(topic)
+        for message, topics in sorted(carried.items()):
+            if len(topics) < 2:
+                continue
+            transports_used = sorted({by_name[t].transport for t in topics})
+            findings.append(Finding(
+                "WARNING", "fan-out-is-not-one-signal", node.name,
+                f"publishes {message} on {len(topics)} channels "
+                f"({', '.join(sorted(topics))}) over {', '.join(transports_used)}. "
+                "These are independent channels that happen to share a type; "
+                "nothing generated here sends one value to all of them, and "
+                "nothing checks that they stay in step.",
+            ))
+
     used = {c.type for c in system.channels}
     for msg in system.types:
         if msg.name not in used:
