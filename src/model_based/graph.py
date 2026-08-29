@@ -1,0 +1,173 @@
+"""The block graph, and Kahn's algorithm over it.
+
+The scheduling subtlety worth stating: an edge is an ordering constraint ONLY
+when it lands on a DIRECT-FEEDTHROUGH input. A stateful block's output is last
+step's value, so a connection into it constrains nothing this step. That single
+rule is what turns a feedback loop -- which is cyclic as a graph -- into a
+schedulable sequence, and it is why `UnitDelay` is not merely a convenience.
+
+A cycle that survives that rule is an ALGEBRAIC LOOP: a set of blocks whose
+outputs depend on each other within one step. It has no evaluation order, and
+the honest response is to name the cycle and refuse, not to pick an arbitrary
+order and produce a plausible wrong answer.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from model_based.blocks import BlockError, BlockKind
+
+
+class GraphError(ValueError):
+    """Raised for a malformed graph: bad reference, arity, or algebraic loop."""
+
+
+@dataclass(frozen=True, slots=True)
+class BlockInstance:
+    id: str
+    kind: str
+    params: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Endpoint:
+    """One end of a connection: a block port, or a model-level port."""
+
+    block: str | None  # None means the model boundary
+    port: str
+
+    def __str__(self) -> str:
+        return f"{self.block}.{self.port}" if self.block else f"<model>.{self.port}"
+
+
+@dataclass(frozen=True, slots=True)
+class Connection:
+    source: Endpoint
+    target: Endpoint
+
+
+@dataclass
+class BlockGraph:
+    """Blocks, the signals between them, and the model's own boundary ports."""
+
+    blocks: list[BlockInstance] = field(default_factory=list)
+    connections: list[Connection] = field(default_factory=list)
+    inputs: list[str] = field(default_factory=list)
+    outputs: list[str] = field(default_factory=list)
+    name: str = "generated_model"
+
+    def by_id(self) -> dict[str, BlockInstance]:
+        seen: dict[str, BlockInstance] = {}
+        for block in self.blocks:
+            if block.id in seen:
+                raise GraphError(f"duplicate block id {block.id!r}")
+            if not block.id.isidentifier():
+                raise GraphError(f"block id {block.id!r} is not an identifier")
+            seen[block.id] = block
+        return seen
+
+
+def resolve(graph: BlockGraph, catalogue: dict[str, BlockKind]) -> dict[str, BlockKind]:
+    """Checks every reference and arity up front, so codegen cannot fail late."""
+    blocks = graph.by_id()
+    kinds: dict[str, BlockKind] = {}
+    for block in graph.blocks:
+        kind = catalogue.get(block.kind)
+        if kind is None:
+            raise BlockError(
+                f"block {block.id!r} has unknown kind {block.kind!r}; "
+                f"known: {', '.join(sorted(catalogue))}"
+            )
+        missing = {p.name for p in kind.params} - set(block.params)
+        if missing:
+            raise GraphError(
+                f"block {block.id!r} ({kind.name}) is missing parameter(s): "
+                f"{', '.join(sorted(missing))}"
+            )
+        kinds[block.id] = kind
+
+    driven: dict[str, Endpoint] = {}
+    for conn in graph.connections:
+        for end, is_target in ((conn.source, False), (conn.target, True)):
+            if end.block is None:
+                boundary = graph.outputs if is_target else graph.inputs
+                if end.port not in boundary:
+                    raise GraphError(
+                        f"connection names model port {end.port!r}, which is not "
+                        f"declared as a model {'output' if is_target else 'input'}"
+                    )
+                continue
+            if end.block not in blocks:
+                raise GraphError(f"connection names unknown block {end.block!r}")
+            kind = kinds[end.block]
+            ports = kind.inputs if is_target else kind.outputs
+            if end.port not in {p.name for p in ports}:
+                raise GraphError(
+                    f"block {end.block!r} ({kind.name}) has no "
+                    f"{'input' if is_target else 'output'} port {end.port!r}"
+                )
+        key = str(conn.target)
+        if key in driven:
+            raise GraphError(
+                f"{conn.target} is driven twice ({driven[key]} and {conn.source}); "
+                "an input takes exactly one signal"
+            )
+        driven[key] = conn.source
+
+    # Every feedthrough input must be driven, or the generated Rust references a
+    # signal that was never bound -- a compile error we can report better here.
+    for block in graph.blocks:
+        kind = kinds[block.id]
+        for port in kind.inputs:
+            if str(Endpoint(block.id, port.name)) not in driven:
+                raise GraphError(
+                    f"input {block.id}.{port.name} is not connected"
+                )
+    for out in graph.outputs:
+        if str(Endpoint(None, out)) not in driven:
+            raise GraphError(f"model output {out!r} is not connected")
+    return kinds
+
+
+def schedule(graph: BlockGraph, kinds: dict[str, BlockKind]) -> list[str]:
+    """Kahn's algorithm, returning block ids in execution order.
+
+    Only edges into DIRECT-FEEDTHROUGH inputs are constraints; see the module
+    docstring. Ties are broken by declaration order so the same graph always
+    produces byte-identical Rust -- a generator whose output reorders run to run
+    cannot be diffed, and a diff is how anyone reviews generated code.
+    """
+    order = [b.id for b in graph.blocks]
+    position = {bid: i for i, bid in enumerate(order)}
+    successors: dict[str, list[str]] = {bid: [] for bid in order}
+    indegree: dict[str, int] = {bid: 0 for bid in order}
+
+    for conn in graph.connections:
+        if conn.source.block is None or conn.target.block is None:
+            continue  # a model boundary port constrains nothing
+        if kinds[conn.target.block].stateful:
+            continue  # no direct feedthrough: this edge is not an ordering constraint
+        successors[conn.source.block].append(conn.target.block)
+        indegree[conn.target.block] += 1
+
+    ready = sorted((b for b in order if indegree[b] == 0), key=position.get)
+    scheduled: list[str] = []
+    while ready:
+        current = ready.pop(0)
+        scheduled.append(current)
+        newly: list[str] = []
+        for successor in successors[current]:
+            indegree[successor] -= 1
+            if indegree[successor] == 0:
+                newly.append(successor)
+        ready = sorted(ready + newly, key=position.get)
+
+    if len(scheduled) != len(order):
+        stuck = [b for b in order if b not in set(scheduled)]
+        raise GraphError(
+            "algebraic loop: no evaluation order exists for "
+            f"{', '.join(stuck)}. Every block in the cycle has direct "
+            "feedthrough; break it with a stateful block (e.g. UnitDelay)."
+        )
+    return scheduled

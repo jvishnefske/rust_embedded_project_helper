@@ -1,0 +1,24 @@
+{
+  "name": "pi_controller",
+  "inputs": ["setpoint", "measured"],
+  "outputs": ["command"],
+  "blocks": [
+    {"id": "err",   "kind": "Sub"},
+    {"id": "kp",    "kind": "Gain",     "params": {"k": 2.5}},
+    {"id": "integ", "kind": "Integrator","params": {"dt": 0.01, "initial": 0.0}},
+    {"id": "ki",    "kind": "Gain",     "params": {"k": 0.4}},
+    {"id": "sum",   "kind": "Sum"},
+    {"id": "sat",   "kind": "Saturate", "params": {"lo": -1.0, "hi": 1.0}}
+  ],
+  "connections": [
+    {"source": {"block": null,    "port": "setpoint"}, "target": {"block": "err",   "port": "a"}},
+    {"source": {"block": null,    "port": "measured"}, "target": {"block": "err",   "port": "b"}},
+    {"source": {"block": "err",   "port": "y"},        "target": {"block": "kp",    "port": "u"}},
+    {"source": {"block": "err",   "port": "y"},        "target": {"block": "integ", "port": "u"}},
+    {"source": {"block": "integ", "port": "y"},        "target": {"block": "ki",    "port": "u"}},
+    {"source": {"block": "kp",    "port": "y"},        "target": {"block": "sum",   "port": "a"}},
+    {"source": {"block": "ki",    "port": "y"},        "target": {"block": "sum",   "port": "b"}},
+    {"source": {"block": "sum",   "port": "y"},        "target": {"block": "sat",   "port": "u"}},
+    {"source": {"block": "sat",   "port": "y"},        "target": {"block": null,    "port": "command"}}
+  ]
+}

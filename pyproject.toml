@@ -12,7 +12,10 @@ license = { text = "MIT" }
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+service = ["fastapi>=0.110", "uvicorn>=0.29"]
+dev = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27"]
+
+
 
 [project.scripts]
 mbse = "model_based.cli:main"

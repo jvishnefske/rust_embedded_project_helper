@@ -101,7 +101,82 @@ representable.
 Load order is fixed: elements before relations, requirements before traces,
 because each later kind checks the earlier one's endpoints.
 
-## Status
+## The block compiler (MBD)
+
+A second, independent half: a block graph goes in, a **complete, compiling
+`no_std` cargo project** comes out. `POST /compile` generates it *and builds
+it*, so the answer is backed by rustc rather than by a template renderer.
+
+```sh
+.venv/bin/uvicorn model_based.service:app --reload      # needs: uv pip install fastapi uvicorn
+curl -s localhost:8000/blocks | jq
+curl -s -X POST localhost:8000/compile -H 'content-type: application/json' \
+     -d @example-model.json | jq '.ok, .sources["src/lib.rs"]'
+```
+
+| endpoint | what it does |
+|---|---|
+| `GET /blocks` | the catalogue, with each kind's direct-feedthrough flag |
+| `POST /schedule` | the Kahn order alone — shows an algebraic loop without generating |
+| `POST /generate` | the sources, uncompiled |
+| `POST /compile` | generates a project, runs `cargo build`, returns sources either way |
+
+### Why blocks are data, not crates
+
+This is the decision most worth arguing with, so here is the reasoning.
+
+The usual options for a plugin registry in Rust are manual trait wiring, a
+link-time registry (`linkme`/`inventory` distributed slices), feature flags, or
+a `build.rs` that generates a manifest. For a *generated* project the question
+partly dissolves: **the generator already knows the complete block set when it
+writes the file**, so it *is* the manifest generator. That is the `build.rs`
+option, for free, with no build-pipeline setup.
+
+What is left is where contributed blocks live, and this project makes them
+**data** (a catalogue row: ports, params, and a Rust body) rather than Rust
+crates. That buys three things a distributed slice cannot:
+
+- **No linker magic.** `#[distributed_slice]` depends on section placement,
+  which is exactly what goes wrong under a custom embedded linker script — the
+  Embassy/`no_std` case this targets.
+- **No service recompile to add a block.** A block is a row.
+- **Static dispatch in the output.** The schedule is straight-line code, so the
+  optimiser sees the whole graph. No `dyn`, no registry, no allocation. A test
+  asserts the generated source contains neither `dyn ` nor `distributed_slice`.
+
+The cost is real: a block body is a Rust string Python cannot type-check. It is
+paid back by the compile oracle — a malformed body fails with a genuine rustc
+diagnostic attached to the model that caused it, which is verified by a test
+that feeds in a deliberately broken block and asserts `E0425`.
+
+If blocks ever need to be *Rust crates* contributed by third parties, that is
+the point where `inventory` earns its keep — and the recommendation would flip.
+
+### Direct feedthrough, and algebraic loops
+
+The scheduler is Kahn's algorithm, but an edge is an ordering constraint **only
+when it lands on a direct-feedthrough input**. A stateful block (`UnitDelay`,
+`Integrator`) outputs last step's value, so a connection into it constrains
+nothing this step — which is precisely what turns a feedback loop into
+something schedulable.
+
+A cycle that survives that rule is an **algebraic loop**: no evaluation order
+exists. The service returns 422 and names the blocks, rather than picking an
+arbitrary order and returning a plausible wrong answer.
+
+Generated code puts every stateful `output()` first and every `update()` last,
+so "last step's value" stays true. That ordering has its own test, because
+getting it wrong is a semantic error no compiler can catch.
+
+### Status
+
+Early, and honestly so. Works: the catalogue, resolution, Kahn scheduling with
+loop detection, `no_std` codegen, and the compile oracle. Not there yet: `f32`
+is the only signal type, blocks have exactly one output, there is no
+multi-rate/task partitioning, no simulation, and no `Cargo.toml` dependency
+injection for blocks that need a crate.
+
+## Status (MBSE core)
 
 Early. The core, traceability and validation work and are tested; there is no
 diagram export, no query language, and no incremental/merge story for models
