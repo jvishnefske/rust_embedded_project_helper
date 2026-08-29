@@ -1,71 +1,108 @@
-# Multi-Target Rust Project Tool
+# model-based
 
-Scaffold and manage cross-platform, native-testable Rust embedded projects with a single CLI. Write hardware-agnostic logic once, test locally with mocks, and cross-compile to any target without manual Cargo.toml editing.
+A small model-based systems engineering core: a typed element/relation model,
+requirement traceability, and the consistency checks worth running over the
+pair.
 
-## Quick Start
+No third-party dependencies. Python >= 3.11.
 
-```bash
-cargo install --path .
-multi-target-rs init myproj && cd myproj
-multi-target-rs test
-multi-target-rs add-platform stm32 --target thumbv7em-none-eabi
+## Quick start
+
+```sh
+PYTHONPATH=src python3 -m model_based.cli example.json
 ```
 
-## Overview
-
-This tool solves the problem of scaling embedded Rust projects from a simple single-crate demo to a production-ready, multi-crate Cargo workspace. It enables:
-
-- Native host-based testing with `embedded-hal-mock`
-- Hardware abstraction via `embedded-hal` traits
-- Cross-compilation for multiple targets (STM32, ESP32, nRF, desktop)
-- Minimal dependencies until needed (no HALs required unless added)
-- CI/CD friendly workflow scaffolding
-
-## Commands
-
-| Command | Description |
-|---------|-------------|
-| `init <project-name>` | Initialize new project with workspace, core-lib, and tests |
-| `add-platform <name> --target <triple>` | Add a target platform with HAL + binary crate |
-| `list-platforms` | Show registered platforms and their target triples |
-| `build [--target <name>]` | Build for host or specific target |
-| `test [--target <name>]` | Run tests on host or target hardware |
-| `glue init <platform> <url>` | Initialize glue config from GitHub HAL repository |
-| `glue list` | List configured platforms with trait analysis |
-| `glue validate` | Validate configurations and HAL compatibility |
-
-## Project Structure
-
-After initialization, your project contains:
-
 ```
-myproj/
-  Cargo.toml          # Workspace manifest
-  glue.toml           # Platform and HAL configuration
-  .cargo/config.toml  # Build defaults
-  core-lib/           # Hardware-agnostic business logic (#[no_std])
-  tests/              # Host-based unit tests with mocks
-  hal-<platform>/     # HAL wrapper crates (added via add-platform)
-  app-<platform>/     # Platform-specific binaries (added via add-platform)
+WARNING: unsatisfied: R2: no element satisfies it and it has no children to inherit from
+WARNING: untraced-element: bus: interface satisfies no requirement
+WARNING: untraced-element: spare: component satisfies no requirement
+WARNING: unverified: R1.2: nothing verifies it
+WARNING: unverified: R2: nothing verifies it
+
+5 elements, 4 requirements: 0 error(s), 5 warning(s)
 ```
 
-## Example Workflow
+Note what is *not* reported: `R1` has no satisfying element of its own, but its
+children do, so it is covered.
 
-```bash
-# Create and test locally
-multi-target-rs init myproj
-cd myproj
-multi-target-rs test              # Run unit tests with mocks
+## Tests
 
-# Add embedded target
-multi-target-rs add-platform stm32 --target thumbv7em-none-eabi
-multi-target-rs build --target stm32
-
-# Inspect HAL package for trait compatibility
-multi-target-rs glue init stm32f4 https://github.com/stm32-rs/stm32f4xx-hal
-multi-target-rs glue list
+```sh
+PYTHONPATH=src python3 -m unittest discover -s tests -t tests
 ```
 
-## License
+The suite is stdlib `unittest`, so it runs with nothing installed. `pytest`
+executes the same files unchanged if you prefer it (`pip install -e '.[dev]'`).
 
-MIT OR Apache-2.0
+## Layout
+
+| module | what it holds |
+|---|---|
+| `model.py` | the system structure: typed `Element`s joined by typed `Relation`s |
+| `requirements.py` | `Requirement`s, their hierarchy, and `Trace` links into the model |
+| `validate.py` | the consistency checks, returning `Finding`s |
+| `io.py` | load/save one JSON document holding both halves |
+| `cli.py` | the `mbse` command |
+
+## Design decisions
+
+These are the choices most likely to be questioned later, so they are stated
+rather than left to be inferred.
+
+**Structure and intent are separate, joined only by explicit links.** Nothing
+infers that an element satisfies a requirement from naming, containment or any
+other heuristic. A trace link is a claim someone made. The whole point of the
+discipline is that an unsatisfied requirement is *visible*, and a tool that
+guesses at satisfaction hides exactly the gap you built it to find.
+
+**The metamodel is open.** An element's `kind` is free text, not a closed enum.
+A fixed vocabulary is the thing most likely to be wrong on day one, and
+widening one later breaks every stored model. `validate` reads `kind` and a
+project can be as strict as it likes without the core committing to a
+vocabulary.
+
+**Errors are refused at insertion; gaps are reported.** A duplicate id or a
+relation naming a missing element is refused by `Model` immediately — the first
+makes load order significant, the second makes every traversal through it
+wrong. Neither belongs in a findings list nobody reads. What `validate` reports
+is the softer class: things that are true but incomplete.
+
+**Two severities, and incompleteness is not breakage.** `ERROR` means some
+claim in the model is false (a trace naming an element nobody defined).
+`WARNING` means the model is coherent but incomplete — the normal state of a
+system under design, which must not fail a build by default. `--strict` is
+there for a gate that wants otherwise.
+
+**Findings are sorted deterministically.** Two runs over the same input produce
+identical output, because a report you cannot diff is one nobody notices a
+regression in.
+
+**A parent requirement is covered by its children.** Reporting every parent as
+unsatisfied would make any hierarchical model noisy, and noisy reports get
+muted. This is the single most load-bearing behaviour in `validate`, and it has
+its own test.
+
+## Document schema
+
+One file holds both halves — a model and the requirements it satisfies are only
+meaningful together, and splitting them makes a half-loaded state
+representable.
+
+```json
+{
+  "elements":     [{"id": "..", "kind": "..", "name": "?", "attrs": {}}],
+  "relations":    [{"source": "..", "kind": "..", "target": ".."}],
+  "requirements": [{"id": "..", "text": "..", "parent": "?", "attrs": {}}],
+  "traces":       [{"source": "..", "kind": "satisfies|verifies|refines",
+                    "requirement": ".."}]
+}
+```
+
+Load order is fixed: elements before relations, requirements before traces,
+because each later kind checks the earlier one's endpoints.
+
+## Status
+
+Early. The core, traceability and validation work and are tested; there is no
+diagram export, no query language, and no incremental/merge story for models
+assembled from several files.
