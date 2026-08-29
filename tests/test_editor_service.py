@@ -1,0 +1,132 @@
+"""The endpoints the editor is built on.
+
+The status-code split is the design decision worth pinning. A half-typed
+expression is 200 with ``ok: false`` and a character offset, because the editor
+calls that endpoint on every keystroke and incomplete input is the normal case.
+A document with model ERRORs is a 422, because generating from it would emit
+Rust whose diagnostics point at generated lines instead of at the model.
+
+Skips cleanly when FastAPI is absent, so the suite still runs on a bare Python.
+"""
+
+import unittest
+
+try:
+    from fastapi.testclient import TestClient
+
+    from model_based.service import app
+
+    CLIENT = TestClient(app)
+except Exception:  # pragma: no cover - exercised only on a bare interpreter
+    CLIENT = None
+
+
+@unittest.skipIf(CLIENT is None, "fastapi not installed")
+class TestLanguage(unittest.TestCase):
+    def test_the_palette_carries_all_three_spellings(self):
+        body = CLIENT.get("/language").json()
+        by_name = {fn["name"]: fn for fn in body["functions"]}
+        self.assertEqual(by_name["tgamma"]["python"], "math.gamma({})")
+        self.assertEqual(by_name["sqrt"]["rust"], "libm::sqrtf({})")
+
+    def test_the_exclusions_are_served_with_their_reasons(self):
+        excluded = {item["name"]: item["reason"] for item in CLIENT.get("/language").json()["excluded"]}
+        self.assertIn("%", excluded)
+        self.assertIn("fmod", excluded["%"])
+
+    def test_transports_expose_capabilities_not_just_names(self):
+        body = CLIENT.get("/transports").json()
+        self.assertEqual(body["can"]["max_payload"], 8)
+        self.assertFalse(body["udp"]["reliable"])
+        self.assertIsNone(body["inproc"]["max_payload"])
+
+
+@unittest.skipIf(CLIENT is None, "fastapi not installed")
+class TestExpression(unittest.TestCase):
+    def test_a_valid_expression_renders_three_ways_and_evaluates(self):
+        body = CLIENT.post("/expression", json={
+            "expression": "sqrt(x) + 1", "variables": {"x": 4},
+        }).json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["rust"], "libm::sqrtf(x) + 1.0")
+        self.assertEqual(body["c"], "sqrt(x) + 1.0")
+        self.assertEqual(body["python"], "math.sqrt(x) + 1.0")
+        self.assertEqual(body["value"], 3.0)
+        self.assertTrue(body["needs_libm"])
+
+    def test_half_typed_input_is_an_answer_rather_than_an_error(self):
+        response = CLIENT.post("/expression", json={"expression": "sqrt(x"})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["ok"])
+
+    def test_a_refused_operator_explains_itself(self):
+        body = CLIENT.post("/expression", json={"expression": "x ^ 2"}).json()
+        self.assertIn("pow(x, y)", body["error"])
+        self.assertEqual(body["position"], 2)
+
+    def test_known_variables_restrict_what_may_be_referenced(self):
+        body = CLIENT.post("/expression", json={
+            "expression": "pos + speed", "known": ["pos"],
+        }).json()
+        self.assertFalse(body["ok"])
+        self.assertIn("speed", body["error"])
+
+    def test_the_parse_tree_is_returned_for_display(self):
+        body = CLIENT.post("/expression", json={"expression": "a + b * c"}).json()
+        self.assertEqual(body["ast"]["label"], "+")
+        self.assertEqual(body["ast"]["children"][1]["label"], "*")
+
+
+@unittest.skipIf(CLIENT is None, "fastapi not installed")
+class TestSystem(unittest.TestCase):
+    def document(self) -> dict:
+        return CLIENT.get("/example").json()
+
+    def test_the_editor_page_is_served(self):
+        for path in ("/", "/editor"):
+            response = CLIENT.get(path)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("model-based", response.text)
+
+    def test_the_example_validates_without_errors(self):
+        body = CLIENT.post("/system/validate", json=self.document()).json()
+        self.assertEqual(body["errors"], 0)
+        self.assertGreater(body["warnings"], 0, "an incomplete model still reports")
+
+    def test_a_finding_names_the_section_that_can_fix_it(self):
+        document = self.document()
+        document["channels"]["channels"][0]["transport"] = "udp"
+        body = CLIENT.post("/system/validate", json=document).json()
+        subjects = [f["subject"] for f in body["findings"]]
+        self.assertTrue(any(s.startswith("channels:") for s in subjects), subjects)
+
+    def test_generate_returns_the_whole_crate(self):
+        body = CLIENT.post("/system/generate", json=self.document()).json()
+        self.assertIn("Cargo.toml", body["sources"])
+        self.assertIn("#![no_std]", body["sources"]["src/lib.rs"])
+
+    def test_generation_is_refused_for_a_document_with_errors(self):
+        document = self.document()
+        document["equations"].append({"name": "broken", "expression": "x / 0"})
+        response = CLIENT.post("/system/generate", json=document)
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("division-by-zero", response.json()["detail"])
+
+    def test_a_document_the_parser_cannot_read_is_a_client_error(self):
+        """A row with no `state` names nothing; there is no default to pick."""
+        response = CLIENT.post(
+            "/system/validate",
+            json={"machines": [{"name": "m", "transitions": [{"event": "e"}]}]},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("malformed document", response.json()["detail"])
+
+    def test_an_empty_machine_is_reported_rather_than_refused(self):
+        """Absent sections are the normal state of a model under construction,
+        so they are findings; only unreadable input is a parse error."""
+        body = CLIENT.post("/system/validate", json={"machines": [{"name": "m"}]}).json()
+        self.assertIn("no-initial", [f["code"] for f in body["findings"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

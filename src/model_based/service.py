@@ -12,18 +12,23 @@ diagnosable without re-running anything.
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import json
 import os
 import shutil
 import subprocess
 import tempfile
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from model_based.blocks import BlockError, BlockKind, catalogue
+from model_based import expr as expr_mod
+from model_based.blocks import BlockError, catalogue
+from model_based.channels import transports as transport_catalogue
 from model_based.codegen import generate_cargo_toml, generate_lib_rs, write_project
 from model_based.graph import (
     BlockGraph,
@@ -34,6 +39,13 @@ from model_based.graph import (
     resolve,
     schedule,
 )
+from model_based.project import (
+    document_from_dict,
+    generate_sources,
+    validate_document,
+    write_project as write_system_project,
+)
+from model_based.render import all_renderings
 
 app = FastAPI(
     title="model-based",
@@ -177,3 +189,370 @@ def compile_project(graph_in: GraphIn) -> dict[str, Any]:
         "stderr": proc.stderr,
         "sources": sources,
     }
+
+
+# ==========================================================================
+# The editor: equations, state machines and pubsub channels.
+#
+# These endpoints all take the SAME document the editor saves, rather than a
+# per-pane schema. One document is what makes a cross-section check possible,
+# and it means Save/Load in the editor is the same bytes the CLI reads.
+# ==========================================================================
+
+_EDITOR_HTML = Path(__file__).with_name("editor.html")
+
+
+@app.get("/", include_in_schema=False)
+def index() -> HTMLResponse:
+    """The editor is the front page: this service exists to serve it."""
+    return HTMLResponse(_EDITOR_HTML.read_text(encoding="utf-8"))
+
+
+@app.get("/editor", include_in_schema=False)
+def editor() -> HTMLResponse:
+    return HTMLResponse(_EDITOR_HTML.read_text(encoding="utf-8"))
+
+
+@app.get("/language")
+def language() -> dict[str, Any]:
+    """The equation language: what it has, and what it deliberately does not.
+
+    The exclusions are served alongside the functions because "why can I not
+    write `x % 3`" is the question the palette has to answer, and answering it
+    in a tooltip is cheaper than answering it in a support thread.
+    """
+    return expr_mod.catalogue_json()
+
+
+@app.get("/transports")
+def list_transports() -> dict[str, Any]:
+    """Transport capabilities. A channel is checked against these, not a name."""
+    return {
+        name: {"doc": t.doc, **t.capability_summary()}
+        for name, t in sorted(transport_catalogue().items())
+    }
+
+
+class ExpressionIn(BaseModel):
+    expression: str
+    variables: dict[str, float] = Field(
+        default_factory=dict,
+        description="bindings for a live evaluation; unbound variables are fine",
+    )
+    known: list[str] | None = Field(
+        None, description="restrict the variables allowed, e.g. a machine's own"
+    )
+
+
+@app.post("/expression")
+def check_expression(body: ExpressionIn) -> dict[str, Any]:
+    """Parses one expression and renders it three ways.
+
+    A parse failure is 200 with ``ok: false`` and a character offset, not a
+    422: the editor calls this on every keystroke, and half-typed input is the
+    normal case rather than a client error.
+    """
+    try:
+        node = expr_mod.parse(body.expression)
+    except expr_mod.ExprError as exc:
+        return {"ok": False, "error": str(exc), "position": exc.position}
+
+    free = expr_mod.variables(node)
+    try:
+        kind = expr_mod.typecheck(node, body.known if body.known is not None else free)
+    except expr_mod.ExprError as exc:
+        return {"ok": False, "error": str(exc), "position": None,
+                "variables": free}
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "type": kind,
+        "variables": free,
+        "functions": expr_mod.functions_used(node),
+        "needs_libm": expr_mod.needs_libm(node),
+        "ast": expr_mod.node_to_dict(node),
+        **all_renderings(node),
+    }
+    if free and all(name in body.variables for name in free):
+        try:
+            value = expr_mod.evaluate(node, body.variables)
+            result["value"] = value if isinstance(value, bool) else float(value)
+        except (expr_mod.ExprError, ValueError, ZeroDivisionError, OverflowError) as exc:
+            result["value_error"] = str(exc)
+    elif not free:
+        value = expr_mod.evaluate(node, {})
+        result["value"] = value if isinstance(value, bool) else float(value)
+    return result
+
+
+def _document(body: dict[str, Any]):
+    try:
+        return document_from_dict(body)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"malformed document: {exc}") from None
+
+
+@app.post("/system/validate")
+def validate_system(body: dict[str, Any]) -> dict[str, Any]:
+    """Every finding from every section, in one deterministically sorted list."""
+    findings = validate_document(_document(body))
+    return {
+        "findings": [f.as_dict() for f in findings],
+        "errors": sum(1 for f in findings if f.severity == "ERROR"),
+        "warnings": sum(1 for f in findings if f.severity == "WARNING"),
+    }
+
+
+@app.post("/system/generate")
+def generate_system(body: dict[str, Any]) -> dict[str, Any]:
+    """The crate's sources, uncompiled. 422 when the document has ERRORs.
+
+    Warnings do not block: a model under design normally has them, and an
+    editor that refuses to generate until every warning is gone is an editor
+    people stop running.
+    """
+    document = _document(body)
+    try:
+        return {"sources": generate_sources(document)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
+@app.post("/system/compile")
+def compile_system(body: dict[str, Any]) -> dict[str, Any]:
+    """Generates the crate and builds it, so rustc has the last word.
+
+    Same split as ``/compile`` for block models: a document that will not
+    GENERATE is a 422, and one that generates but will not BUILD is a 200 with
+    ``ok: false`` and cargo's own diagnostics, because that answer is the
+    useful part of the response.
+    """
+    document = _document(body)
+    try:
+        sources = generate_sources(document)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    cargo = _cargo()
+    if cargo is None:
+        return {
+            "ok": False, "compiled": False,
+            "reason": "cargo not found on PATH; returning sources only",
+            "sources": sources,
+        }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = write_system_project(document, tmp)
+        command = [cargo, "build", "--release", "--manifest-path", str(root / "Cargo.toml")]
+        proc = subprocess.run([*command, "--offline"], capture_output=True, text=True, timeout=300)
+        # A no_std crate that calls sqrt needs libm, and an --offline build of a
+        # machine that has never fetched it fails on resolution rather than on
+        # the model. Retrying online distinguishes the two; a machine with no
+        # network simply fails again, with the same honest diagnostic.
+        if proc.returncode != 0 and "no matching package" in proc.stderr:
+            proc = subprocess.run(command, capture_output=True, text=True, timeout=300)
+
+    return {
+        "ok": proc.returncode == 0,
+        "compiled": True,
+        "returncode": proc.returncode,
+        "stderr": proc.stderr,
+        "sources": sources,
+    }
+
+
+@app.get("/example")
+def example_document() -> dict[str, Any]:
+    """The worked example the editor opens with.
+
+    Served rather than embedded in the page so the editor, the CLI and the
+    tests all read the same document, and it cannot rot in one of the three.
+    """
+    return json.loads(
+        (Path(__file__).with_name("example-system.json")).read_text(encoding="utf-8")
+    )
+
+
+# ==========================================================================
+# The device: plan, bridge, observe.
+#
+# The split between these three is the design. Everything that needs a
+# compiler happens in `/device/plan`; everything that needs a serial port
+# happens in the BROWSER, over Web Serial or over the bridge below; and the
+# comparison against the model happens in `/device/observe`, where the model
+# already lives. The browser never learns the wire format -- it moves bytes
+# and asks what they meant, so there is no second implementation of the
+# message layout to drift.
+# ==========================================================================
+
+from model_based.device import CHIPS, device_from_dict  # noqa: E402
+from model_based.esp_rom import Application, VirtualDevice  # noqa: E402
+from model_based.esp32 import chip_summary  # noqa: E402
+from model_based.verify import (  # noqa: E402
+    build_pipeline,
+    build_root,
+    compare_observed,
+    default_script,
+    verify as verify_document,
+)
+
+#: Build key -> what a bridged device should run. Populated by `/device/plan`,
+#: because the bridge must serve the binary that was just verified rather than
+#: whatever was built last.
+_BRIDGES: dict[str, dict[str, Any]] = {}
+
+
+def _device(body: dict[str, Any]):
+    document = _document(body)
+    section = body.get("device")
+    if not section:
+        raise HTTPException(
+            status_code=422,
+            detail="the document has no `device` section, so there is nothing to flash",
+        )
+    try:
+        return document, device_from_dict(section)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"malformed device: {exc}") from None
+
+
+@app.get("/device/chips")
+def device_chips() -> dict[str, Any]:
+    """The parts this can build for, with the magic values used to identify them."""
+    return chip_summary()
+
+
+@app.post("/device/plan")
+def device_plan(body: dict[str, Any]) -> dict[str, Any]:
+    """Everything up to the serial port: validate, generate, build, image.
+
+    Returns the image itself, the exchange script, and the bridge address, so
+    the caller can carry on into a port without asking anything else.
+    """
+    document, binding = _device(body)
+    report, image, steps = build_pipeline(document, binding, build=body.get("build", True))
+    result: dict[str, Any] = {
+        "ok": report.ok and image is not None,
+        "stages": [s.as_dict() for s in report.stages],
+        "chip": {
+            "name": binding.chip,
+            "magic": [f"0x{m:08x}" for m in CHIPS[binding.chip].magic]
+            if binding.chip in CHIPS else [],
+            "target": CHIPS[binding.chip].target if binding.chip in CHIPS else "",
+            "flash_offset": CHIPS[binding.chip].flash_offset if binding.chip in CHIPS else 0,
+        },
+        "baud": binding.baud,
+    }
+    if image is None:
+        return result
+
+    key = build_root(document, binding).name
+    _BRIDGES[key] = {
+        "chip": binding.chip,
+        "simulator": str(build_root(document, binding) / "target" / "release" / "sim"),
+    }
+    result.update({
+        "image_base64": base64.b64encode(image.data).decode("ascii"),
+        "image": image.summary(),
+        "steps": [s.as_dict() for s in steps],
+        "bridge": f"/device/serial?key={key}",
+    })
+    return result
+
+
+class ObservedIn(BaseModel):
+    document: dict[str, Any]
+    observed_hex: str = Field(
+        "", description="every byte the device sent after booting, in order"
+    )
+
+
+@app.post("/device/observe")
+def device_observe(body: ObservedIn) -> dict[str, Any]:
+    """Compares what a device said against what the model says it should have.
+
+    This is the step that makes a flash a verification. Everything before it
+    proves that the bytes arrived; only this proves that the program they
+    encode behaves like the model that produced them.
+    """
+    document, binding = _device(body.document)
+    try:
+        observed = bytes.fromhex(body.observed_hex)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="observed_hex is not hex") from None
+    steps = default_script(document, binding)
+    ok, rows = compare_observed(document, binding, steps, observed)
+    return {
+        "ok": ok,
+        "rows": rows,
+        "matched": sum(1 for row in rows if row["match"]),
+        "total": len(rows),
+    }
+
+
+@app.post("/device/verify")
+def device_verify(body: dict[str, Any]) -> dict[str, Any]:
+    """The whole chain against the virtual device, without a browser.
+
+    The path CI takes. The browser runs the same stages over a real port.
+    """
+    document, binding = _device(body)
+    return verify_document(document, binding, build=body.get("build", True)).as_dict()
+
+
+@app.websocket("/device/serial")
+async def device_serial(websocket: WebSocket, key: str = "") -> None:
+    """A virtual ESP32 on the other end of a socket.
+
+    This exists so the FLASHER can be tested. The browser's SLIP framing,
+    command packets and digest check are the code that will one day be pointed
+    at somebody's board; running them against a Python implementation of the
+    same documented protocol is how they get exercised before that day.
+
+    Binary messages are serial bytes in both directions. Text messages are the
+    control lines -- what DTR and RTS do to a real part, named by their effect.
+    """
+    await websocket.accept()
+    entry = _BRIDGES.get(key)
+    if entry is None:
+        await websocket.close(code=1008, reason="unknown bridge key; plan first")
+        return
+
+    simulator = Path(entry["simulator"])
+    device = VirtualDevice(
+        chip=entry["chip"],
+        application=Application(simulator) if simulator.exists() else None,
+    )
+
+    async def pump() -> None:
+        """Anything the running application says, unprompted."""
+        while True:
+            data = device.poll()
+            if data:
+                await websocket.send_bytes(data)
+            await asyncio.sleep(0.005)
+
+    pumping = asyncio.create_task(pump())
+    try:
+        while True:
+            message = await websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                break
+            payload = message.get("bytes")
+            if payload is not None:
+                reply = device.feed(payload)
+                if reply:
+                    await websocket.send_bytes(reply)
+                continue
+            text = message.get("text")
+            if text:
+                control = json.loads(text)
+                if control.get("signal") == "reset":
+                    device.reset(into_bootloader=bool(control.get("bootloader", True)))
+                    await websocket.send_text(json.dumps({"reset": True}))
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        pumping.cancel()
+        if device.application is not None:
+            device.application.stop()

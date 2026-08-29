@@ -1,0 +1,258 @@
+{
+  "name": "hatch_mesh",
+  "equations": [
+    {
+      "name": "disc_area",
+      "expression": "pi * pow(r, 2)",
+      "inputs": [
+        "r"
+      ],
+      "unit": "m^2",
+      "doc": "area of the hatch aperture"
+    },
+    {
+      "name": "slew_ok",
+      "expression": "fabs(target - current) < rate * dt",
+      "doc": "true while a commanded step stays inside the slew limit"
+    },
+    {
+      "name": "wrap_angle",
+      "expression": "atan2(sin(a), cos(a))",
+      "unit": "rad",
+      "doc": "folds any angle into (-pi, pi]"
+    },
+    {
+      "name": "signed_sqrt",
+      "expression": "x < 0 ? -sqrt(-x) : sqrt(x)",
+      "doc": "square root that keeps the sign; the conditional is spelled three ways"
+    }
+  ],
+  "machines": [
+    {
+      "name": "hatch",
+      "initial": "closed",
+      "states": [
+        {
+          "name": "closed",
+          "doc": "latched shut"
+        },
+        {
+          "name": "opening",
+          "on_entry": [
+            "pos = 0"
+          ],
+          "doc": "driving open"
+        },
+        {
+          "name": "open"
+        },
+        {
+          "name": "fault",
+          "on_entry": [
+            "pos = 0"
+          ],
+          "doc": "commanded stop"
+        }
+      ],
+      "events": [
+        {
+          "name": "cmd_open"
+        },
+        {
+          "name": "cmd_close"
+        },
+        {
+          "name": "tick",
+          "doc": "the control period elapsed"
+        },
+        {
+          "name": "overcurrent"
+        }
+      ],
+      "variables": [
+        {
+          "name": "pos",
+          "doc": "travel, 0 shut to 1 open"
+        },
+        {
+          "name": "step",
+          "initial": 0.05,
+          "doc": "travel per tick"
+        }
+      ],
+      "transitions": [
+        {
+          "state": "closed",
+          "event": "cmd_open",
+          "target": "opening"
+        },
+        {
+          "state": "opening",
+          "event": "tick",
+          "target": "opening",
+          "guard": "pos < 1",
+          "actions": [
+            "pos = pos + step"
+          ],
+          "internal": true
+        },
+        {
+          "state": "opening",
+          "event": "tick",
+          "target": "open",
+          "guard": "pos >= 1"
+        },
+        {
+          "state": "opening",
+          "event": "cmd_close",
+          "target": "closed"
+        },
+        {
+          "state": "opening",
+          "event": "overcurrent",
+          "target": "fault"
+        },
+        {
+          "state": "open",
+          "event": "cmd_close",
+          "target": "closed"
+        },
+        {
+          "state": "fault",
+          "event": "cmd_close",
+          "target": "closed"
+        }
+      ]
+    }
+  ],
+  "channels": {
+    "name": "hatch_mesh",
+    "types": [
+      {
+        "name": "Command",
+        "doc": "what the supervisor asks of the hatch",
+        "fields": [
+          {
+            "name": "open",
+            "ty": "bool"
+          },
+          {
+            "name": "rate",
+            "ty": "f32",
+            "doc": "commanded travel per second"
+          }
+        ]
+      },
+      {
+        "name": "Telemetry",
+        "doc": "packed to exactly eight bytes, because that is a CAN frame",
+        "fields": [
+          {
+            "name": "pos",
+            "ty": "f32"
+          },
+          {
+            "name": "current_ma",
+            "ty": "i16"
+          },
+          {
+            "name": "state",
+            "ty": "u8"
+          },
+          {
+            "name": "seq",
+            "ty": "u8"
+          }
+        ]
+      }
+    ],
+    "channels": [
+      {
+        "name": "hatch.command",
+        "type": "Command",
+        "transport": "tcp",
+        "config": {
+          "port": 9101
+        },
+        "rate_hz": 100,
+        "reliable": true,
+        "ordered": true,
+        "doc": "supervisor to controller"
+      },
+      {
+        "name": "hatch.telemetry",
+        "type": "Telemetry",
+        "transport": "tcp",
+        "config": {
+          "port": 9102
+        },
+        "rate_hz": 100,
+        "reliable": true,
+        "ordered": true,
+        "doc": "controller to the telemetry sink"
+      }
+    ],
+    "nodes": [
+      {
+        "name": "supervisor",
+        "publishes": [
+          "hatch.command"
+        ],
+        "subscribes": [],
+        "doc": "commands the hatch; listens to nothing"
+      },
+      {
+        "name": "controller",
+        "publishes": [
+          "hatch.telemetry"
+        ],
+        "subscribes": [
+          "hatch.command"
+        ],
+        "doc": "runs the state machine"
+      },
+      {
+        "name": "observer",
+        "publishes": [],
+        "subscribes": [
+          "hatch.telemetry"
+        ],
+        "doc": "records telemetry; declared publisher of nothing"
+      }
+    ]
+  },
+  "device": {
+    "chip": "esp32s3",
+    "machine": "hatch",
+    "interface": "usb-serial-jtag",
+    "baud": 115200,
+    "inputs": [
+      {
+        "channel": "hatch.command",
+        "event": "cmd_open",
+        "when": "open > 0.5 && rate == 0",
+        "doc": "a command with the open bit set and no rate is a plain open"
+      },
+      {
+        "channel": "hatch.command",
+        "event": "tick",
+        "when": "rate > 0",
+        "doc": "a non-zero rate is the control period elapsing"
+      },
+      {
+        "channel": "hatch.command",
+        "event": "cmd_close",
+        "when": "open < 0.5 && rate == 0"
+      }
+    ],
+    "telemetry": {
+      "channel": "hatch.telemetry",
+      "fields": {
+        "pos": "pos",
+        "current_ma": "pos * 1000",
+        "state": "state",
+        "seq": "seq"
+      }
+    }
+  }
+}

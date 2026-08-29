@@ -14,24 +14,11 @@ state of a system under design and must not fail a build by default.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
-
+from model_based.findings import Finding, Severity, sort_findings
 from model_based.model import Model
 from model_based.requirements import RequirementSet, TraceKind
 
-Severity = Literal["ERROR", "WARNING"]
-
-
-@dataclass(frozen=True, slots=True)
-class Finding:
-    severity: Severity
-    code: str
-    subject: str
-    message: str
-
-    def __str__(self) -> str:
-        return f"{self.severity}: {self.code}: {self.subject}: {self.message}"
+__all__ = ["Finding", "Severity", "validate"]
 
 
 def validate(model: Model, requirements: RequirementSet) -> list[Finding]:
@@ -118,6 +105,4 @@ def validate(model: Model, requirements: RequirementSet) -> list[Finding]:
                 )
             )
 
-    order: dict[str, int] = {"ERROR": 0, "WARNING": 1}
-    findings.sort(key=lambda f: (order[f.severity], f.code, f.subject))
-    return findings
+    return sort_findings(findings)

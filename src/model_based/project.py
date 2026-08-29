@@ -1,0 +1,287 @@
+"""One document, one cargo crate.
+
+A system is not a channel diagram, or a state machine, or a page of equations
+-- it is all three, and they refer to each other: a guard is an equation, an
+event is what arrives on a channel. Holding them in one document is what makes
+the cross-checks possible at all, and generating them into one crate is what
+keeps the three from being regenerated at three different times.
+
+The crate layout is flat and predictable, because a generated tree that
+reorganises itself between runs cannot be reviewed:
+
+    Cargo.toml          libm only when an equation actually needs it
+    src/lib.rs          `#![no_std]`, and one `pub mod` per section
+    src/equations.rs    the named equations
+    src/channels.rs     message types, the Transport trait, per-channel modules
+    src/<machine>.rs    one table-driven machine each
+    src/blocks.rs       the block-diagram model, if the document carries one
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from model_based import expr
+from model_based.blocks import BlockKind, catalogue as block_catalogue
+from model_based.channels import (
+    ChannelSystem,
+    Transport,
+    system_from_dict,
+    system_to_dict,
+    validate_channels,
+)
+from model_based.codegen import generate_lib_rs as generate_blocks_rs
+from model_based.device import (
+    DeviceBinding,
+    device_from_dict,
+    device_to_dict,
+    validate_device,
+)
+from model_based.codegen_channels import generate_channels_rs
+from model_based.codegen_expr import generate_equations_rs
+from model_based.codegen_sm import generate_machine_rs
+from model_based.equations import Equation, equation_from_dict, equation_to_dict, validate_equations
+from model_based.findings import Finding, sort_findings
+from model_based.graph import BlockGraph, BlockInstance, Connection, Endpoint
+from model_based.statemachine import (
+    StateMachine,
+    machine_from_dict,
+    machine_to_dict,
+    validate_machine,
+)
+
+
+@dataclass
+class SystemDocument:
+    """Everything the editor edits, in the shape it is stored in."""
+
+    name: str = "system"
+    equations: list[Equation] = field(default_factory=list)
+    machines: list[StateMachine] = field(default_factory=list)
+    channels: ChannelSystem | None = None
+    blocks: BlockGraph | None = None
+    #: How the model reaches a wire: which machine runs on the part, which
+    #: message raises which event, and what comes back. Absent until someone
+    #: intends to flash something.
+    device: DeviceBinding | None = None
+
+    @property
+    def crate_name(self) -> str:
+        return "".join(c if c.isalnum() else "_" for c in self.name).strip("_") or "system"
+
+
+def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
+    blocks = doc.get("blocks")
+    graph = None
+    if blocks:
+        graph = BlockGraph(
+            name=blocks.get("name", "blocks"),
+            blocks=[
+                BlockInstance(b["id"], b["kind"], dict(b.get("params", {})))
+                for b in blocks.get("blocks", [])
+            ],
+            connections=[
+                Connection(
+                    Endpoint(c["source"].get("block"), c["source"]["port"]),
+                    Endpoint(c["target"].get("block"), c["target"]["port"]),
+                )
+                for c in blocks.get("connections", [])
+            ],
+            inputs=list(blocks.get("inputs", [])),
+            outputs=list(blocks.get("outputs", [])),
+        )
+    return SystemDocument(
+        name=doc.get("name", "system"),
+        equations=[equation_from_dict(e) for e in doc.get("equations", [])],
+        machines=[machine_from_dict(m) for m in doc.get("machines", [])],
+        channels=system_from_dict(doc["channels"]) if doc.get("channels") else None,
+        blocks=graph,
+        device=device_from_dict(doc["device"]) if doc.get("device") else None,
+    )
+
+
+def document_to_dict(document: SystemDocument) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "name": document.name,
+        "equations": [equation_to_dict(e) for e in document.equations],
+        "machines": [machine_to_dict(m) for m in document.machines],
+    }
+    if document.channels is not None:
+        out["channels"] = system_to_dict(document.channels)
+    if document.device is not None:
+        out["device"] = device_to_dict(document.device)
+    if document.blocks is not None:
+        graph = document.blocks
+        out["blocks"] = {
+            "name": graph.name,
+            "inputs": list(graph.inputs),
+            "outputs": list(graph.outputs),
+            "blocks": [
+                {"id": b.id, "kind": b.kind, "params": b.params} for b in graph.blocks
+            ],
+            "connections": [
+                {
+                    "source": {"block": c.source.block, "port": c.source.port},
+                    "target": {"block": c.target.block, "port": c.target.port},
+                }
+                for c in graph.connections
+            ],
+        }
+    return out
+
+
+def _prefixed(domain: str, findings: list[Finding]) -> list[Finding]:
+    return [
+        Finding(f.severity, f.code, f"{domain}:{f.subject}", f.message) for f in findings
+    ]
+
+
+def validate_document(
+    document: SystemDocument,
+    transport_catalogue: dict[str, Transport] | None = None,
+) -> list[Finding]:
+    """Every finding from every half, in one deterministically sorted list.
+
+    Subjects are prefixed with the section they came from, because
+    ``no-publisher: state`` and ``unreachable-state: state`` are otherwise
+    indistinguishable in a list nobody can trace back to a pane of the editor.
+    """
+    findings: list[Finding] = []
+    findings += _prefixed("equations", validate_equations(document.equations))
+
+    seen: set[str] = set()
+    for machine in document.machines:
+        if machine.name in seen:
+            findings.append(Finding(
+                "ERROR", "duplicate-machine", f"machines:{machine.name}",
+                "two machines share a name, so they would generate one module",
+            ))
+        seen.add(machine.name)
+        if not machine.name.isidentifier():
+            findings.append(Finding(
+                "ERROR", "bad-machine-name", f"machines:{machine.name}",
+                "a machine name becomes a Rust module, so it must be an identifier",
+            ))
+        findings += _prefixed(f"machine/{machine.name}", validate_machine(machine))
+
+    if document.channels is not None:
+        findings += _prefixed(
+            "channels", validate_channels(document.channels, transport_catalogue)
+        )
+    if document.device is not None:
+        findings += _prefixed(
+            "device",
+            validate_device(document.device, document.machines, document.channels),
+        )
+    return sort_findings(findings)
+
+
+def _machine_needs_libm(machine: StateMachine) -> bool:
+    sources: list[str] = []
+    for transition in machine.transitions:
+        if transition.guard:
+            sources.append(transition.guard)
+        sources.extend(a.partition("=")[2] for a in transition.actions)
+    for state in machine.states:
+        sources.extend(a.partition("=")[2] for a in (*state.on_entry, *state.on_exit))
+    for source in sources:
+        try:
+            if expr.needs_libm(expr.parse(source)):
+                return True
+        except expr.ExprError:
+            continue
+    return False
+
+
+def needs_libm(document: SystemDocument) -> bool:
+    """True when the crate must depend on `libm`.
+
+    `core` has no transcendentals -- that is a `std` thing -- so a `no_std`
+    crate that calls `sqrt` needs the dependency, and one that does not should
+    not carry it. Comparisons, arithmetic and the `is_nan` family stay in
+    `core`, which is why this is a question rather than a constant.
+    """
+    return any(expr.needs_libm(e.ast) for e in document.equations) or any(
+        _machine_needs_libm(m) for m in document.machines
+    )
+
+
+def generate_cargo_toml(document: SystemDocument) -> str:
+    dependencies = 'libm = "0.2"\n' if needs_libm(document) else ""
+    note = (
+        "# libm: `core` has no transcendental functions, so a no_std crate that\n"
+        "# calls one needs it. It is absent when the model calls none.\n"
+        if dependencies else ""
+    )
+    return (
+        "# @generated by model-based.\n"
+        f"[package]\nname = \"{document.crate_name}\"\nversion = \"0.1.0\"\n"
+        "edition = \"2021\"\n\n"
+        f"[dependencies]\n{note}{dependencies}"
+    )
+
+
+def generate_sources(
+    document: SystemDocument,
+    transport_catalogue: dict[str, Transport] | None = None,
+    blocks: dict[str, BlockKind] | None = None,
+) -> dict[str, str]:
+    """The whole crate, as path -> contents. Deterministic for one document."""
+    errors = [f for f in validate_document(document, transport_catalogue) if f.severity == "ERROR"]
+    if errors:
+        raise ValueError(
+            "cannot generate from a document with errors:\n"
+            + "\n".join(str(f) for f in errors)
+        )
+
+    sources: dict[str, str] = {"Cargo.toml": generate_cargo_toml(document)}
+    modules: list[str] = []
+
+    if document.equations:
+        sources["src/equations.rs"] = generate_equations_rs(
+            document.equations, f"{document.name} equations"
+        )
+        modules.append("equations")
+    if document.channels is not None and document.channels.channels:
+        sources["src/channels.rs"] = generate_channels_rs(
+            document.channels, transport_catalogue
+        )
+        modules.append("channels")
+    for machine in document.machines:
+        sources[f"src/{machine.name}.rs"] = generate_machine_rs(machine)
+        modules.append(machine.name)
+    if document.blocks is not None and document.blocks.blocks:
+        sources["src/blocks.rs"] = generate_blocks_rs(
+            document.blocks, blocks or block_catalogue(), crate_attrs=False
+        )
+        modules.append("blocks")
+
+    declarations = "".join(f"pub mod {name};\n" for name in modules)
+    sources["src/lib.rs"] = (
+        "// @generated by model-based. Do not edit; regenerate from the model.\n\n"
+        f"//! `{document.name}`\n//!\n"
+        "//! Generated from one model document: its equations, its pubsub\n"
+        "//! channels, and its state machines. No allocation and no `dyn`.\n\n"
+        "#![no_std]\n"
+        "// A generated crate carries the model's whole surface, and a model is\n"
+        "// routinely larger than the part any one binary calls.\n"
+        "#![allow(dead_code)]\n\n"
+        f"{declarations}"
+    )
+    return sources
+
+
+def write_project(
+    document: SystemDocument,
+    out_dir: str | Path,
+    transport_catalogue: dict[str, Transport] | None = None,
+    blocks: dict[str, BlockKind] | None = None,
+) -> Path:
+    """Writes the crate and returns its root."""
+    root = Path(out_dir)
+    (root / "src").mkdir(parents=True, exist_ok=True)
+    for path, contents in generate_sources(document, transport_catalogue, blocks).items():
+        (root / path).write_text(contents, encoding="utf-8")
+    return root

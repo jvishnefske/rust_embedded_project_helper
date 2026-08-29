@@ -1,0 +1,462 @@
+"""Binding the model to a wire, and interpreting it in Python.
+
+The document already says what the machine does and what the channels carry.
+It does not say how a MESSAGE becomes an EVENT -- and it must not be guessed
+at, because the guess is exactly the sort of thing that looks obvious in the
+editor and is wrong on the device. So a ``device`` section states it:
+
+    {"channel": "hatch.command", "event": "cmd_open", "when": "open > 0.5"}
+
+``when`` is an ordinary expression over the message's own fields, so the
+decision uses the same arithmetic as everything else in the model and is
+checked the same way.
+
+The second half of this module is the ORACLE. ``simulate`` interprets the
+machine and these bindings in Python, so that what a real device sends back
+can be compared against what the model says it should have sent. That
+comparison is the only thing that makes a firmware flash a VERIFICATION rather
+than a hopeful upload -- and it is why the interpreter lives here rather than
+in a test.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from model_based import expr
+from model_based.channels import SCALARS, ChannelSystem, MessageType
+from model_based.findings import Finding, sort_findings
+from model_based.statemachine import StateMachine, parse_action
+
+
+class DeviceError(ValueError):
+    """Raised for a device binding the model refuses to hold."""
+
+
+@dataclass(frozen=True, slots=True)
+class Chip:
+    """What the flasher and the image builder need to know about a part."""
+
+    name: str
+    chip_id: int              # the id in an ESP-IDF image header
+    magic: tuple[int, ...]    # values of the chip-detect register, per revision
+    target: str               # the Rust target triple
+    hal_feature: str
+    #: The rustup toolchain that can build for it. The Xtensa parts need the
+    #: forked one espup installs, and naming it here is what lets a generated
+    #: crate pin it rather than fail with "invalid instruction set".
+    toolchain: str = "stable"
+    flash_offset: int = 0x10000
+    #: Address windows the MMU maps from flash. A segment landing in one of
+    #: these has to be 64 KiB-aligned in the image, which is the only reason
+    #: the image builder needs to know anything about the part's memory map.
+    drom: tuple[int, int] = (0, 0)
+    irom: tuple[int, int] = (0, 0)
+    doc: str = ""
+
+    def is_flash_mapped(self, address: int) -> bool:
+        return (
+            self.drom[0] <= address < self.drom[1]
+            or self.irom[0] <= address < self.irom[1]
+        )
+
+
+#: The parts this can build for. Most have a target rustup ships; the ESP32-S3
+#: does not, and is here because its toolchain was installed deliberately. A
+#: chip carries the toolchain it needs, so the generated crate can pin it and
+#: the difference stops being something a person has to remember.
+#:
+#: ESP32 and ESP32-S2 are still absent: both are Xtensa, both would work the
+#: same way, and neither has been built or flashed here. Listing a part nobody
+#: has run is how a catalogue becomes a promise it cannot keep.
+CHIPS: dict[str, Chip] = {
+    c.name: c
+    for c in (
+        Chip("esp32c3", 5, (0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F),
+             "riscv32imc-unknown-none-elf", "esp32c3",
+             drom=(0x3C000000, 0x3C800000), irom=(0x42000000, 0x42800000),
+             doc="RISC-V, single core; the default here because rustup has its target"),
+        Chip("esp32c6", 13, (0x2CE0806F,), "riscv32imac-unknown-none-elf", "esp32c6",
+             drom=(0x42800000, 0x43000000), irom=(0x42000000, 0x42800000),
+             doc="RISC-V with atomics"),
+        Chip("esp32h2", 16, (0xD7B73E80,), "riscv32imac-unknown-none-elf", "esp32h2",
+             drom=(0x42800000, 0x43000000), irom=(0x42000000, 0x42800000),
+             doc="RISC-V, 802.15.4"),
+        Chip("esp32s3", 9, (0x00000009,), "xtensa-esp32s3-none-elf", "esp32s3",
+             toolchain="esp",
+             drom=(0x3C000000, 0x3E000000), irom=(0x42000000, 0x44000000),
+             doc="Xtensa dual core; needs the forked toolchain from espup"),
+    )
+}
+
+#: The register esptool reads to identify a part before it knows what it is.
+CHIP_DETECT_MAGIC_REG = 0x40001000
+
+#: Parts this RECOGNISES but cannot build for, and why. Recognition is worth
+#: having on its own: "that is an ESP32-S3 and here is what it would take" is
+#: an answer, and "magic 0x00000009 matches nothing" is a puzzle. The reason
+#: is carried with the name so nobody has to go and find out separately.
+UNSUPPORTED: dict[int, tuple[str, str]] = {
+    0x00F01D83: ("esp32", "Xtensa: needs the forked Rust toolchain from espup"),
+    0x000007C6: ("esp32s2", "Xtensa: needs the forked Rust toolchain from espup"),
+    0x6F51306F: ("esp32c2", "RISC-V, but untested here; the target is riscv32imc"),
+    0x7C41A06F: ("esp32c2", "RISC-V, but untested here; the target is riscv32imc"),
+}
+
+
+def identify_magic(magic: int) -> tuple[str | None, str]:
+    """Names the part behind a chip-detect magic value.
+
+    Returns ``(name, note)``. ``name`` is None only when the value matches
+    nothing known, which is the one case where "check your wiring" is the
+    right advice rather than a guess.
+    """
+    for chip in CHIPS.values():
+        if magic in chip.magic:
+            return chip.name, "supported"
+    if magic in UNSUPPORTED:
+        name, reason = UNSUPPORTED[magic]
+        return name, reason
+    return None, (
+        "no part known to this tool answers with that value; either it is "
+        "newer than this table or the reply was not a chip-detect register"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class InputBinding:
+    """A message on ``channel`` raises ``event`` when ``when`` holds."""
+
+    channel: str
+    event: str
+    when: str = ""
+    doc: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Telemetry:
+    """What the device sends back, and where each field comes from.
+
+    Every field of the message must be given an expression over the machine's
+    variables, plus two the runtime supplies: ``state`` (the state's ordinal)
+    and ``seq`` (messages published so far). A field with no expression would
+    be sent as an unexplained zero.
+    """
+
+    channel: str
+    fields: dict[str, str] = field(default_factory=dict)
+
+
+#: How the model's messages leave the part.
+#:
+#: ``uart0`` is the peripheral UART on its default pins, which needs a
+#: USB-serial bridge wired to them. ``usb-serial-jtag`` is the controller built
+#: into every RISC-V ESP32, which is the same cable the ROM loader flashes
+#: over -- one lead, no bridge, and no pins used up.
+#:
+#: The choice is not cosmetic: a board plugged in by its native USB port and
+#: flashed with a UART0 firmware boots fine, flashes fine, verifies its digest
+#: fine, and then says nothing at all, because its output is going to two pins
+#: nobody is listening to.
+INTERFACES = ("uart0", "usb-serial-jtag")
+
+
+@dataclass
+class DeviceBinding:
+    chip: str = "esp32c3"
+    machine: str = ""
+    baud: int = 115200
+    interface: str = "uart0"
+    inputs: list[InputBinding] = field(default_factory=list)
+    telemetry: Telemetry | None = None
+
+    @property
+    def chip_spec(self) -> Chip:
+        try:
+            return CHIPS[self.chip]
+        except KeyError:
+            raise DeviceError(
+                f"unknown chip {self.chip!r}; known: {', '.join(sorted(CHIPS))}"
+            ) from None
+
+
+# --------------------------------------------------------------------------
+# Validation
+# --------------------------------------------------------------------------
+
+#: The two names the runtime binds in a telemetry expression, on top of the
+#: machine's own variables.
+RUNTIME_VARIABLES = ("state", "seq")
+
+
+def validate_device(
+    binding: DeviceBinding,
+    machines: list[StateMachine],
+    channels: ChannelSystem | None,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    if binding.interface not in INTERFACES:
+        findings.append(Finding(
+            "ERROR", "unknown-interface", binding.interface,
+            f"not an interface; known: {', '.join(INTERFACES)}",
+        ))
+    if binding.chip not in CHIPS:
+        findings.append(Finding(
+            "ERROR", "unknown-chip", binding.chip,
+            f"not a supported part; known: {', '.join(sorted(CHIPS))}",
+        ))
+
+    machine = next((m for m in machines if m.name == binding.machine), None)
+    if machine is None:
+        findings.append(Finding(
+            "ERROR", "unknown-machine", binding.machine or "(none)",
+            "the device runs one machine, and this names none of the document's",
+        ))
+
+    types = channels.types_by_name() if channels else {}
+    by_topic = channels.channels_by_name() if channels else {}
+
+    for index, item in enumerate(binding.inputs):
+        subject = f"inputs[{index}]"
+        channel = by_topic.get(item.channel)
+        if channel is None:
+            findings.append(Finding(
+                "ERROR", "unknown-channel", subject,
+                f"{item.channel!r} is not a declared channel",
+            ))
+        if machine is not None and item.event not in machine.event_names():
+            findings.append(Finding(
+                "ERROR", "unknown-event", subject,
+                f"{item.event!r} is not an event of {machine.name!r}",
+            ))
+        if channel is not None and item.when:
+            message = types.get(channel.type)
+            fields = [f.name for f in message.fields] if message else []
+            try:
+                node = expr.parse(item.when)
+                if expr.typecheck(node, fields) != "bool":
+                    findings.append(Finding(
+                        "ERROR", "condition-not-boolean", subject,
+                        f"{item.when!r} is a number; it has to be a condition",
+                    ))
+            except expr.ExprError as exc:
+                findings.append(Finding("ERROR", "bad-condition", subject, str(exc)))
+        elif channel is not None and not item.when:
+            findings.append(Finding(
+                "WARNING", "unconditional-input", subject,
+                f"every message on {item.channel} raises {item.event}",
+            ))
+
+    if binding.telemetry is None:
+        findings.append(Finding(
+            "WARNING", "no-telemetry", binding.machine or "device",
+            "the device sends nothing back, so nothing about it can be verified",
+        ))
+    elif machine is not None:
+        channel = by_topic.get(binding.telemetry.channel)
+        if channel is None:
+            findings.append(Finding(
+                "ERROR", "unknown-channel", "telemetry",
+                f"{binding.telemetry.channel!r} is not a declared channel",
+            ))
+        else:
+            message = types.get(channel.type)
+            known = [*machine.variable_names(), *RUNTIME_VARIABLES]
+            declared = set(binding.telemetry.fields)
+            for f in (message.fields if message else ()):
+                if f.name not in declared:
+                    findings.append(Finding(
+                        "ERROR", "unmapped-field", f"telemetry.{f.name}",
+                        "has no expression, so it would be sent as an unexplained zero",
+                    ))
+            for name, source in binding.telemetry.fields.items():
+                if message and name not in {f.name for f in message.fields}:
+                    findings.append(Finding(
+                        "ERROR", "unknown-field", f"telemetry.{name}",
+                        f"{message.name} has no field {name!r}",
+                    ))
+                try:
+                    if expr.typecheck(expr.parse(source), known) != "float":
+                        findings.append(Finding(
+                            "ERROR", "field-not-numeric", f"telemetry.{name}",
+                            f"{source!r} is a condition, not a number",
+                        ))
+                except expr.ExprError as exc:
+                    findings.append(Finding(
+                        "ERROR", "bad-field", f"telemetry.{name}", str(exc)
+                    ))
+
+    return sort_findings(findings)
+
+
+# --------------------------------------------------------------------------
+# The oracle
+# --------------------------------------------------------------------------
+
+
+class MachineRun:
+    """The modelled machine, interpreted.
+
+    Deliberately a direct reading of the table rather than a clever one: rows
+    in declaration order, first satisfied guard wins, exit / actions / entry in
+    that order. If this and the generated Rust disagree, one of them is wrong,
+    and that disagreement is the whole point of running both.
+    """
+
+    def __init__(self, machine: StateMachine) -> None:
+        self.machine = machine
+        self.state = machine.initial
+        self.variables = {
+            v.name: expr.single(float(v.initial)) for v in machine.variables
+        }
+        self.dispatched = 0
+
+    def dispatch(self, event: str) -> bool:
+        for row in self.machine.rows_for(self.state, event):
+            if row.guard and not expr.evaluate_source(
+                row.guard, self.variables, precision="single"
+            ):
+                continue
+            if row.internal:
+                self._run(row.actions)
+                self.dispatched += 1
+                return True
+            leaving = next(s for s in self.machine.states if s.name == self.state)
+            self._run(leaving.on_exit)
+            self._run(row.actions)
+            self.state = row.target
+            entering = next(s for s in self.machine.states if s.name == self.state)
+            self._run(entering.on_entry)
+            self.dispatched += 1
+            return True
+        return False
+
+    def _run(self, actions) -> None:
+        for action in actions:
+            assignment = parse_action(action)
+            self.variables[assignment.target] = float(
+                expr.evaluate(assignment.ast, self.variables, precision="single")
+            )
+
+    @property
+    def state_ordinal(self) -> int:
+        return self.machine.state_names().index(self.state)
+
+
+def _coerce(value: float, ty: str) -> Any:
+    """A field's value as it will survive the wire, not as Python holds it.
+
+    The device truncates a float into an `i16` and wraps a counter into a `u8`.
+    Comparing against un-truncated Python values would report a difference on
+    every field that happens to be an integer type, which is how a comparison
+    stops being read.
+    """
+    if ty == "bool":
+        return bool(value)
+    if ty in ("f32", "f64"):
+        return expr.single(value) if ty == "f32" else value
+    bits = SCALARS[ty] * 8
+    truncated = int(value)
+    if ty.startswith("u"):
+        return truncated % (1 << bits)
+    span = 1 << bits
+    wrapped = truncated % span
+    return wrapped - span if wrapped >= (span >> 1) else wrapped
+
+
+class DeviceRun:
+    """The whole device, interpreted: messages in, telemetry out."""
+
+    def __init__(
+        self,
+        binding: DeviceBinding,
+        machines: list[StateMachine],
+        channels: ChannelSystem,
+    ) -> None:
+        machine = next(m for m in machines if m.name == binding.machine)
+        self.binding = binding
+        self.channels = channels
+        self.run = MachineRun(machine)
+        self.seq = 0
+
+    def events_for(self, topic: str, message: dict[str, float]) -> list[str]:
+        """Which events a message raises, in the order the bindings declare."""
+        raised = []
+        for item in self.binding.inputs:
+            if item.channel != topic:
+                continue
+            if not item.when or expr.evaluate_source(
+                item.when, message, precision="single"
+            ):
+                raised.append(item.event)
+        return raised
+
+    def deliver(self, topic: str, message: dict[str, float]) -> list[dict[str, Any]]:
+        """Delivers one message and returns the telemetry it produces."""
+        out = []
+        for event in self.events_for(topic, message):
+            if self.run.dispatch(event):
+                out.append(self.telemetry())
+        return out
+
+    def telemetry(self) -> dict[str, Any]:
+        """What the device should publish right now."""
+        assert self.binding.telemetry is not None
+        channel = self.channels.channels_by_name()[self.binding.telemetry.channel]
+        message: MessageType = self.channels.types_by_name()[channel.type]
+        env = dict(self.run.variables)
+        env["state"] = float(self.run.state_ordinal)
+        env["seq"] = float(self.seq)
+        self.seq += 1
+        values: dict[str, Any] = {}
+        for f in message.fields:
+            source = self.binding.telemetry.fields.get(f.name, "0")
+            values[f.name] = _coerce(
+                float(expr.evaluate_source(source, env, precision="single")), f.ty
+            )
+        return values
+
+
+# --------------------------------------------------------------------------
+# JSON
+# --------------------------------------------------------------------------
+
+
+def device_from_dict(doc: dict[str, Any]) -> DeviceBinding:
+    telemetry = doc.get("telemetry")
+    return DeviceBinding(
+        chip=doc.get("chip", "esp32c3"),
+        machine=doc.get("machine", ""),
+        baud=int(doc.get("baud", 115200)),
+        interface=doc.get("interface", "uart0"),
+        inputs=[
+            InputBinding(
+                channel=i["channel"], event=i["event"],
+                when=i.get("when", ""), doc=i.get("doc", ""),
+            )
+            for i in doc.get("inputs", [])
+        ],
+        telemetry=Telemetry(
+            channel=telemetry["channel"], fields=dict(telemetry.get("fields", {}))
+        ) if telemetry else None,
+    )
+
+
+def device_to_dict(binding: DeviceBinding) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "chip": binding.chip,
+        "machine": binding.machine,
+        "baud": binding.baud,
+        "interface": binding.interface,
+        "inputs": [
+            {"channel": i.channel, "event": i.event, "when": i.when, "doc": i.doc}
+            for i in binding.inputs
+        ],
+    }
+    if binding.telemetry is not None:
+        out["telemetry"] = {
+            "channel": binding.telemetry.channel,
+            "fields": dict(binding.telemetry.fields),
+        }
+    return out

@@ -1,0 +1,381 @@
+"""``mbsys`` -- the editor's document, from a terminal.
+
+Every command here does exactly what the corresponding pane of the editor
+does, over the same file. That is not duplication for its own sake: an editor
+that is the only way to check a model cannot run in CI, and a CI check that
+reads a different format from the editor is a check people learn to distrust.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from model_based import expr
+from model_based.esp32 import firmware_sources
+from model_based.project import (
+    document_from_dict,
+    generate_sources,
+    validate_document,
+    write_project,
+)
+from model_based.render import all_renderings
+
+EXAMPLE = Path(__file__).with_name("example-system.json")
+
+
+def _load(path: Path):
+    return document_from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _report(findings) -> tuple[int, int]:
+    for finding in findings:
+        print(finding)
+    errors = sum(1 for f in findings if f.severity == "ERROR")
+    return errors, len(findings) - errors
+
+
+def cmd_validate(args) -> int:
+    findings = validate_document(_load(args.path))
+    errors, warnings = _report(findings)
+    print(f"\n{errors} error(s), {warnings} warning(s)")
+    if errors:
+        return 1
+    return 1 if (args.strict and warnings) else 0
+
+
+def cmd_generate(args) -> int:
+    document = _load(args.path)
+    try:
+        sources = generate_sources(document)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.out is None:
+        for name in sorted(sources):
+            print(f"===== {name} =====")
+            print(sources[name])
+        return 0
+    root = write_project(document, args.out)
+    for name in sorted(sources):
+        print(root / name)
+    return 0
+
+
+def cmd_build(args) -> int:
+    """Generate, then hand the answer to rustc.
+
+    A generator with no compiler behind it cannot be wrong until someone else
+    builds the output, which is the wrong person at the wrong time.
+    """
+    document = _load(args.path)
+    try:
+        root = write_project(document, args.out)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    cargo = os.environ.get("CARGO") or shutil.which("cargo")
+    if cargo is None:
+        print(f"wrote {root}; cargo is not on PATH, so it was not built", file=sys.stderr)
+        return 1
+    proc = subprocess.run(
+        [cargo, "build", "--release", "--manifest-path", str(root / "Cargo.toml")]
+    )
+    return proc.returncode
+
+
+def cmd_expr(args) -> int:
+    """One expression, in all three languages, with a value if it is bound."""
+    bindings: dict[str, float] = {}
+    for pair in args.bind:
+        name, _, value = pair.partition("=")
+        try:
+            bindings[name.strip()] = float(value)
+        except ValueError:
+            print(f"error: {pair!r} is not name=number", file=sys.stderr)
+            return 2
+    try:
+        node = expr.parse(args.expression)
+        kind = expr.typecheck(node, list(bindings) or None)
+    except expr.ExprError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        if exc.position is not None:
+            print("  " + args.expression, file=sys.stderr)
+            print("  " + " " * exc.position + "^", file=sys.stderr)
+        return 1
+    renderings = all_renderings(node)
+    print(f"type       {kind}")
+    print(f"variables  {', '.join(expr.variables(node)) or '(none)'}")
+    print(f"rust       {renderings['rust']}")
+    print(f"c          {renderings['c']}")
+    print(f"python     {renderings['python']}")
+    free = expr.variables(node)
+    if all(name in bindings for name in free):
+        print(f"value      {expr.evaluate(node, bindings)}")
+    return 0
+
+
+def cmd_firmware(args) -> int:
+    """Writes the firmware crate: the model, the app, and two binaries."""
+    document = _load(args.path)
+    if document.device is None:
+        print("error: the document has no `device` section", file=sys.stderr)
+        return 1
+    sources = firmware_sources(document, document.device)
+    if args.out is None:
+        for name in sorted(sources):
+            print(f"===== {name} =====")
+            print(sources[name])
+        return 0
+    for name, text in sources.items():
+        path = args.out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(path)
+    return 0
+
+
+def cmd_verify(args) -> int:
+    """The whole chain, against a virtual device.
+
+    Prints a ledger rather than a pass/fail, because which stage failed is the
+    entire content of the answer.
+    """
+    from model_based.verify import verify as run_verify
+
+    document = _load(args.path)
+    if document.device is None:
+        print("error: the document has no `device` section", file=sys.stderr)
+        return 1
+    report = run_verify(document, build=not args.no_build, port=args.port)
+    for stage in report.stages:
+        mark = "ok  " if stage.ok else "FAIL"
+        print(f"{mark} {stage.name:<15} {stage.seconds:6.2f}s  {stage.title}")
+        for line in stage.detail.splitlines():
+            print(f"                            {line}")
+        for key, value in stage.evidence.items():
+            if key in ("rows", "steps", "findings", "files", "segments"):
+                continue
+            print(f"       {key:<22} {value}")
+    print()
+    print("VERIFIED" if report.ok else "NOT VERIFIED", f"({report.device_kind} device)")
+    if report.device_kind == "virtual":
+        print(
+            "The image was built and written and its digest checked, but what ran\n"
+            "is a host build of the same generated firmware. Only a board runs the\n"
+            "RISC-V image itself."
+        )
+    else:
+        print("The image was executed by the part itself.")
+    return 0 if report.ok else 1
+
+
+def cmd_mesh(args) -> int:
+    """The pubsub topology as a service mesh: manifests, sources, or a verdict."""
+    from model_based.k8s import (
+        Kubectl,
+        generate_yaml,
+        mesh_sources,
+        validate_mesh,
+        verify_mesh,
+    )
+
+    document = _load(args.path)
+    if document.channels is None:
+        print("error: the document has no `channels` section", file=sys.stderr)
+        return 1
+
+    if args.what == "manifests":
+        for finding in validate_mesh(document.channels, args.namespace):
+            print(finding, file=sys.stderr)
+        print(generate_yaml(document, namespace=args.namespace, image=args.image), end="")
+        return 0
+
+    if args.what == "sources":
+        sources = mesh_sources(document)
+        if args.out is None:
+            for name in sorted(sources):
+                print(f"===== {name} =====")
+                print(sources[name])
+            return 0
+        for name, text in sources.items():
+            path = args.out / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            print(path)
+        return 0
+
+    report = verify_mesh(
+        document, namespace=args.namespace,
+        kubectl=Kubectl(binary=args.kubectl, namespace=args.namespace),
+    )
+    for stage in report.stages:
+        print(f"{'ok  ' if stage.ok else 'FAIL'} {stage.name:<12} "
+              f"{stage.seconds:6.2f}s  {stage.title}")
+        for line in stage.detail.splitlines():
+            print(f"                            {line}")
+    print()
+    print("VERIFIED" if report.ok else "NOT VERIFIED", "(mesh)")
+    if report.ok:
+        print(
+            "The declared edge carried the model's telemetry and the undeclared\n"
+            "one was refused by the sidecar. Both directions: a mesh that permits\n"
+            "everything passes the first on its own."
+        )
+    return 0 if report.ok else 1
+
+
+def cmd_equivalence(args) -> int:
+    """One document, every realisation available, and whether they agree."""
+    from model_based.equivalence import SUBSTRATES, equivalence
+
+    document = _load(args.path)
+    chosen = tuple(args.substrate) if args.substrate else SUBSTRATES
+    unknown = [s for s in chosen if s not in SUBSTRATES]
+    if unknown:
+        print(f"error: unknown substrate(s): {', '.join(unknown)}; "
+              f"known: {', '.join(SUBSTRATES)}", file=sys.stderr)
+        return 2
+
+    result = equivalence(
+        document, substrates=chosen, port=args.port,
+        namespace=args.namespace, base_url=args.url,
+    )
+    print(f"document {result.document_sha256}")
+    print()
+    print(result.table())
+    print()
+    if result.vacuous:
+        print("NOT COMPARED")
+        print(
+            f"only {len(result.ran)} realisation(s) answered, so there is nothing\n"
+            "to compare. A matrix with one row agrees with itself."
+        )
+        return 1
+    if result.agree:
+        print(f"AGREE across {len(result.ran)}: {', '.join(o.substrate for o in result.ran)}")
+        print(
+            "The same document produced the same telemetry on every realisation\n"
+            "that answered. Each already checks itself against the model; what\n"
+            "this adds is that they were all built from THIS document."
+        )
+        return 0
+    print("DISAGREE")
+    for substrate, digest in result.disagreements():
+        print(f"  {substrate} produced {digest}, the others did not")
+    return 1
+
+
+def cmd_example(args) -> int:
+    print(EXAMPLE.read_text(encoding="utf-8"), end="")
+    return 0
+
+
+def cmd_serve(args) -> int:
+    try:
+        import uvicorn
+    except ImportError:
+        print(
+            "error: the editor needs the service extra: "
+            "pip install 'model-based[service]'",
+            file=sys.stderr,
+        )
+        return 2
+    print(f"editor: http://{args.host}:{args.port}/editor")
+    uvicorn.run("model_based.service:app", host=args.host, port=args.port,
+                reload=args.reload)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="mbsys",
+        description="Channels, state machines and equations: validate, generate, serve.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("validate", help="report every finding in a document")
+    p.add_argument("path", type=Path)
+    p.add_argument("--strict", action="store_true",
+                   help="exit non-zero on warnings too, not just errors")
+    p.set_defaults(func=cmd_validate)
+
+    p = sub.add_parser("generate", help="emit the Rust crate")
+    p.add_argument("path", type=Path)
+    p.add_argument("-o", "--out", type=Path, help="write a crate here (default: stdout)")
+    p.set_defaults(func=cmd_generate)
+
+    p = sub.add_parser("build", help="emit the crate and run cargo build over it")
+    p.add_argument("path", type=Path)
+    p.add_argument("-o", "--out", type=Path, default=Path("target-model"),
+                   help="where to write the crate (default: ./target-model)")
+    p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser("expr", help="render one expression in Rust, C and Python")
+    p.add_argument("expression")
+    p.add_argument("-b", "--bind", action="append", default=[], metavar="NAME=VALUE",
+                   help="bind a variable so the expression is also evaluated")
+    p.set_defaults(func=cmd_expr)
+
+    p = sub.add_parser("firmware", help="emit the ESP32 firmware crate")
+    p.add_argument("path", type=Path)
+    p.add_argument("-o", "--out", type=Path, help="write the crate here (default: stdout)")
+    p.set_defaults(func=cmd_firmware)
+
+    p = sub.add_parser(
+        "verify", help="build, flash and interrogate a virtual device end to end"
+    )
+    p.add_argument("path", type=Path)
+    p.add_argument("--no-build", action="store_true",
+                   help="stop after generating sources; do not invoke cargo")
+    p.add_argument("--port", metavar="DEV",
+                   help="a real serial port (/dev/ttyUSB0). Without it the "
+                        "device is virtual and the flashed image is not executed")
+    p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("mesh", help="the pubsub topology as an Istio service mesh")
+    p.add_argument("what", choices=("manifests", "sources", "verify"))
+    p.add_argument("path", type=Path)
+    p.add_argument("-o", "--out", type=Path, help="for `sources`: write the crate here")
+    p.add_argument("--namespace", default="mbse")
+    p.add_argument("--image", default="mbse-node:latest")
+    p.add_argument("--kubectl", default="kubectl")
+    p.set_defaults(func=cmd_mesh)
+
+    p = sub.add_parser(
+        "equivalence",
+        help="run one document on every available realisation and compare them",
+    )
+    p.add_argument("path", type=Path)
+    p.add_argument("--substrate", action="append",
+                   help="restrict to these (repeatable): oracle host virtual "
+                        "browser mesh mcu")
+    p.add_argument("--port", help="serial port of a real part, for the mcu row")
+    p.add_argument("--namespace", default="mbse", help="for the mesh row")
+    p.add_argument("--url", help="an already-running editor, for the browser row")
+    p.set_defaults(func=cmd_equivalence)
+
+    p = sub.add_parser("example", help="print the worked example document")
+    p.set_defaults(func=cmd_example)
+
+    p = sub.add_parser("serve", help="run the editor")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--reload", action="store_true")
+    p.set_defaults(func=cmd_serve)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

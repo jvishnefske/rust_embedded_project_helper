@@ -59,7 +59,15 @@ def _state_init(kind: BlockKind, field: str) -> str:
     return f"{name}: 0.0"
 
 
-def generate_lib_rs(graph: BlockGraph, catalogue: dict[str, BlockKind]) -> str:
+def generate_lib_rs(
+    graph: BlockGraph, catalogue: dict[str, BlockKind], *, crate_attrs: bool = True
+) -> str:
+    """The block model as Rust.
+
+    ``crate_attrs`` emits the ``#![no_std]`` inner attribute, which is right at
+    a crate root and a compile error anywhere else. A larger project embeds
+    this as a module and declares ``no_std`` once, at its own root.
+    """
     kinds = resolve(graph, catalogue)
     order = schedule(graph, kinds)
     blocks = graph.by_id()
@@ -74,7 +82,7 @@ def generate_lib_rs(graph: BlockGraph, catalogue: dict[str, BlockKind]) -> str:
         if kind not in used_kinds:
             used_kinds.append(kind)
 
-    out: list[str] = [_HEADER, "#![no_std]", ""]
+    out: list[str] = [_HEADER] + (["#![no_std]", ""] if crate_attrs else [])
     out.extend(_kind_decl(k) + "\n" for k in used_kinds)
 
     fields = "\n".join(f"    b_{bid}: {kinds[bid].name}," for bid in order)

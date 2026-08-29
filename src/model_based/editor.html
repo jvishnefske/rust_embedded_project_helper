@@ -1,0 +1,1970 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>model-based editor</title>
+<style>
+/* One stylesheet, no framework: the editor is served by the same process that
+   generates the code, and a build step between the two would be a way for the
+   two to disagree. */
+:root {
+  --bg: #fbfbfd; --panel: #ffffff; --sunken: #f2f3f7; --line: #dcdfe8;
+  --ink: #1b1f2a; --muted: #6b7280; --accent: #1f6feb; --accent-soft: #e7f0ff;
+  --error: #c2333a; --error-soft: #fdecec; --warn: #9a6a00; --warn-soft: #fff6e0;
+  --ok: #1a7f4b; --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1117; --panel: #161a23; --sunken: #1c212c; --line: #2a3040;
+    --ink: #e6e9f0; --muted: #8b94a7; --accent: #6ea8fe; --accent-soft: #17233a;
+    --error: #ff7b72; --error-soft: #2c1719; --warn: #e3b341; --warn-soft: #2b2413;
+    --ok: #56d364;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.5 var(--sans); display: flex; flex-direction: column;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 5px 11px; cursor: pointer;
+}
+button:hover { border-color: var(--accent); color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover { filter: brightness(1.08); color: #fff; }
+button.icon { padding: 2px 8px; line-height: 1.4; }
+input, select, textarea {
+  background: var(--sunken); border: 1px solid var(--line); border-radius: 6px;
+  padding: 5px 8px; width: 100%; min-width: 0;
+}
+input:focus, select:focus, textarea:focus {
+  outline: 2px solid var(--accent-soft); border-color: var(--accent);
+}
+input.mono, textarea.mono { font-family: var(--mono); }
+input.bad { border-color: var(--error); }
+::placeholder { color: var(--muted); opacity: 0.65; }
+input[type=checkbox] { width: auto; }
+
+header {
+  display: flex; align-items: center; gap: 14px; padding: 10px 16px;
+  border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap;
+}
+header h1 { font-size: 15px; margin: 0; font-weight: 620; letter-spacing: -0.01em; }
+header h1 span { color: var(--muted); font-weight: 400; }
+#docname { width: 180px; font-family: var(--mono); }
+nav { display: flex; gap: 4px; margin-left: auto; }
+nav button { position: relative; }
+nav button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+nav .badge {
+  position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px;
+  border-radius: 9px; background: var(--error); color: #fff; font-size: 11px;
+  line-height: 17px; text-align: center; padding: 0 4px;
+}
+nav .badge.warn { background: var(--warn); color: #221a00; }
+.actions { display: flex; gap: 6px; }
+
+main { flex: 1; overflow: auto; padding: 16px; }
+.split { display: grid; grid-template-columns: 260px 1fr; gap: 16px; align-items: start; }
+.split.wide { grid-template-columns: 260px 1fr 300px; }
+@media (max-width: 1100px) { .split, .split.wide { grid-template-columns: 1fr; } }
+
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px; margin-bottom: 16px;
+}
+.card h2 {
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.07em;
+  color: var(--muted); margin: 0 0 10px; font-weight: 600;
+  display: flex; align-items: center; gap: 8px;
+}
+.card h2 .grow { flex: 1; }
+.hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-size: 11.5px; text-transform: uppercase;
+     letter-spacing: 0.05em; color: var(--muted); font-weight: 600;
+     padding: 4px 6px; border-bottom: 1px solid var(--line); }
+td { padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+td.shrink { width: 1%; white-space: nowrap; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.right { text-align: right; }
+
+.list { display: flex; flex-direction: column; gap: 2px; }
+.list button {
+  text-align: left; background: none; border: 1px solid transparent;
+  border-radius: 6px; padding: 5px 8px; width: 100%;
+}
+.list button:hover { background: var(--sunken); color: inherit; border-color: var(--line); }
+.list button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.list .sub { color: var(--muted); font-size: 12px; }
+.list button.active .sub { color: var(--accent); opacity: 0.8; }
+
+.grid2 { display: grid; grid-template-columns: 110px 1fr; gap: 8px 10px; align-items: center; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+  border-radius: 20px; background: var(--sunken); border: 1px solid var(--line);
+  font-size: 12.5px; font-family: var(--mono);
+}
+.chip button { border: none; background: none; padding: 0 0 0 2px; color: var(--muted); }
+.chip button:hover { color: var(--error); }
+.chip.ok { border-color: var(--ok); color: var(--ok); }
+.chip.no { color: var(--muted); text-decoration: line-through; }
+
+pre {
+  background: var(--sunken); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 12px; overflow: auto; font-family: var(--mono); font-size: 12.5px;
+  margin: 0; max-height: 60vh; white-space: pre;
+}
+code { font-family: var(--mono); font-size: 12.5px; }
+.rendering { display: grid; grid-template-columns: 62px 1fr; gap: 4px 8px; align-items: baseline; }
+.rendering .lang { color: var(--muted); font-size: 11.5px; text-transform: uppercase;
+                   letter-spacing: 0.05em; padding-top: 2px; }
+.rendering code { background: var(--sunken); border-radius: 5px; padding: 3px 7px;
+                  display: block; overflow-x: auto; }
+
+.tree { font-family: var(--mono); font-size: 12.5px; line-height: 1.45; }
+.tree ul { list-style: none; margin: 0; padding-left: 15px; border-left: 1px solid var(--line); }
+.tree > ul { padding-left: 0; border-left: none; }
+.tree .kind { color: var(--muted); font-size: 11px; }
+
+.matrix { overflow-x: auto; }
+.matrix table { min-width: 100%; width: auto; }
+.matrix th.state { text-transform: none; letter-spacing: 0; font-family: var(--mono);
+                   font-size: 12.5px; color: var(--ink); }
+.matrix td { border: 1px solid var(--line); vertical-align: top; padding: 4px; min-width: 120px; }
+.cell { display: flex; flex-direction: column; gap: 3px; }
+.cell .row {
+  font-family: var(--mono); font-size: 11.5px; background: var(--sunken);
+  border-radius: 4px; padding: 2px 5px; cursor: pointer; border: 1px solid transparent;
+}
+.cell .row:hover { border-color: var(--accent); }
+.cell .row .guard { color: var(--accent); }
+.cell .add { color: var(--muted); font-size: 11.5px; background: none; border: 1px dashed var(--line);
+             border-radius: 4px; padding: 1px 5px; cursor: pointer; text-align: left; }
+.cell .add:hover { color: var(--accent); border-color: var(--accent); }
+
+footer {
+  border-top: 1px solid var(--line); background: var(--panel);
+  max-height: 34vh; display: flex; flex-direction: column;
+}
+footer .bar {
+  display: flex; align-items: center; gap: 10px; padding: 7px 16px; cursor: pointer;
+  font-size: 12.5px;
+}
+footer .bar .count { font-family: var(--mono); }
+footer .findings { overflow: auto; padding: 0 16px 12px; }
+.finding {
+  display: grid; grid-template-columns: 62px 250px 1fr; gap: 10px; padding: 4px 0;
+  border-top: 1px solid var(--line); font-size: 12.5px; align-items: baseline;
+}
+.finding .sev { font-weight: 650; font-size: 11px; letter-spacing: 0.04em; }
+.finding.ERROR .sev { color: var(--error); }
+.finding.WARNING .sev { color: var(--warn); }
+.finding .subject { font-family: var(--mono); color: var(--muted); overflow-wrap: break-word; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.dot.ok { background: var(--ok); } .dot.err { background: var(--error); }
+.dot.warn { background: var(--warn); }
+.banner { border-radius: 8px; padding: 8px 11px; font-size: 12.5px; margin-bottom: 10px; }
+.banner.err { background: var(--error-soft); color: var(--error); }
+.banner.ok { background: var(--sunken); color: var(--ok); }
+.banner.warn { background: var(--warn-soft); color: var(--warn); }
+.filebar { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
+.filebar button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.palette { max-height: 62vh; overflow: auto; }
+.palette .fn { display: flex; gap: 8px; align-items: baseline; padding: 4px 6px;
+               border-radius: 6px; cursor: pointer; }
+.palette .fn:hover { background: var(--sunken); }
+.palette .fn .name { font-family: var(--mono); color: var(--accent); }
+.palette .fn .doc { color: var(--muted); font-size: 12px; flex: 1; }
+.bar-meter { height: 6px; border-radius: 3px; background: var(--sunken); overflow: hidden; }
+.bar-meter > div { height: 100%; background: var(--ok); }
+.bar-meter > div.warn { background: var(--warn); }
+.bar-meter > div.err { background: var(--error); }
+.ledger { display: flex; flex-direction: column; gap: 2px; }
+.stage { display: grid; grid-template-columns: 22px 1fr; gap: 8px; padding: 7px 8px;
+         border-radius: 8px; align-items: start; font-size: 13px; }
+.stage + .stage { border-top: 1px solid var(--line); border-radius: 0; }
+.stage .mark { font-weight: 700; text-align: center; }
+.stage.ok .mark { color: var(--ok); }
+.stage.bad .mark { color: var(--error); }
+.stage.bad { background: var(--error-soft); }
+.stage.pending .mark { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>model&#8209;based <span>editor</span></h1>
+  <input id="docname" class="mono" aria-label="document name" spellcheck="false">
+  <nav id="tabs"></nav>
+  <div class="actions">
+    <button id="open">Open</button>
+    <button id="save">Save</button>
+    <button id="example">Example</button>
+  </div>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+</header>
+<main id="pane"></main>
+<footer>
+  <div class="bar" id="findingsbar"></div>
+  <div class="findings" id="findings"></div>
+</footer>
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ *
+ * The document is the single source of truth and is exactly what the
+ * service reads: Save writes the same bytes the CLI validates, so
+ * "it looked fine in the editor" and "it passes the build" cannot be
+ * two different questions.
+ * ------------------------------------------------------------------ */
+
+const STORAGE_KEY = "model-based:document";
+
+function blankDocument() {
+  return {
+    name: "system",
+    equations: [],
+    machines: [],
+    channels: { name: "bus", types: [], channels: [], nodes: [] },
+  };
+}
+
+const state = {
+  doc: blankDocument(),
+  tab: "equations",
+  findings: [],
+  select: { equation: 0, machine: 0, type: 0, file: null },
+  language: null,
+  transports: null,
+  chips: null,
+  ledger: null,
+  sources: null,
+  compileResult: null,
+  bindings: {},
+};
+
+/* ---------- DOM helper: elements, not strings, so nothing needs escaping ---- */
+
+function h(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key === "html") node.innerHTML = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node && key !== "list") node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  for (const kid of kids.flat(9)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+const $ = (id) => document.getElementById(id);
+
+/* ---------- service ---------- */
+
+async function api(path, body) {
+  const options = body === undefined
+    ? {}
+    : { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(body) };
+  const response = await fetch(path, options);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.detail || response.statusText);
+  return payload;
+}
+
+/* ---------- validation, debounced ---------- */
+
+let validateTimer = null;
+function touch({ rerender = false } = {}) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.doc));
+  state.sources = null;
+  state.compileResult = null;
+  if (rerender) render();
+  clearTimeout(validateTimer);
+  validateTimer = setTimeout(validate, 250);
+}
+
+async function validate() {
+  try {
+    const result = await api("/system/validate", state.doc);
+    state.findings = result.findings;
+  } catch (error) {
+    state.findings = [{ severity: "ERROR", code: "document", subject: "-",
+                        message: String(error.message) }];
+  }
+  renderTabs();
+  renderFindings();
+}
+
+/* Findings carry a `section:subject` prefix, which is what lets a finding be
+   counted against the pane that can fix it. */
+function sectionOf(finding) {
+  const prefix = finding.subject.split(":")[0];
+  if (prefix === "equations") return "equations";
+  if (prefix.startsWith("machine")) return "machines";
+  if (prefix === "channels") return "channels";
+  if (prefix === "device") return "device";
+  return null;
+}
+
+/* ---------- chrome ---------- */
+
+const TABS = [
+  ["equations", "Equations"],
+  ["machines", "State machines"],
+  ["channels", "Channels"],
+  ["device", "Device"],
+  ["rust", "Rust"],
+];
+
+function renderTabs() {
+  const counts = {};
+  for (const finding of state.findings) {
+    const section = sectionOf(finding);
+    if (!section) continue;
+    counts[section] = counts[section] || { ERROR: 0, WARNING: 0 };
+    counts[section][finding.severity] += 1;
+  }
+  $("tabs").replaceChildren(...TABS.map(([id, label]) => {
+    const count = counts[id];
+    const errors = count ? count.ERROR : 0;
+    const warnings = count ? count.WARNING : 0;
+    return h("button", {
+      class: state.tab === id ? "active" : "",
+      onclick: () => { state.tab = id; render(); },
+    }, label,
+      errors ? h("span", { class: "badge" }, errors)
+             : warnings ? h("span", { class: "badge warn" }, warnings) : null);
+  }));
+}
+
+function renderFindings() {
+  const errors = state.findings.filter((f) => f.severity === "ERROR").length;
+  const warnings = state.findings.length - errors;
+  const dot = errors ? "err" : warnings ? "warn" : "ok";
+  $("findingsbar").replaceChildren(
+    h("span", { class: "dot " + dot }),
+    h("span", { class: "count" },
+      `${errors} error${errors === 1 ? "" : "s"}, ${warnings} warning${warnings === 1 ? "" : "s"}`),
+    h("span", { class: "muted" },
+      errors ? "generation is blocked until the errors are gone"
+             : "warnings do not block generation"),
+  );
+  $("findings").replaceChildren(...state.findings.map((finding) =>
+    h("div", {
+      class: "finding " + finding.severity,
+      onclick: () => {
+        const section = sectionOf(finding);
+        if (section) { state.tab = section; render(); }
+      },
+    },
+      h("span", { class: "sev" }, finding.severity),
+      h("span", { class: "subject" }, `${finding.code} · ${finding.subject}`),
+      h("span", {}, finding.message),
+    )));
+}
+
+/* ---------- shared little pieces ---------- */
+
+function field(label, control, hint) {
+  return [h("label", { class: "muted" }, label),
+          hint ? h("div", {}, control, h("div", { class: "hint" }, hint)) : control];
+}
+
+function textInput(object, key, options = {}) {
+  return h("input", {
+    value: object[key] ?? "",
+    class: options.mono === false ? "" : "mono",
+    placeholder: options.placeholder || "",
+    spellcheck: false,
+    oninput: (event) => {
+      object[key] = event.target.value;
+      touch();
+      if (options.live) options.live(event.target);
+    },
+  });
+}
+
+function numberInput(object, key, options = {}) {
+  return h("input", {
+    type: "number", step: options.step || "any", value: object[key] ?? "",
+    class: "mono",
+    oninput: (event) => {
+      const text = event.target.value;
+      object[key] = text === "" ? (options.blank ?? null) : Number(text);
+      touch();
+    },
+  });
+}
+
+function selectInput(object, key, choices, options = {}) {
+  return h("select", {
+    onchange: (event) => {
+      object[key] = event.target.value;
+      touch({ rerender: options.rerender });
+    },
+  }, ...choices.map((choice) => {
+    const [value, label] = Array.isArray(choice) ? choice : [choice, choice];
+    return h("option", { value, selected: object[key] === value }, label);
+  }));
+}
+
+function deleteButton(title, onclick) {
+  return h("button", { class: "icon", title, onclick: () => { onclick(); touch({ rerender: true }); } }, "×");
+}
+
+function removeButton(list, index, options = {}) {
+  return h("button", {
+    class: "icon", title: "remove",
+    onclick: () => { list.splice(index, 1); if (options.after) options.after(); touch({ rerender: true }); },
+  }, "×");
+}
+
+function cardHeader(title, ...extra) {
+  return h("h2", {}, title, h("span", { class: "grow" }), ...extra);
+}
+
+/* ================================================================== *
+ * Equations
+ *
+ * The pane is built around one idea: an equation is not text, it is a
+ * tree, and the three renderings are the same tree. Showing all three
+ * side by side is what makes "language agnostic" checkable rather than
+ * claimed -- and the AST underneath answers the precedence question
+ * that reading the line cannot.
+ * ================================================================== */
+
+function renderEquations() {
+  const equations = state.doc.equations;
+  const index = Math.min(state.select.equation, equations.length - 1);
+  const equation = equations[index];
+
+  const list = h("div", { class: "card" },
+    cardHeader("Equations", h("button", {
+      class: "icon",
+      onclick: () => {
+        equations.push({ name: `equation_${equations.length + 1}`, expression: "",
+                         doc: "", inputs: [], unit: "" });
+        state.select.equation = equations.length - 1;
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    h("div", { class: "list" }, ...equations.map((item, i) =>
+      h("button", {
+        class: i === index ? "active" : "",
+        onclick: () => { state.select.equation = i; render(); },
+      },
+        h("div", { class: "mono" }, item.name || "(unnamed)"),
+        h("div", { class: "sub" }, item.expression || "no expression"),
+      ))),
+    equations.length ? null : h("p", { class: "hint" },
+      "Nothing yet. An equation is a name, an expression, and the parameters it takes."),
+  );
+
+  const detail = equation
+    ? h("div", {},
+        h("div", { class: "card" },
+          cardHeader("Definition", removeButton(equations, index, {
+            after: () => { state.select.equation = 0; },
+          })),
+          h("div", { class: "grid2" },
+            ...field("Name", textInput(equation, "name")),
+            ...field("Expression", textInput(equation, "expression", {
+              live: () => checkExpression(equation),
+            })),
+            ...field("Doc", textInput(equation, "doc", { mono: false })),
+            ...field("Unit", textInput(equation, "unit", { placeholder: "m/s^2" })),
+            ...field("Inputs",
+              h("input", {
+                class: "mono", value: (equation.inputs || []).join(", "),
+                placeholder: "(inferred from the expression)",
+                spellcheck: false,
+                oninput: (event) => {
+                  equation.inputs = event.target.value.split(",")
+                    .map((s) => s.trim()).filter(Boolean);
+                  touch();
+                  checkExpression(equation);
+                },
+              }),
+              "Declare them when the parameter order is an interface. Left blank, " +
+              "it follows first appearance -- which moves when you rearrange the expression."),
+          )),
+        h("div", { class: "card", id: "exprlive" }),
+      )
+    : h("div", { class: "card" }, h("p", { class: "hint" }, "Select or add an equation."));
+
+  const pane = h("div", { class: "split wide" }, list, detail, renderPalette());
+  $("pane").replaceChildren(pane);
+  if (equation) checkExpression(equation);
+}
+
+/* One request per keystroke, and a parse failure is a normal answer rather
+   than an error: half-typed input is what an editor mostly holds. */
+let exprTimer = null;
+function checkExpression(equation) {
+  clearTimeout(exprTimer);
+  exprTimer = setTimeout(async () => {
+    const target = $("exprlive");
+    if (!target) return;
+    if (!equation.expression.trim()) {
+      target.replaceChildren(cardHeader("Renderings"),
+        h("p", { class: "hint" }, "Type an expression to see it in Rust, C and Python."));
+      return;
+    }
+    const result = await api("/expression", {
+      expression: equation.expression,
+      variables: state.bindings,
+      known: (equation.inputs && equation.inputs.length) ? equation.inputs : null,
+    });
+    target.replaceChildren(...renderExpressionResult(result, equation));
+  }, 180);
+}
+
+function renderExpressionResult(result, equation) {
+  if (!result.ok) {
+    return [cardHeader("Renderings"),
+            h("div", { class: "banner err" }, result.error),
+            result.position === null || result.position === undefined ? null :
+              h("pre", {}, equation.expression + "\n" + " ".repeat(result.position) + "^")];
+  }
+
+  const bindingRow = result.variables.length
+    ? h("div", { class: "chips" }, ...result.variables.map((name) =>
+        h("span", { class: "chip" }, name, "=", h("input", {
+          type: "number", step: "any", class: "mono",
+          style: "width:78px;padding:1px 5px",
+          value: state.bindings[name] ?? "",
+          oninput: (event) => {
+            state.bindings[name] = event.target.value === "" ? undefined : Number(event.target.value);
+            checkExpression(equation);
+          },
+        }))))
+    : h("span", { class: "muted" }, "no variables: this is a constant");
+
+  const value = "value" in result
+    ? h("code", {}, typeof result.value === "boolean"
+        ? String(result.value)
+        : Number(result.value.toPrecision(9)))
+    : h("span", { class: "muted" }, result.value_error || "bind every variable to evaluate");
+
+  return [
+    cardHeader("Renderings",
+      h("span", { class: "chip" }, result.type),
+      result.needs_libm ? h("span", { class: "chip" }, "needs libm") : null),
+    h("div", { class: "rendering" },
+      h("span", { class: "lang" }, "Rust"), h("code", {}, result.rust),
+      h("span", { class: "lang" }, "C"), h("code", {}, result.c),
+      h("span", { class: "lang" }, "Python"), h("code", {}, result.python),
+    ),
+    h("p", { class: "hint" },
+      "The Rust rendering is what is generated; C and Python are the same tree, " +
+      "so the doc comment above the generated function is not a paraphrase."),
+    h("h2", { style: "margin-top:16px" }, "Evaluate"),
+    bindingRow,
+    h("div", { class: "rendering", style: "margin-top:8px" },
+      h("span", { class: "lang" }, "="), value),
+    h("h2", { style: "margin-top:16px" }, "Parse tree"),
+    h("div", { class: "tree" }, renderTree(result.ast)),
+  ];
+}
+
+function renderTree(node) {
+  return h("ul", {}, h("li", {},
+    h("span", { class: "kind" }, node.node + " "), node.label,
+    node.children && node.children.length
+      ? h("ul", {}, ...node.children.map((child) => h("li", {}, renderTree(child))))
+      : null));
+}
+
+function renderPalette() {
+  const language = state.language;
+  if (!language) return h("div", { class: "card" }, "Loading the language…");
+  const search = h("input", {
+    placeholder: "filter", spellcheck: false,
+    oninput: (event) => paint(event.target.value.trim().toLowerCase()),
+  });
+  const body = h("div", { class: "palette" });
+
+  function insert(text) {
+    const equation = state.doc.equations[state.select.equation];
+    if (!equation) return;
+    equation.expression = (equation.expression || "") + text;
+    render();
+    touch();
+  }
+
+  function paint(filter) {
+    const matches = (name, doc) =>
+      !filter || name.includes(filter) || (doc || "").toLowerCase().includes(filter);
+    body.replaceChildren(
+      h("h2", {}, "Functions"),
+      ...language.functions.filter((fn) => matches(fn.name, fn.doc)).map((fn) =>
+        h("div", {
+          class: "fn", title: `C: ${fn.c}\nPython: ${fn.python}\nRust: ${fn.rust}` +
+                              (fn.note ? `\n\n${fn.note}` : ""),
+          onclick: () => insert(fn.name + "()"),
+        },
+          h("span", { class: "name" }, fn.name),
+          h("span", { class: "doc" }, fn.doc),
+          fn.returns === "bool" ? h("span", { class: "chip" }, "bool") : null)),
+      h("h2", { style: "margin-top:14px" }, "Constants"),
+      h("div", { class: "chips" }, ...language.constants
+        .filter((k) => matches(k.name, k.doc))
+        .map((k) => h("span", {
+          class: "chip", title: `C: ${k.c}\nPython: ${k.python}\nRust: ${k.rust}`,
+          onclick: () => insert(k.name),
+        }, k.name))),
+      h("h2", { style: "margin-top:14px" }, "Not in the intersection"),
+      h("div", { class: "chips" }, ...language.excluded.map((item) =>
+        h("span", { class: "chip no", title: item.reason }, item.name))),
+      h("p", { class: "hint" },
+        "Everything above exists in both C99 math.h and Python's math, with the " +
+        "same argument order. Hover a struck-through name for why it is absent."),
+    );
+  }
+  paint("");
+  return h("div", { class: "card" }, cardHeader("Palette"), search, body);
+}
+
+/* ================================================================== *
+ * State machines
+ *
+ * The dense matrix is the centrepiece, and the empty cells are the
+ * reason. A machine's IGNORED events are as much a decision as its
+ * handled ones, and they are the ones nobody writes down -- so the
+ * matrix shows every (state, event) pair whether or not a row exists,
+ * and clicking an empty one is how a row gets added.
+ * ================================================================== */
+
+function blankMachine(n) {
+  return {
+    name: `machine_${n}`, initial: "idle",
+    states: [{ name: "idle", on_entry: [], on_exit: [] }],
+    events: [{ name: "start" }],
+    variables: [],
+    transitions: [],
+  };
+}
+
+function renderMachines() {
+  const machines = state.doc.machines;
+  const index = Math.min(state.select.machine, machines.length - 1);
+  const machine = machines[index];
+
+  const list = h("div", { class: "card" },
+    cardHeader("Machines", h("button", {
+      class: "icon",
+      onclick: () => {
+        machines.push(blankMachine(machines.length + 1));
+        state.select.machine = machines.length - 1;
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    h("div", { class: "list" }, ...machines.map((item, i) =>
+      h("button", {
+        class: i === index ? "active" : "",
+        onclick: () => { state.select.machine = i; render(); },
+      },
+        h("div", { class: "mono" }, item.name),
+        h("div", { class: "sub" },
+          `${item.states.length} states · ${item.events.length} events · ` +
+          `${item.transitions.length} rows`),
+      ))),
+  );
+
+  const detail = machine ? h("div", {},
+    h("div", { class: "card" },
+      cardHeader("Definition", removeButton(machines, index, {
+        after: () => { state.select.machine = 0; },
+      })),
+      h("div", { class: "grid2" },
+        ...field("Name", textInput(machine, "name"),
+          "It becomes a Rust module, so it has to be an identifier."),
+        ...field("Initial state",
+          selectInput(machine, "initial", machine.states.map((s) => s.name), { rerender: true })),
+      )),
+    renderStates(machine),
+    renderEvents(machine),
+    renderVariables(machine),
+    renderMatrix(machine),
+    renderTransitions(machine),
+  ) : h("div", { class: "card" }, h("p", { class: "hint" }, "Add a machine to begin."));
+
+  $("pane").replaceChildren(h("div", { class: "split" }, list, detail));
+}
+
+function actionsInput(owner, key) {
+  return h("input", {
+    class: "mono", value: (owner[key] || []).join("; "),
+    placeholder: "x = x + 1; y = 0", spellcheck: false,
+    oninput: (event) => {
+      owner[key] = event.target.value.split(";").map((s) => s.trim()).filter(Boolean);
+      touch();
+    },
+  });
+}
+
+function renderStates(machine) {
+  return h("div", { class: "card" },
+    cardHeader("States", h("button", {
+      class: "icon",
+      onclick: () => {
+        machine.states.push({ name: `state_${machine.states.length + 1}`,
+                              on_entry: [], on_exit: [] });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Name"), h("th", {}, "On entry"), h("th", {}, "On exit"), h("th", {}))),
+      h("tbody", {}, ...machine.states.map((item, i) =>
+        h("tr", {},
+          h("td", {}, textInput(item, "name")),
+          h("td", {}, actionsInput(item, "on_entry")),
+          h("td", {}, actionsInput(item, "on_exit")),
+          h("td", { class: "shrink" }, removeButton(machine.states, i)),
+        )))),
+    h("p", { class: "hint" },
+      "Entry and exit actions are assignments, separated by ';'. An internal " +
+      "transition runs neither."),
+  );
+}
+
+function renderEvents(machine) {
+  const draft = h("input", {
+    placeholder: "new event", spellcheck: false, class: "mono",
+    style: "width:150px",
+    onkeydown: (event) => {
+      if (event.key !== "Enter" || !event.target.value.trim()) return;
+      machine.events.push({ name: event.target.value.trim() });
+      touch({ rerender: true });
+    },
+  });
+  return h("div", { class: "card" },
+    cardHeader("Events"),
+    h("div", { class: "chips" },
+      ...machine.events.map((item, i) =>
+        h("span", { class: "chip" }, item.name, removeButton(machine.events, i))),
+      draft),
+    h("p", { class: "hint" },
+      "Nothing is evaluated between events: the machine at rest costs nothing."),
+  );
+}
+
+function renderVariables(machine) {
+  return h("div", { class: "card" },
+    cardHeader("Variables", h("button", {
+      class: "icon",
+      onclick: () => {
+        machine.variables.push({ name: `v${machine.variables.length + 1}`, initial: 0 });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    machine.variables.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Name"), h("th", {}, "Initial"), h("th", {}, "Doc"), h("th", {}))),
+      h("tbody", {}, ...machine.variables.map((item, i) =>
+        h("tr", {},
+          h("td", {}, textInput(item, "name")),
+          h("td", { style: "width:120px" }, numberInput(item, "initial", { blank: 0 })),
+          h("td", {}, textInput(item, "doc", { mono: false })),
+          h("td", { class: "shrink" }, removeButton(machine.variables, i)),
+        )))) : h("p", { class: "hint" },
+          "Guards and actions can only read and write these; a machine with no " +
+          "variables is a pure automaton."),
+  );
+}
+
+function renderMatrix(machine) {
+  const rowsFor = (stateName, eventName) =>
+    machine.transitions.filter((t) => t.state === stateName && t.event === eventName);
+
+  const table = h("table", {},
+    h("thead", {}, h("tr", {},
+      h("th", {}, ""),
+      ...machine.events.map((event) => h("th", { class: "state" }, event.name)))),
+    h("tbody", {}, ...machine.states.map((stateItem) =>
+      h("tr", {},
+        h("th", { class: "state" }, stateItem.name),
+        ...machine.events.map((event) => {
+          const rows = rowsFor(stateItem.name, event.name);
+          return h("td", {}, h("div", { class: "cell" },
+            ...rows.map((row) => h("div", {
+              class: "row",
+              title: "edit below",
+              onclick: () => {
+                const target = document.querySelector(
+                  `[data-row="${machine.transitions.indexOf(row)}"]`);
+                if (target) { target.scrollIntoView({ block: "center" }); target.focus(); }
+              },
+            },
+              row.internal ? "(internal)" : "→ " + row.target,
+              row.guard ? h("span", { class: "guard" }, " [" + row.guard + "]") : null)),
+            h("button", {
+              class: "add",
+              onclick: () => {
+                machine.transitions.push({
+                  state: stateItem.name, event: event.name,
+                  target: stateItem.name, guard: "", actions: [], internal: false,
+                });
+                touch({ rerender: true });
+              },
+            }, rows.length ? "+ row" : "+ handle"),
+          ));
+        }),
+      ))));
+
+  return h("div", { class: "card" },
+    cardHeader("Transition table"),
+    h("div", { class: "matrix" }, table),
+    h("p", { class: "hint" },
+      "Every (state, event) pair, including the ones nothing handles. Rows in one " +
+      "cell are tried top to bottom and the first whose guard holds wins, so an " +
+      "unguarded row is a default and anything after it is dead."),
+  );
+}
+
+function renderTransitions(machine) {
+  const stateNames = machine.states.map((s) => s.name);
+  const eventNames = machine.events.map((e) => e.name);
+  return h("div", { class: "card" },
+    cardHeader("Rows", h("button", {
+      class: "icon",
+      onclick: () => {
+        machine.transitions.push({
+          state: stateNames[0] || "", event: eventNames[0] || "",
+          target: stateNames[0] || "", guard: "", actions: [], internal: false,
+        });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    machine.transitions.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "State"), h("th", {}, "Event"), h("th", {}, "Guard"),
+        h("th", {}, "Target"), h("th", {}, "Actions"),
+        h("th", { class: "shrink" }, "Int."), h("th", {}))),
+      h("tbody", {}, ...machine.transitions.map((row, i) =>
+        h("tr", {},
+          h("td", {}, selectInput(row, "state", stateNames, { rerender: true })),
+          h("td", {}, selectInput(row, "event", eventNames, { rerender: true })),
+          h("td", {}, h("input", {
+            class: "mono", value: row.guard || "", placeholder: "(always)",
+            spellcheck: false, "data-row": i,
+            oninput: (event) => { row.guard = event.target.value; touch(); },
+          })),
+          h("td", {}, selectInput(row, "target", stateNames, { rerender: true })),
+          h("td", {}, actionsInput(row, "actions")),
+          h("td", { class: "shrink" }, h("input", {
+            type: "checkbox", checked: !!row.internal,
+            title: "internal: run the actions, do not leave the state",
+            onchange: (event) => {
+              row.internal = event.target.checked;
+              if (row.internal) row.target = row.state;
+              touch({ rerender: true });
+            },
+          })),
+          h("td", { class: "shrink" }, removeButton(machine.transitions, i)),
+        )))) : h("p", { class: "hint" },
+          "No rows yet. Click a cell in the table above to handle a (state, event) pair."),
+  );
+}
+
+/* ================================================================== *
+ * Channels
+ *
+ * The pane is arranged around the fit question: every channel row
+ * shows its message size against the ceiling of the transport it was
+ * assigned, and every bus with a declared bitrate shows its offered
+ * load. Those are the two failures a topology diagram cannot show.
+ * ================================================================== */
+
+const SCALAR_SIZE = { bool: 1, u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4,
+                      u64: 8, i64: 8, f32: 4, f64: 8 };
+const SCALARS = Object.keys(SCALAR_SIZE);
+
+/* A local mirror of the wire-size rule, for a readout that updates as you
+   type. The server stays authoritative: what it reports is what blocks. */
+function wireSize(type) {
+  if (!type) return 0;
+  return (type.fields || []).reduce(
+    (total, f) => total + (SCALAR_SIZE[f.ty] || 0) * (f.count || 1), 0);
+}
+
+function renderChannels() {
+  const system = state.doc.channels;
+  const typeIndex = Math.min(state.select.type, system.types.length - 1);
+  const type = system.types[typeIndex];
+
+  const typeList = h("div", { class: "card" },
+    cardHeader("Message types", h("button", {
+      class: "icon",
+      onclick: () => {
+        system.types.push({ name: `Message${system.types.length + 1}`, fields: [], doc: "" });
+        state.select.type = system.types.length - 1;
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    h("div", { class: "list" }, ...system.types.map((item, i) =>
+      h("button", {
+        class: i === typeIndex ? "active" : "",
+        onclick: () => { state.select.type = i; render(); },
+      },
+        h("div", { class: "mono" }, item.name),
+        h("div", { class: "sub" }, `${wireSize(item)} bytes on the wire`),
+      ))),
+  );
+
+  const typeEditor = type ? h("div", { class: "card" },
+    cardHeader(`${type.name} · ${wireSize(type)} bytes`,
+      h("button", {
+        class: "icon",
+        onclick: () => {
+          type.fields.push({ name: `field${type.fields.length + 1}`, ty: "f32", count: 1 });
+          touch({ rerender: true });
+        },
+      }, "+ Field"),
+      removeButton(system.types, typeIndex, { after: () => { state.select.type = 0; } })),
+    h("div", { class: "grid2", style: "margin-bottom:10px" },
+      ...field("Name", textInput(type, "name")),
+      ...field("Doc", textInput(type, "doc", { mono: false })),
+    ),
+    type.fields.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Field"), h("th", {}, "Type"), h("th", {}, "Count"),
+        h("th", { class: "right" }, "Offset"), h("th", { class: "right" }, "Bytes"),
+        h("th", {}))),
+      h("tbody", {}, ...(() => {
+        let offset = 0;
+        return type.fields.map((item, i) => {
+          const size = (SCALAR_SIZE[item.ty] || 0) * (item.count || 1);
+          const at = offset;
+          offset += size;
+          return h("tr", {},
+            h("td", {}, textInput(item, "name")),
+            h("td", { style: "width:110px" }, selectInput(item, "ty", SCALARS, { rerender: true })),
+            h("td", { style: "width:90px" }, numberInput(item, "count", { step: 1, blank: 1 })),
+            h("td", { class: "right mono muted" }, at),
+            h("td", { class: "right mono" }, size),
+            h("td", { class: "shrink" }, removeButton(type.fields, i)));
+        });
+      })())) : h("p", { class: "hint" }, "No fields: the channel would carry only its own arrival."),
+    h("p", { class: "hint" },
+      "Little-endian, in this order, with no padding. The layout is generated " +
+      "rather than taken from the compiler, because the two ends of a channel " +
+      "are routinely not the same compiler."),
+  ) : h("div", { class: "card" }, h("p", { class: "hint" }, "Add a message type."));
+
+  $("pane").replaceChildren(
+    h("div", { class: "split" }, typeList, typeEditor),
+    renderChannelTable(system),
+    renderNodes(system),
+    renderBusLoad(system),
+  );
+}
+
+/* The config keys a transport needs, plus the ones it merely accepts. `bus`
+   and `bitrate` are how a link is named and rated, which is what makes the
+   load estimate possible at all. */
+const OPTIONAL_CONFIG = ["bus", "bitrate"];
+
+function renderChannelTable(system) {
+  const transports = state.transports || {};
+  const typeNames = system.types.map((t) => t.name);
+  const byName = Object.fromEntries(system.types.map((t) => [t.name, t]));
+
+  const rows = system.channels.map((channel, i) => {
+    const transport = transports[channel.transport];
+    const size = wireSize(byName[channel.type]);
+    const ceiling = transport ? transport.max_payload : null;
+    const fits = ceiling === null || ceiling === undefined || size <= ceiling;
+    const keys = [...(transport ? transport.required_config : []), ...OPTIONAL_CONFIG];
+    channel.config = channel.config || {};
+
+    return h("tr", {},
+      h("td", {}, textInput(channel, "name")),
+      h("td", { style: "width:130px" }, selectInput(channel, "type", typeNames, { rerender: true })),
+      h("td", { style: "width:110px" },
+        selectInput(channel, "transport", Object.keys(transports), { rerender: true })),
+      h("td", { class: "right mono", style: fits ? "" : "color:var(--error)" },
+        ceiling === null || ceiling === undefined ? `${size} B` : `${size}/${ceiling} B`),
+      h("td", {}, h("div", { class: "chips" }, ...keys.map((key) =>
+        h("span", { class: "chip" }, key, h("input", {
+          class: "mono", style: "width:88px;padding:1px 5px",
+          value: channel.config[key] ?? "",
+          placeholder: key === "bitrate" ? "bit/s" : "",
+          oninput: (event) => {
+            const text = event.target.value;
+            if (text === "") delete channel.config[key];
+            else channel.config[key] = /^-?\d+(\.\d+)?$/.test(text) ? Number(text) : text;
+            touch();
+          },
+        }))))),
+      h("td", { style: "width:96px" }, numberInput(channel, "rate_hz")),
+      h("td", { style: "width:72px" }, numberInput(channel, "depth", { step: 1, blank: 1 })),
+      h("td", { class: "shrink" }, h("input", {
+        type: "checkbox", checked: !!channel.reliable, title: "requires reliable delivery",
+        onchange: (event) => { channel.reliable = event.target.checked; touch({ rerender: true }); },
+      })),
+      h("td", { class: "shrink" }, h("input", {
+        type: "checkbox", checked: !!channel.ordered, title: "requires ordering",
+        onchange: (event) => { channel.ordered = event.target.checked; touch({ rerender: true }); },
+      })),
+      h("td", { class: "shrink" }, removeButton(system.channels, i)),
+    );
+  });
+
+  return h("div", { class: "card" },
+    cardHeader("Channels", h("button", {
+      class: "icon",
+      onclick: () => {
+        system.channels.push({
+          name: `topic.${system.channels.length + 1}`,
+          type: system.types[0] ? system.types[0].name : "",
+          transport: "inproc", config: {}, rate_hz: null, depth: 1,
+          reliable: false, ordered: false,
+        });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    system.channels.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Topic"), h("th", {}, "Type"), h("th", {}, "Transport"),
+        h("th", { class: "right" }, "Size"), h("th", {}, "Config"),
+        h("th", {}, "Rate Hz"), h("th", {}, "Depth"),
+        h("th", { class: "shrink" }, "Rel"), h("th", { class: "shrink" }, "Ord"), h("th", {}))),
+      h("tbody", {}, ...rows)) : h("p", { class: "hint" }, "No channels yet."),
+    h("p", { class: "hint" },
+      "Rel and Ord are what the channel REQUIRES, not what the transport does. " +
+      "A requirement the transport cannot meet is an error, not a silent downgrade."),
+    renderTransportReference(),
+  );
+}
+
+function renderTransportReference() {
+  const transports = state.transports || {};
+  return h("details", { style: "margin-top:10px" },
+    h("summary", { class: "muted", style: "cursor:pointer;font-size:12.5px" },
+      "Transport capabilities"),
+    h("table", { style: "margin-top:8px" },
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Transport"), h("th", { class: "right" }, "Max payload"),
+        h("th", {}, "Ordered"), h("th", {}, "Reliable"), h("th", {}, "Multicast"),
+        h("th", {}, "Addressing"), h("th", { class: "right" }, "Overhead"),
+        h("th", {}, "Notes"))),
+      h("tbody", {}, ...Object.entries(transports).map(([name, t]) =>
+        h("tr", {},
+          h("td", { class: "mono" }, name),
+          h("td", { class: "right mono" },
+            t.max_payload === null ? "framed" : t.max_payload + " B"),
+          h("td", {}, t.ordered ? "yes" : h("span", { class: "muted" }, "no")),
+          h("td", {}, t.reliable ? "yes" : h("span", { class: "muted" }, "no")),
+          h("td", {}, t.multicast ? "yes" : h("span", { class: "muted" }, "no")),
+          h("td", { class: "mono muted" }, t.addressing),
+          h("td", { class: "right mono muted" }, t.overhead_bytes + " B"),
+          h("td", { class: "muted" }, t.doc))))));
+}
+
+function renderNodes(system) {
+  const topics = system.channels.map((c) => c.name);
+  const toggle = (node, key, topic) => h("span", {
+    class: "chip" + ((node[key] || []).includes(topic) ? " ok" : ""),
+    onclick: () => {
+      node[key] = node[key] || [];
+      const at = node[key].indexOf(topic);
+      if (at === -1) node[key].push(topic); else node[key].splice(at, 1);
+      touch({ rerender: true });
+    },
+  }, topic);
+
+  return h("div", { class: "card" },
+    cardHeader("Nodes", h("button", {
+      class: "icon",
+      onclick: () => {
+        system.nodes.push({ name: `node_${system.nodes.length + 1}`,
+                            publishes: [], subscribes: [] });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    system.nodes.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", { style: "width:160px" }, "Node"), h("th", {}, "Publishes"),
+        h("th", {}, "Subscribes"), h("th", {}))),
+      h("tbody", {}, ...system.nodes.map((node, i) =>
+        h("tr", {},
+          h("td", {}, textInput(node, "name")),
+          h("td", {}, h("div", { class: "chips" },
+            ...topics.map((topic) => toggle(node, "publishes", topic)))),
+          h("td", {}, h("div", { class: "chips" },
+            ...topics.map((topic) => toggle(node, "subscribes", topic)))),
+          h("td", { class: "shrink" }, removeButton(system.nodes, i)),
+        )))) : h("p", { class: "hint" },
+          "A channel with no publisher is a subscriber that waits forever, and " +
+          "nothing at run time says which of the two names was misspelled."),
+  );
+}
+
+function renderBusLoad(system) {
+  const transports = state.transports || {};
+  const byName = Object.fromEntries(system.types.map((t) => [t.name, t]));
+  const buses = {};
+  for (const channel of system.channels) {
+    const transport = transports[channel.transport];
+    if (!transport || channel.rate_hz === null || channel.rate_hz === undefined) continue;
+    const bus = (channel.config && channel.config.bus) || channel.transport;
+    const bits = (wireSize(byName[channel.type]) + transport.overhead_bytes) * 8 * channel.rate_hz;
+    buses[bus] = buses[bus] || { offered: 0, bitrate: null, channels: 0 };
+    buses[bus].offered += bits;
+    buses[bus].channels += 1;
+    if (channel.config && channel.config.bitrate) buses[bus].bitrate = Number(channel.config.bitrate);
+  }
+  const entries = Object.entries(buses);
+  if (!entries.length) return h("div", {});
+
+  return h("div", { class: "card" },
+    cardHeader("Bus load"),
+    h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Bus"), h("th", { class: "right" }, "Channels"),
+        h("th", { class: "right" }, "Offered"), h("th", { class: "right" }, "Bitrate"),
+        h("th", { style: "width:180px" }, "Share"))),
+      h("tbody", {}, ...entries.map(([name, bus]) => {
+        const share = bus.bitrate ? bus.offered / bus.bitrate : null;
+        const level = share === null ? "" : share > 1 ? "err" : share > 0.7 ? "warn" : "";
+        return h("tr", {},
+          h("td", { class: "mono" }, name),
+          h("td", { class: "right mono" }, bus.channels),
+          h("td", { class: "right mono" }, Math.round(bus.offered).toLocaleString() + " bit/s"),
+          h("td", { class: "right mono muted" },
+            bus.bitrate ? bus.bitrate.toLocaleString() : "—"),
+          h("td", {}, share === null
+            ? h("span", { class: "muted" }, "set a bitrate on one channel to rate it")
+            : h("div", {},
+                h("div", { class: "bar-meter" },
+                  h("div", { class: level, style: `width:${Math.min(100, share * 100)}%` })),
+                h("span", { class: "muted mono" }, (share * 100).toFixed(1) + "%"))));
+      }))),
+    h("p", { class: "hint" },
+      "Offered load counts the transport's per-message overhead. Latency on a " +
+      "shared bus degrades well before saturation, so the warning is at 70%."),
+  );
+}
+
+/* ================================================================== *
+ * Rust
+ *
+ * Generate is cheap and Compile is the oracle. A generator with no
+ * compiler behind it has no way to be wrong until someone else builds
+ * the output, which is the wrong person and the wrong time.
+ * ================================================================== */
+
+function renderRust() {
+  const buttons = h("div", { class: "actions" },
+    h("button", { class: "primary", onclick: generateSources }, "Generate"),
+    h("button", { onclick: compileSources }, "Compile"),
+  );
+
+  const body = h("div", { class: "card" }, cardHeader("Generated crate", buttons));
+
+  if (state.compileResult) {
+    const result = state.compileResult;
+    body.append(h("div", { class: "banner " + (result.ok ? "ok" : "err") },
+      result.ok
+        ? "cargo build succeeded: the model produces a crate that compiles."
+        : (result.compiled
+            ? `cargo build failed (exit ${result.returncode}). The diagnostic below is rustc's, `
+              + "attached to the model that caused it."
+            : result.reason)));
+    if (result.stderr) body.append(h("pre", { style: "margin-bottom:12px" }, result.stderr));
+  }
+
+  if (!state.sources) {
+    body.append(h("p", { class: "hint" },
+      "Generate writes one crate: `src/lib.rs` with `#![no_std]`, one module per " +
+      "section, and `libm` in Cargo.toml only when an equation actually needs it. " +
+      "Errors block generation; warnings do not."));
+    $("pane").replaceChildren(body);
+    return;
+  }
+
+  const names = Object.keys(state.sources).sort();
+  if (!state.select.file || !names.includes(state.select.file)) {
+    state.select.file = names.includes("src/lib.rs") ? "src/lib.rs" : names[0];
+  }
+  body.append(
+    h("div", { class: "filebar" }, ...names.map((name) =>
+      h("button", {
+        class: name === state.select.file ? "active" : "",
+        onclick: () => { state.select.file = name; render(); },
+      }, name))),
+    h("pre", {}, state.sources[state.select.file]),
+  );
+  $("pane").replaceChildren(body);
+}
+
+async function generateSources() {
+  try {
+    const result = await api("/system/generate", state.doc);
+    state.sources = result.sources;
+    state.compileResult = null;
+  } catch (error) {
+    state.sources = null;
+    state.compileResult = { ok: false, compiled: false, reason: String(error.message) };
+  }
+  render();
+}
+
+async function compileSources() {
+  state.compileResult = { ok: false, compiled: false, reason: "building…" };
+  render();
+  try {
+    const result = await api("/system/compile", state.doc);
+    state.sources = result.sources;
+    state.compileResult = result;
+  } catch (error) {
+    state.sources = null;
+    state.compileResult = { ok: false, compiled: false, reason: String(error.message) };
+  }
+  render();
+}
+
+/* ================================================================== *
+ * Device
+ *
+ * The pane where the chain closes. Everything the other panes edit is
+ * a claim about a system; this one takes the claim, builds it, writes
+ * it to a part, and then ASKS THE PART whether it behaves as claimed.
+ *
+ * The ledger is the deliverable, not the flash. Each stage carries a
+ * digest of what it produced and the next checks it, so "the firmware
+ * on the device is the model on the screen" is something you read off
+ * the report rather than something you assume because nothing errored.
+ * ================================================================== */
+
+function blankDevice() {
+  const machine = state.doc.machines[0];
+  return {
+    chip: "esp32c3",
+    machine: machine ? machine.name : "",
+    interface: "uart0",
+    baud: 115200,
+    inputs: [],
+    telemetry: null,
+  };
+}
+
+function renderDevice() {
+  const device = state.doc.device;
+  if (!device) {
+    $("pane").replaceChildren(h("div", { class: "card" },
+      cardHeader("Device"),
+      h("p", { class: "hint" },
+        "No device binding yet. A binding says which machine runs on the part, " +
+        "which message raises which event, and what comes back -- none of which " +
+        "can be inferred from the model, and all of which decides what gets built."),
+      h("button", {
+        class: "primary",
+        onclick: () => { state.doc.device = blankDevice(); touch({ rerender: true }); },
+      }, "Add a device binding")));
+    return;
+  }
+
+  $("pane").replaceChildren(
+    h("div", { class: "split" }, renderDeviceSummary(device), h("div", {},
+      renderDeviceInputs(device),
+      renderDeviceTelemetry(device),
+    )),
+    renderLedger(),
+  );
+}
+
+function renderDeviceSummary(device) {
+  const chips = state.chips || {};
+  const chip = chips[device.chip];
+  return h("div", { class: "card" },
+    cardHeader("Device", deleteButton("remove the device binding",
+      () => { state.doc.device = null; })),
+    h("div", { class: "grid2" },
+      ...field("Chip", selectInput(device, "chip", Object.keys(chips), { rerender: true })),
+      ...field("Machine",
+        selectInput(device, "machine", state.doc.machines.map((m) => m.name), { rerender: true })),
+      ...field("Interface",
+        selectInput(device, "interface", ["uart0", "usb-serial-jtag"], { rerender: true }),
+        device.interface === "usb-serial-jtag"
+          ? "The controller built into the chip: one cable for flashing and for " +
+            "the model's messages. It re-enumerates on every reset."
+          : "UART0 on its default pins, which needs a bridge wired to them. A " +
+            "board plugged in by its own USB socket will flash, verify, and then " +
+            "say nothing."),
+      ...field("Baud", numberInput(device, "baud", { step: 1, blank: 115200 })),
+    ),
+    chip ? h("div", { style: "margin-top:10px" },
+      h("div", { class: "chips" },
+        h("span", { class: "chip" }, chip.target),
+        h("span", { class: "chip" }, "flash @ 0x" + Number(chip.flash_offset).toString(16)),
+        h("span", { class: "chip" }, "id " + chip.chip_id)),
+      h("p", { class: "hint" }, chip.doc)) : null,
+    h("p", { class: "hint" },
+      "Only parts whose Rust target ships with rustup are listed. The Xtensa " +
+      "ESP32s need a forked toolchain, which is a prerequisite rather than a detail."),
+  );
+}
+
+function renderDeviceInputs(device) {
+  const topics = (state.doc.channels.channels || []).map((c) => c.name);
+  const machine = state.doc.machines.find((m) => m.name === device.machine);
+  const events = machine ? machine.events.map((e) => e.name) : [];
+  return h("div", { class: "card" },
+    cardHeader("Messages that raise events", h("button", {
+      class: "icon",
+      onclick: () => {
+        device.inputs.push({ channel: topics[0] || "", event: events[0] || "", when: "" });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    device.inputs.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "On channel"), h("th", {}, "When"), h("th", {}, "Raise"), h("th", {}))),
+      h("tbody", {}, ...device.inputs.map((item, i) =>
+        h("tr", {},
+          h("td", { style: "width:190px" }, selectInput(item, "channel", topics, { rerender: true })),
+          h("td", {}, h("input", {
+            class: "mono", value: item.when || "", placeholder: "(every message)",
+            spellcheck: false,
+            oninput: (event) => { item.when = event.target.value; touch(); },
+          })),
+          h("td", { style: "width:150px" }, selectInput(item, "event", events, { rerender: true })),
+          h("td", { class: "shrink" }, removeButton(device.inputs, i)),
+        )))) : h("p", { class: "hint" }, "Nothing raises an event yet."),
+    h("p", { class: "hint" },
+      "The condition is an ordinary expression over the message's own fields, " +
+      "so it is checked the same way every other expression in the model is."),
+  );
+}
+
+function renderDeviceTelemetry(device) {
+  const topics = (state.doc.channels.channels || []).map((c) => c.name);
+  if (!device.telemetry) {
+    return h("div", { class: "card" },
+      cardHeader("Telemetry"),
+      h("p", { class: "hint" },
+        "Without telemetry a flash can be verified only as a transfer: the bytes " +
+        "arrived, and nothing about the program they encode is checked."),
+      h("button", {
+        onclick: () => {
+          device.telemetry = { channel: topics[0] || "", fields: {} };
+          touch({ rerender: true });
+        },
+      }, "Add telemetry"));
+  }
+  const channel = (state.doc.channels.channels || [])
+    .find((c) => c.name === device.telemetry.channel);
+  const type = channel && (state.doc.channels.types || [])
+    .find((t) => t.name === channel.type);
+  const machine = state.doc.machines.find((m) => m.name === device.machine);
+  const known = machine
+    ? [...machine.variables.map((v) => v.name), "state", "seq"].join(", ")
+    : "state, seq";
+
+  return h("div", { class: "card" },
+    cardHeader("Telemetry", deleteButton("remove telemetry",
+      () => { device.telemetry = null; })),
+    h("div", { class: "grid2" },
+      ...field("Channel", selectInput(device.telemetry, "channel", topics, { rerender: true }))),
+    type ? h("table", { style: "margin-top:10px" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Field"), h("th", {}, "Expression"))),
+      h("tbody", {}, ...type.fields.map((f) =>
+        h("tr", {},
+          h("td", { class: "mono", style: "width:150px" }, f.name),
+          h("td", {}, h("input", {
+            class: "mono", value: device.telemetry.fields[f.name] || "",
+            placeholder: "0", spellcheck: false,
+            oninput: (event) => {
+              device.telemetry.fields[f.name] = event.target.value;
+              touch();
+            },
+          })))))) : null,
+    h("p", { class: "hint" },
+      "Expressions over " + known + ". 'state' is the state's ordinal and 'seq' " +
+      "counts the messages sent; the rest are the machine's own variables."),
+  );
+}
+
+/* ---- the ledger ---- */
+
+function renderLedger() {
+  const ledger = state.ledger;
+  const running = ledger && ledger.running;
+  const card = h("div", { class: "card" },
+    cardHeader("End-to-end verification",
+      h("button", {
+        class: "primary", disabled: running,
+        onclick: () => runVerification("bridge"),
+      }, running ? "Running…" : "Verify (virtual device)"),
+      h("button", {
+        disabled: running, onclick: () => runVerification("serial"),
+      }, "Flash a real board…")),
+  );
+
+  if (!ledger) {
+    card.append(h("p", { class: "hint" },
+      "Builds the firmware, turns it into a flashable image, writes it over the " +
+      "ROM loader protocol, asks the device for the digest of its own flash, boots " +
+      "it, and then sends the modelled events and compares what comes back against " +
+      "the model. The virtual device runs a host build of the same generated code; " +
+      "a real board runs the image."));
+    return card;
+  }
+
+  card.append(h("div", { class: "ledger" }, ...ledger.stages.map(renderStage)));
+  if (ledger.error) card.append(h("div", { class: "banner err" }, ledger.error));
+  if (ledger.progress !== undefined && ledger.progress < 1) {
+    card.append(h("div", { class: "bar-meter", style: "margin-top:10px" },
+      h("div", { style: `width:${Math.round(ledger.progress * 100)}%` })));
+  }
+  const behaviour = ledger.stages.find((s) => s.name === "behaviour");
+  if (behaviour && behaviour.evidence && behaviour.evidence.rows) {
+    card.append(renderBehaviour(behaviour.evidence.rows));
+  }
+  return card;
+}
+
+function renderStage(stage) {
+  const pending = stage.ok === null || stage.ok === undefined;
+  const evidence = Object.entries(stage.evidence || {})
+    .filter(([key]) => !["rows", "steps", "findings", "files", "segments"].includes(key))
+    .map(([key, value]) => h("span", { class: "chip" },
+      key + " ", h("span", { class: "muted" }, shorten(value))));
+  return h("div", { class: "stage " + (pending ? "pending" : stage.ok ? "ok" : "bad") },
+    h("span", { class: "mark" }, pending ? "…" : stage.ok ? "✓" : "✗"),
+    h("div", {},
+      h("div", {}, h("strong", {}, stage.title),
+        stage.seconds ? h("span", { class: "muted mono" }, ` ${stage.seconds}s`) : null),
+      h("div", { class: "muted", style: "white-space:pre-wrap" }, stage.detail || ""),
+      evidence.length ? h("div", { class: "chips", style: "margin-top:5px" }, ...evidence) : null),
+  );
+}
+
+function shorten(value) {
+  const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+  return text.length > 24 ? text.slice(0, 10) + "…" + text.slice(-8) : text;
+}
+
+function renderBehaviour(rows) {
+  const keys = Object.keys((rows.find((r) => r.expected) || {}).expected || {});
+  return h("div", { style: "margin-top:14px" },
+    h("h2", {}, "Telemetry: the device against the model"),
+    h("div", { style: "max-height:320px;overflow:auto" }, h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "#"), h("th", {}, ""),
+        ...keys.map((k) => h("th", { class: "right" }, k + " (model)")),
+        ...keys.map((k) => h("th", { class: "right" }, k + " (device)")))),
+      h("tbody", {}, ...rows.map((row) =>
+        h("tr", {},
+          h("td", { class: "mono muted" }, row.index),
+          h("td", { class: "mono", style: row.match ? "color:var(--ok)" : "color:var(--error)" },
+            row.match ? "✓" : "✗"),
+          ...keys.map((k) => h("td", { class: "right mono muted" },
+            row.expected ? format(row.expected[k]) : "—")),
+          ...keys.map((k) => h("td", {
+            class: "right mono",
+            style: row.expected && row.observed && row.expected[k] !== row.observed[k]
+              ? "color:var(--error)" : "",
+          }, row.observed ? format(row.observed[k]) : "—"))))))),
+    h("p", { class: "hint" },
+      "Every frame the device sent, against the frame the model says it should " +
+      "have sent. A difference here is a codegen or a modelling bug; a compiler " +
+      "cannot see either."));
+}
+
+function format(value) {
+  if (value === undefined || value === null) return "—";
+  if (typeof value === "number" && !Number.isInteger(value)) return value.toPrecision(7);
+  return String(value);
+}
+
+/* ---- the run ---- */
+
+function stageUpdate(name, title, ok, detail, evidence, started) {
+  const ledger = state.ledger;
+  const existing = ledger.stages.find((s) => s.name === name);
+  const stage = existing || { name, title };
+  stage.ok = ok;
+  stage.detail = detail || "";
+  stage.evidence = evidence || {};
+  if (started) stage.seconds = Number(((Date.now() - started) / 1000).toFixed(2));
+  if (!existing) ledger.stages.push(stage);
+  render();
+  return stage;
+}
+
+async function runVerification(kind) {
+  state.ledger = { stages: [], running: true, error: null };
+  render();
+  let port = null;
+  try {
+    stageUpdate("plan", "Building the firmware", null,
+      "validating, generating, compiling and building the image — the first " +
+      "build of an esp-hal project is a minute or so");
+    const plan = await api("/device/plan", state.doc);
+    state.ledger.stages = plan.stages.map((s) => ({ ...s }));
+    render();
+    if (!plan.ok) {
+      state.ledger.error = "the build did not get as far as an image";
+      return;
+    }
+
+    const image = Uint8Array.from(atob(plan.image_base64), (c) => c.charCodeAt(0));
+    const offset = plan.chip.flash_offset;
+
+    let started = Date.now();
+    port = kind === "serial" ? new WebSerialPort(plan.baud) : new BridgePort(plan.bridge);
+    await port.open();
+    stageUpdate("connect", "Port open", true, port.name, {}, started);
+
+    const loader = new EspLoader(port);
+    started = Date.now();
+    await port.reset(true);
+    await loader.sync();
+    const magic = await loader.readReg(CHIP_DETECT_MAGIC_REG);
+    const hex = "0x" + magic.toString(16).padStart(8, "0");
+    const known = plan.chip.magic.includes(hex);
+    stageUpdate("identify", "Chip identified", known,
+      known ? `${plan.chip.name}, magic ${hex}`
+            : `magic ${hex} is not ${plan.chip.name}; flashing it would brick nothing ` +
+              "but would not run either",
+      { magic: hex }, started);
+    if (!known) return;
+
+    started = Date.now();
+    const blocks = await loader.flashImage(image, offset, (fraction) => {
+      state.ledger.progress = fraction;
+      render();
+    });
+    delete state.ledger.progress;
+    stageUpdate("flash", "Image written", true,
+      `${image.length.toLocaleString()} bytes in ${blocks} blocks at ` +
+      `0x${offset.toString(16)}`, { blocks }, started);
+
+    started = Date.now();
+    /* Back into the loader before asking: a part still in flash-download mode
+       never answers this, and a digest read after a reset is the stronger
+       claim anyway -- it is what the flash holds, not what the write thought
+       it wrote. */
+    await port.reset(true);
+    await loader.sync();
+    await loader.attachSpi();
+    const digest = await loader.flashMd5(offset, image.length);
+    const matches = digest === plan.image.md5;
+    stageUpdate("verify-flash", "Device digest matches the image", matches,
+      matches ? "the device computed the digest of its own flash and it matches"
+              : `the device holds ${digest}, the image is ${plan.image.md5}`,
+      { device_md5: digest, image_md5: plan.image.md5 }, started);
+    if (!matches) return;
+
+    started = Date.now();
+    await port.reset(false);
+    await sleep(250);
+    port.take();
+    stageUpdate("boot", "Device booted", true,
+      kind === "serial"
+        ? "running the image that was just written"
+        : "running a host build of the same generated firmware: same app, same " +
+          "state machine, same wire format, with the UART replaced by a pipe",
+      {}, started);
+
+    started = Date.now();
+    const observed = [];
+    for (const step of plan.steps) {
+      await port.write(Uint8Array.from(step.frame_hex.match(/../g).map((b) => parseInt(b, 16))));
+      const deadline = Date.now() + 700;
+      let frames = 0;
+      while (Date.now() < deadline) {
+        const chunk = port.take();
+        if (chunk.length) {
+          observed.push(...chunk);
+          frames = observed.filter((b) => b === 0).length;
+        }
+        if (frames >= countFrames(plan.steps, step)) break;
+        await sleep(5);
+      }
+      await sleep(20);
+      observed.push(...port.take());
+    }
+    const verdict = await api("/device/observe", {
+      document: state.doc,
+      observed_hex: observed.map((b) => b.toString(16).padStart(2, "0")).join(""),
+    });
+    stageUpdate("behaviour", "Device agrees with the model", verdict.ok,
+      `${verdict.matched}/${verdict.total} telemetry frames match the model`,
+      { rows: verdict.rows }, started);
+  } catch (error) {
+    state.ledger.error = String(error.message || error);
+  } finally {
+    if (port) await port.close();
+    state.ledger.running = false;
+    render();
+  }
+}
+
+/* How many frames should have arrived once this step has been answered. */
+function countFrames(steps, upTo) {
+  let total = 0;
+  for (const step of steps) {
+    total += step.expected.length;
+    if (step === upTo) break;
+  }
+  return total;
+}
+
+/* ================================================================== *
+ * The flasher
+ *
+ * This is the second implementation of the ESP32 ROM loader protocol
+ * in the project; the first is in Python, and it exists so that this
+ * one can be exercised without a board. Both are written from the same
+ * documented wire format: SLIP framing, an eight-byte request header,
+ * and a checksum over payload data only.
+ *
+ * Nothing here knows the model's message layout. Frames to send arrive
+ * from the server as bytes and frames received go back to it to be
+ * decoded, so there is exactly one implementation of the wire format
+ * and it is not this one.
+ * ================================================================== */
+
+const SLIP_END = 0xc0, SLIP_ESC = 0xdb, SLIP_ESC_END = 0xdc, SLIP_ESC_ESC = 0xdd;
+
+const CMD = {
+  FLASH_BEGIN: 0x02, FLASH_DATA: 0x03, FLASH_END: 0x04, SYNC: 0x08,
+  READ_REG: 0x0a, SPI_ATTACH: 0x0d, SPI_FLASH_MD5: 0x13,
+};
+/* Four in the ROM of the ESP32 family; two on the ESP8266 and under the
+   stub loader, which this never uses. */
+const STATUS_BYTES = 4;
+const FLASH_BLOCK = 0x400;
+const CHIP_DETECT_MAGIC_REG = 0x40001000;
+const SYNC_PAYLOAD = Uint8Array.from([0x07, 0x07, 0x12, 0x20, ...Array(32).fill(0x55)]);
+
+function slipEncode(payload) {
+  const out = [SLIP_END];
+  for (const byte of payload) {
+    if (byte === SLIP_END) out.push(SLIP_ESC, SLIP_ESC_END);
+    else if (byte === SLIP_ESC) out.push(SLIP_ESC, SLIP_ESC_ESC);
+    else out.push(byte);
+  }
+  out.push(SLIP_END);
+  return Uint8Array.from(out);
+}
+
+class SlipReader {
+  constructor() { this.buffer = []; this.inFrame = false; this.escaped = false; }
+  feed(bytes) {
+    const packets = [];
+    for (const byte of bytes) {
+      if (!this.inFrame) {
+        if (byte === SLIP_END) { this.inFrame = true; this.buffer = []; }
+        continue;
+      }
+      if (byte === SLIP_END) {
+        if (this.buffer.length) { packets.push(Uint8Array.from(this.buffer)); this.buffer = []; }
+        this.inFrame = false;
+        continue;
+      }
+      if (this.escaped) {
+        this.buffer.push(byte === SLIP_ESC_END ? SLIP_END : SLIP_ESC);
+        this.escaped = false;
+      } else if (byte === SLIP_ESC) this.escaped = true;
+      else this.buffer.push(byte);
+    }
+    return packets;
+  }
+}
+
+function checksum(bytes) {
+  let value = 0xef;
+  for (const byte of bytes) value ^= byte;
+  return value >>> 0;
+}
+
+function packRequest(command, payload = new Uint8Array(0), value = 0) {
+  const header = new Uint8Array(8);
+  const view = new DataView(header.buffer);
+  view.setUint8(0, 0x00);
+  view.setUint8(1, command);
+  view.setUint16(2, payload.length, true);
+  view.setUint32(4, value, true);
+  const packet = new Uint8Array(header.length + payload.length);
+  packet.set(header);
+  packet.set(payload, header.length);
+  return slipEncode(packet);
+}
+
+function parseResponse(packet) {
+  if (packet.length < 8 + STATUS_BYTES) return null;
+  const view = new DataView(packet.buffer, packet.byteOffset);
+  if (view.getUint8(0) !== 0x01) return null;
+  const size = view.getUint16(2, true);
+  const payload = packet.subarray(8, 8 + size);
+  return {
+    command: view.getUint8(1),
+    value: view.getUint32(4, true),
+    body: payload.subarray(0, payload.length - STATUS_BYTES),
+    status: payload[payload.length - STATUS_BYTES],
+    error: payload[payload.length - STATUS_BYTES + 1],
+  };
+}
+
+function u32(...values) {
+  const out = new Uint8Array(values.length * 4);
+  const view = new DataView(out.buffer);
+  values.forEach((value, i) => view.setUint32(i * 4, value >>> 0, true));
+  return out;
+}
+
+/* ---- ports: a real one and a bridged one, same three methods ---- */
+
+class BridgePort {
+  constructor(url) { this.url = url; this.incoming = []; }
+  get name() { return "virtual device (bridge)"; }
+  async open() {
+    const address = new URL(this.url, location.href);
+    address.protocol = address.protocol === "https:" ? "wss:" : "ws:";
+    this.socket = new WebSocket(address);
+    this.socket.binaryType = "arraybuffer";
+    this.socket.onmessage = (event) => {
+      if (typeof event.data === "string") return;
+      this.incoming.push(...new Uint8Array(event.data));
+    };
+    await new Promise((resolve, reject) => {
+      this.socket.onopen = resolve;
+      this.socket.onerror = () => reject(new Error("the bridge refused the connection"));
+    });
+  }
+  async write(bytes) { this.socket.send(bytes); }
+  take() { const out = Uint8Array.from(this.incoming); this.incoming.length = 0; return out; }
+  async reset(intoBootloader) {
+    this.socket.send(JSON.stringify({ signal: "reset", bootloader: intoBootloader }));
+    await sleep(60);
+  }
+  async close() { this.socket && this.socket.close(); }
+}
+
+class WebSerialPort {
+  constructor(baud) { this.baud = baud; this.incoming = []; }
+  get name() { return "Web Serial port"; }
+  async open() {
+    if (!navigator.serial) {
+      throw new Error("this browser has no Web Serial; Chrome or Edge over https or localhost");
+    }
+    this.port = await navigator.serial.requestPort();
+    await this.port.open({ baudRate: this.baud });
+    this.writer = this.port.writable.getWriter();
+    this.reader = this.port.readable.getReader();
+    this.pump = (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await this.reader.read();
+          if (done) return;
+          if (value) this.incoming.push(...value);
+        }
+      } catch { /* closed */ }
+    })();
+  }
+  async write(bytes) { await this.writer.write(bytes); }
+  take() { const out = Uint8Array.from(this.incoming); this.incoming.length = 0; return out; }
+  /* The reset dance: EN low puts the part in reset, IO0 low while EN rises
+     makes it boot the ROM loader instead of the flash. DTR and RTS are wired
+     to those two on every development board that can auto-flash. */
+  async reset(intoBootloader) {
+    await this.port.setSignals({ dataTerminalReady: false, requestToSend: true });
+    await sleep(100);
+    await this.port.setSignals({ dataTerminalReady: intoBootloader, requestToSend: false });
+    await sleep(50);
+    await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    await sleep(200);
+    this.incoming.length = 0;
+  }
+  async close() {
+    try { await this.reader.cancel(); this.writer.releaseLock(); await this.port.close(); }
+    catch { /* already gone */ }
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+class EspLoader {
+  constructor(port) { this.port = port; this.slip = new SlipReader(); this.packets = []; }
+
+  drain() {
+    const bytes = this.port.take();
+    if (bytes.length) this.packets.push(...this.slip.feed(bytes));
+  }
+
+  async command(command, payload, value = 0, timeout = 3000) {
+    this.packets.length = 0;
+    await this.port.write(packRequest(command, payload, value));
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      this.drain();
+      for (const packet of this.packets) {
+        const response = parseResponse(packet);
+        if (response && response.command === command) {
+          if (response.status !== 0) {
+            throw new Error(
+              `${Object.keys(CMD).find((k) => CMD[k] === command) || command} was ` +
+              `refused: status ${response.status}, error 0x${response.error.toString(16)}`);
+          }
+          return response;
+        }
+      }
+      await sleep(5);
+    }
+    throw new Error(`no answer to command 0x${command.toString(16)} within ${timeout} ms`);
+  }
+
+  /* The ROM answers a sync once it is listening. Several attempts, because
+     the part may still be printing its boot message when the first arrives. */
+  async sync(attempts = 8) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        await this.command(CMD.SYNC, SYNC_PAYLOAD, 0, 500);
+        return true;
+      } catch { await sleep(100); }
+    }
+    throw new Error("the device never answered a sync; is it in the ROM loader?");
+  }
+
+  async readReg(address) {
+    return (await this.command(CMD.READ_REG, u32(address))).value;
+  }
+
+  /* Points the ROM at the flash chip. Required before ANY flash command, and
+     found on hardware rather than in a document: a part that has not been told
+     where its flash is does not refuse FLASH_BEGIN or SPI_FLASH_MD5, it never
+     answers them, which on a serial line looks exactly like a dead cable. The
+     ROM wants four bytes of argument and four of padding. */
+  async attachSpi(argument = 0) {
+    await this.command(CMD.SPI_ATTACH, u32(argument, 0), 0, 5000);
+  }
+
+  async flashImage(image, offset, onProgress) {
+    await this.attachSpi();
+    const blocks = Math.ceil(image.length / FLASH_BLOCK);
+    /* Five words, not four: every ESP32 from the S2 onwards takes a trailing
+       "encrypt as you write" flag and refuses a four-word payload outright. */
+    await this.command(
+      CMD.FLASH_BEGIN, u32(image.length, blocks, FLASH_BLOCK, offset, 0), 0, 30000);
+    for (let index = 0; index < blocks; index += 1) {
+      const chunk = new Uint8Array(FLASH_BLOCK).fill(0xff);
+      chunk.set(image.subarray(index * FLASH_BLOCK, (index + 1) * FLASH_BLOCK));
+      const payload = new Uint8Array(16 + chunk.length);
+      payload.set(u32(chunk.length, index, 0, 0));
+      payload.set(chunk, 16);
+      await this.command(CMD.FLASH_DATA, payload, checksum(chunk), 10000);
+      if (onProgress && index % 8 === 0) onProgress((index + 1) / blocks);
+    }
+    /* Stay in the loader: the digest has to be read back before the part is
+       allowed to run, or a bad last block boots before anyone can ask.
+
+       The answer is not checked. Only the stub loader replies meaningfully to
+       this; a ROM either says nothing or refuses, and treating that as fatal
+       would abort a flash that has already landed. The digest read next is a
+       far stronger check than an acknowledgement. */
+    try {
+      await this.command(CMD.FLASH_END, u32(1), 0, 1000);
+    } catch { /* see above */ }
+    if (onProgress) onProgress(1);
+    return blocks;
+  }
+
+  async flashMd5(offset, size) {
+    const response = await this.command(CMD.SPI_FLASH_MD5, u32(offset, size, 0, 0), 0, 30000);
+    return new TextDecoder().decode(response.body).trim();
+  }
+}
+
+/* ================================================================== *
+ * Wiring
+ * ================================================================== */
+
+function render() {
+  state.doc.channels = state.doc.channels || { name: "bus", types: [], channels: [], nodes: [] };
+  $("docname").value = state.doc.name;
+  renderTabs();
+  if (state.tab === "equations") renderEquations();
+  else if (state.tab === "machines") renderMachines();
+  else if (state.tab === "channels") renderChannels();
+  else if (state.tab === "device") renderDevice();
+  else renderRust();
+}
+
+$("docname").addEventListener("input", (event) => {
+  state.doc.name = event.target.value;
+  touch();
+});
+
+$("save").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(state.doc, null, 2) + "\n"],
+                        { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = h("a", { href: url, download: `${state.doc.name || "system"}.json` });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+});
+
+$("open").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    state.doc = JSON.parse(await file.text());
+    state.select = { equation: 0, machine: 0, type: 0, file: null };
+    touch({ rerender: true });
+  } catch (error) {
+    alert("That is not a model document: " + error.message);
+  }
+  event.target.value = "";
+});
+
+$("example").addEventListener("click", async () => {
+  if (state.doc.equations.length || state.doc.machines.length) {
+    if (!confirm("Replace the current document with the example?")) return;
+  }
+  state.doc = await api("/example");
+  state.select = { equation: 0, machine: 0, type: 0, file: null };
+  touch({ rerender: true });
+});
+
+$("findingsbar").addEventListener("click", () => {
+  const panel = $("findings");
+  panel.style.display = panel.style.display === "none" ? "block" : "none";
+});
+
+(async function start() {
+  const stored = localStorage.getItem(STORAGE_KEY);
+  if (stored) {
+    try { state.doc = JSON.parse(stored); } catch { state.doc = blankDocument(); }
+  }
+  [state.language, state.transports, state.chips] = await Promise.all([
+    api("/language"), api("/transports"), api("/device/chips"),
+  ]);
+  if (!stored) state.doc = await api("/example");
+  render();
+  validate();
+})();
+</script>
+</body>
+</html>

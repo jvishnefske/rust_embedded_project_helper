@@ -31,8 +31,24 @@ children do, so it is covered.
 PYTHONPATH=src python3 -m unittest discover -s tests -t tests
 ```
 
-The suite is stdlib `unittest`, so it runs with nothing installed. `pytest`
-executes the same files unchanged if you prefer it (`pip install -e '.[dev]'`).
+246 tests, stdlib `unittest`, so the suite runs with nothing installed —
+about fifty skip on a bare interpreter and say why. `pytest` executes the same
+files unchanged if you prefer it (`pip install -e '.[dev]'`).
+
+What each optional thing unlocks:
+
+| present | what starts running |
+|---|---|
+| `cargo` | the generated Rust is compiled, run, and compared against the model |
+| `espflash` | the image is checked byte-for-byte against another implementation |
+| `fastapi` | the editor's endpoints |
+| `playwright` + a browser | the editor is driven as a person drives it |
+| a serial port | a real part is flashed and interrogated (`--port`) |
+| `kubectl` + a cluster | the mesh policy is applied and probed |
+
+Nothing here fails when a dependency is absent, and nothing passes quietly
+either: `mbsys equivalence` reports `NOT COMPARED` rather than success when
+fewer than two realisations answered.
 
 ## Layout
 
@@ -43,6 +59,21 @@ executes the same files unchanged if you prefer it (`pip install -e '.[dev]'`).
 | `validate.py` | the consistency checks, returning `Finding`s |
 | `io.py` | load/save one JSON document holding both halves |
 | `cli.py` | the `mbse` command |
+| `expr.py` | the equation language: the C `math.h` / Python `math` intersection |
+| `render.py` | one AST, rendered as Rust, C and Python |
+| `equations.py` | named equations, and what makes one wrong |
+| `channels.py` | pubsub channels, and transports as declared capabilities |
+| `statemachine.py` | event-triggered, table-based machines |
+| `project.py` | one document, one `no_std` cargo crate |
+| `editor.html` | the browser editor the service serves at `/editor` |
+| `device.py` | binding the model to a wire, and interpreting it as an oracle |
+| `esp32.py` | the firmware crate: one library, two binaries |
+| `esp_image.py` | ELF to a flashable ESP-IDF image |
+| `esp_rom.py` | the ROM serial loader protocol, and a device that speaks it |
+| `verify.py` | the chain of evidence, from document to telemetry |
+| `k8s.py` | the topology as Kubernetes objects and Istio policy |
+| `equivalence.py` | one document, every realisation, one table |
+| `system_cli.py` | the `mbsys` command |
 
 ## Design decisions
 
@@ -175,6 +206,628 @@ loop detection, `no_std` codegen, and the compile oracle. Not there yet: `f32`
 is the only signal type, blocks have exactly one output, there is no
 multi-rate/task partitioning, no simulation, and no `Cargo.toml` dependency
 injection for blocks that need a crate.
+
+## The editor: channels, state machines, equations
+
+A third half, and the one with a user interface. `mbsys serve` puts a browser
+editor at `/editor` over three things that show up together in every embedded
+system and are usually written down in three unrelated places:
+
+```sh
+uv pip install fastapi uvicorn        # or: pip install -e '.[service]'
+PYTHONPATH=src python3 -m model_based.system_cli serve
+```
+
+| pane | what it edits |
+|---|---|
+| Equations | named arithmetic, rendered live in Rust, C and Python |
+| State machines | a dense (state × event) transition table |
+| Channels | message types, pubsub topics, and the transports under them |
+| Device | the model on a part: build, flash, and verify it against the model |
+| Rust | the generated crate, and `cargo build` over it |
+
+Everything the editor does, `mbsys` also does, over the same file:
+
+```sh
+mbsys validate src/model_based/example-system.json
+mbsys expr 'hypot(dx, dy) < tol' -b dx=3 -b dy=4 -b tol=6
+mbsys generate doc.json -o ./crate
+mbsys build doc.json                  # generate, then hand it to rustc
+```
+
+An editor that is the only way to check a model cannot run in CI, and a CI
+check that reads a different format from the editor is one people learn to
+distrust. So there is one document format and two front ends over it.
+
+### Equations: the intersection IS the language
+
+`+ - * /`, comparison, `&&`/`||`/`!`, `?:`, and every function that exists in
+**both** C99 `math.h` and Python's `math` with the same argument order and the
+same meaning — 39 of them. Where the two spell it differently (`tgamma` /
+`math.gamma`) the C name is canonical, because C is the more constrained.
+
+The boundary is the interesting part, so it is written down rather than
+discovered:
+
+- **Two operators are refused outright.** `^` is xor in C and in Python and
+  exponentiation in neither; `%` is integer-only in C, and takes the sign of
+  the *divisor* in Python where C's `fmod` takes the sign of the *dividend*.
+  Both parse in both languages and mean different things, so accepting them
+  would mean silently picking a side. The parser names the portable spelling
+  instead — `pow(x, y)`, `fmod(x, y)`.
+- **`fmin`/`fmax`, `frexp`/`modf`, `degrees`/`radians` and the integer
+  functions are absent**, each for a stated reason, served to the editor
+  alongside the palette. "Why can I not write `x % 3`" is the question a
+  palette has to answer.
+- **There is one numeric type.** That is what makes `/` portable at all: the
+  C/Python division difference is entirely about integers, which the language
+  does not have.
+
+Rust is what gets generated; C and Python are rendered into the doc comment
+above each generated function, so the person who wrote the equation can read
+it without reading Rust. That is only worth doing if the three cannot drift,
+which is what two tests are for: the Python rendering is `eval`'d and compared
+against this package's own interpreter, and the compiled Rust is *run* and
+compared against the same interpreter.
+
+```
+$ mbsys expr 'x < 0 ? -sqrt(-x) : sqrt(x)'
+type       float
+variables  x
+rust       if x < 0.0 { -libm::sqrtf(-x) } else { libm::sqrtf(x) }
+c          x < 0.0 ? -sqrt(-x) : sqrt(x)
+python     -math.sqrt(-x) if x < 0.0 else math.sqrt(x)
+```
+
+The conditional is the clearest case for holding an AST rather than a string:
+the three spellings share no syntax at all.
+
+### Channels: a transport is a set of capabilities, not a name
+
+The ways a pubsub topology goes wrong are mostly not about the topology. A
+24-byte message does not fit a classic CAN frame. A channel *declared*
+reliable does not become reliable by riding UDP. Four channels at 1 kHz do not
+fit a 500 kbit/s bus. None of that is visible in a diagram of boxes and
+arrows, and all of it makes a finished-looking wiring diagram not work.
+
+So a transport carries its ceiling, ordering, reliability, addressing and
+per-frame overhead, and a channel carries what it **requires**. Validation is
+the question of whether the second fits inside the first — a requirement the
+carrier cannot meet is an error, not a silent downgrade. The bus load estimate
+falls out of the same data, including the per-frame overhead that a naive
+payload×rate calculation understates.
+
+Messages are fixed-size, and that is a constraint rather than a simplification:
+it is what lets the fit be checked at model time instead of at the first
+oversized send, and what lets the generated buffer live on the stack. The wire
+format is generated little-endian rather than taken from `repr(C)`, because
+`repr(C)` guarantees *a* layout, not the *same* layout, and the two ends of a
+channel are routinely not the same compiler.
+
+The generated Rust is one `Transport` trait implemented once per project, with
+every channel generic over it. Static dispatch, no allocation, no `dyn`, and
+the topic string and CAN id are constants.
+
+### State machines: table-based, and event-triggered
+
+Both halves of that are commitments rather than style.
+
+**Table-based** because a machine written as nested `if`s has a control flow
+you can only learn by reading it. "Which states can never be entered?", "which
+rows can never fire?", "which events does `armed` silently drop?" have no
+answer short of reading every branch — and each of those is a check here,
+answerable by inspection. The editor's matrix shows every (state, event) pair
+*including the empty ones*, because a machine's ignored events are as much a
+decision as its handled ones and are the half nobody writes down.
+
+**Event-triggered** because nothing is evaluated between events: a machine at
+rest costs nothing, and re-evaluating guards on a tick would turn every guard
+into a polling loop and erase the difference between "became true" and "is
+true".
+
+Rows for one cell are tried in declaration order and the first whose guard
+holds wins. So an unguarded row is a default, anything after it is dead code —
+reported as an error — and a cell where *every* row is guarded can drop the
+event, which is reported as a warning because it is sometimes what you meant.
+
+The generated dispatch is a lookup, not a search: `INDEX[state][event]` gives
+the offset and length of that cell's rows. Guards and actions cannot be table
+data, so they are indexed into `match` arms; guard id 0 is the unguarded row
+and compiles to `true`, which is why a default row costs nothing.
+
+### One document, one crate
+
+```json
+{
+  "name": "hatch",
+  "equations": [{"name": "..", "expression": "..", "inputs": [], "unit": "?"}],
+  "machines":  [{"name": "..", "initial": "..", "states": [], "events": [],
+                 "variables": [], "transitions": [
+                   {"state": "..", "event": "..", "guard": "?", "target": "..",
+                    "actions": ["x = x + 1"], "internal": false}]}],
+  "channels":  {"types":    [{"name": "..", "fields": [{"name": "..", "ty": "f32",
+                                                        "count": 1}]}],
+                "channels": [{"name": "..", "type": "..", "transport": "can",
+                              "config": {}, "rate_hz": 100, "reliable": false}],
+                "nodes":    [{"name": "..", "publishes": [], "subscribes": []}]},
+  "blocks": { ... an optional block-diagram model ... }
+}
+```
+
+Out comes `src/lib.rs` with `#![no_std]` and one `pub mod` per section,
+`src/equations.rs`, `src/channels.rs`, one `src/<machine>.rs` each, and a
+`Cargo.toml` that depends on `libm` **only when the model actually calls a
+transcendental** — `core` has `abs` and the `is_nan` family but no `sqrt`, so
+the dependency is a question rather than a constant.
+
+Errors block generation; warnings do not. A model under design normally has
+warnings, and a generator that refuses until every warning is gone is one
+people stop running.
+
+| endpoint | what it does |
+|---|---|
+| `GET /editor` | the editor (also at `/`) |
+| `GET /language` | the function catalogue, all three spellings, and the exclusions |
+| `GET /transports` | transport capabilities |
+| `POST /expression` | parse, typecheck, render three ways, evaluate |
+| `POST /system/validate` | every finding from every section, one sorted list |
+| `POST /system/generate` | the crate's sources; 422 if the document has errors |
+| `POST /system/compile` | generate, then `cargo build`, and return rustc's own answer |
+
+### Status
+
+Works, and tested against rustc rather than against a golden file: the
+language and its three renderings, channel validation and codegen, table-based
+machine validation and codegen, the crate assembly, the editor, and `mbsys`.
+
+Not there yet: equations are `f32` only and cannot call each other (the
+function set is closed by design, but composition is a real gap); C and Python
+are *renderings*, not generators — nothing emits a C or Python project;
+machines are flat, with no nesting, no history and no timers as first-class
+things; channels carry no versioning or schema evolution, and no transport
+implementation ships with them — the trait is yours to implement; the editor
+has no undo and no diff.
+
+## Flashing a part, and verifying the chain
+
+The last section generates code. This one runs it on something, and then
+checks that what runs matches what was modelled.
+
+```sh
+mbsys verify src/model_based/example-system.json
+```
+
+```
+ok   model             0.00s  The model validates
+       document_sha256        ef94f6c9d521ebbf…5793f49d0f0d8445
+ok   generate          0.00s  Firmware sources generated
+       sources_sha256         ef78f17fad3257d4…3522aa5b569ca8bb
+ok   build-host        0.03s  Host simulator built
+ok   build-firmware    0.05s  esp32c3 firmware built
+                              125,708 byte ELF for riscv32imc-unknown-none-elf
+       elf_sha256             12641852d03687db…afb5b14246a86ce3
+ok   image             0.00s  Flashable image built
+                              76,928 bytes, 5 segments, entry 0x42010072
+       md5                    d19ab168bf4b3920…4eb6ea8378b847a2
+ok   identify          0.00s  Chip identified            magic 0x6921506f
+ok   flash             0.01s  Image written              76,928 bytes at 0x10000
+ok   verify-flash      0.00s  Device digest matches the image
+       device_md5             d19ab168bf4b3920…4eb6ea8378b847a2
+ok   boot              0.05s  Device booted
+ok   behaviour         1.23s  Device agrees with the model
+                              10/10 telemetry frames match the model
+
+VERIFIED (virtual device)
+```
+
+(Digests are shown truncated here; the command prints them in full. The first
+run compiles esp-hal and takes a minute or so; the build directory is
+content-addressed and reused, so later runs are the seconds shown.)
+
+The same chain runs from the editor's **Device** pane, where the last stage is
+a table of every frame the device sent against the frame the model says it
+should have sent. In the browser the flashing is done by the page itself, over
+Web Serial to a real board or over a WebSocket bridge to a virtual one.
+
+### What "end to end" is being claimed
+
+Each stage records a digest of what it produced and the next checks it, so the
+report answers the question a flashing tool usually leaves open — *is the thing
+running the thing I edited?*
+
+    document sha256 -> sources sha256 -> ELF sha256 -> image md5
+                    == the digest the DEVICE computed of its own flash
+                    -> telemetry bytes == the bytes the model predicts
+
+The last link is the one that is usually missing. Tools stop at "wrote 76,928
+bytes, verified", which proves the **transfer** and says nothing about the
+**program**. Here the flashed device is then talked to: the modelled events are
+sent as messages, and what comes back is compared frame by frame against the
+same model interpreted in Python. A generator that emits the wrong variable,
+tries transition rows in the wrong order, or writes the wire format
+big-endian compiles perfectly and fails at that step.
+
+**Two kinds of device, and the report always says which.** With `--port`, that
+is a real part: the image is written to its flash, the part computes the digest
+of what it holds, and the program that answers the modelled events is the one
+that was flashed. Without a port, the device is virtual and what executes is a
+*host build of the same generated firmware* — the same app, the same state
+machine, the same wire format, with the UART replaced by a pipe. The image is
+still built, still written block by block over the real ROM protocol, and still
+verified by digest; but those chip bytes are not executed. The distinction is
+in every report, because it is the whole distance between "it compiles" and
+"it works".
+
+### One crate, two binaries
+
+```
+src/lib.rs           the model: equations, channels, the machine, and the app
+src/bin/firmware.rs  the ESP32 binary: esp-hal, UART0, the app
+src/bin/sim.rs       a host binary: stdin/stdout, the SAME app
+```
+
+That split is what makes the thing verifiable without hardware. The simulator
+is not a second implementation to drift from the first — it links the same
+generated state machine and the same `encode`/`decode`. What it cannot tell you
+about is the HAL, and that is precisely the part the report refuses to claim.
+
+`esp-hal` is a dependency of the *chip target only*, so a host build never
+pulls in a HAL it cannot use, and `cargo build --bin firmware --target
+riscv32imc-unknown-none-elf` never sees the std binary.
+
+Only parts whose Rust target ships with rustup are offered — the RISC-V ESP32s
+(C3, C6, H2). The Xtensa parts need a forked LLVM through `espup`, which is a
+prerequisite to install rather than a detail to paper over, so they are absent
+rather than present and broken.
+
+### The binding is written down, not inferred
+
+A message is not an event, and nothing about the model says which is which.
+So the document says it:
+
+```json
+"device": {
+  "chip": "esp32c3", "machine": "hatch", "baud": 115200,
+  "inputs": [
+    {"channel": "hatch.command", "event": "cmd_open", "when": "open > 0.5 && rate == 0"},
+    {"channel": "hatch.command", "event": "tick",     "when": "rate > 0"}
+  ],
+  "telemetry": {
+    "channel": "hatch.telemetry",
+    "fields": {"pos": "pos", "current_ma": "pos * 1000", "state": "state", "seq": "seq"}
+  }
+}
+```
+
+`when` is an ordinary expression over the message's own fields and telemetry
+fields are expressions over the machine's variables, so both are parsed,
+type-checked and rendered by the same code as every other expression in the
+model. A telemetry field with no expression is an **error**, not a zero: an
+unexplained zero arriving from a device is the worst possible failure mode,
+because it looks like data.
+
+### The oracle runs at the target's precision
+
+This one was found by the tool rather than reasoned out in advance. The first
+comparison between the generated firmware and the Python interpreter diverged
+at the seventh telemetry frame — and the interpreter was wrong. The generated
+code accumulates `pos = pos + step` in `f32`; the interpreter was accumulating
+in `f64` and rounding once at the end, which is not the same number after seven
+additions.
+
+So `expr.evaluate` takes a precision, and anything used as an oracle runs at
+the target's. It makes `+ - * /` exact against the generated code, which is
+what iteration is built from; transcendentals may still differ in the last
+place between `libm` and the host, and that limit is stated where it matters.
+
+### The image format is implemented, and checked against espflash
+
+`espflash` is not shelled out to. The ESP-IDF image format is built here —
+header, segment table, the checksum, the SHA-256 — for one reason worth the
+effort: **64 KiB alignment**. A segment the MMU maps from flash has to sit at
+an offset congruent to its virtual address modulo the page size, and the format
+has no padding field, so alignment is achieved by inserting a whole padding
+*segment*. That is why 11 KiB of code becomes a 75 KiB image, and an
+implementation that skips it produces a file that passes its own checksum and
+does not boot.
+
+Getting it right is checked rather than asserted: a test builds the example
+firmware, runs it through both this and `espflash`, and compares. The images
+are **byte-for-byte identical**, once the same chip-revision policy is passed
+in — espflash reads that from the ELF's metadata, and this takes it as an
+argument. The test skips when espflash is not installed.
+
+### What hardware found that the simulation could not
+
+An ESP32-S3 on the end of a USB cable found seven things, and every one of them
+had passed the virtual device. They are worth listing because they are all the
+same shape: the simulator was **more forgiving than the part**, and a simulator
+that is easier to talk to than the thing it stands in for turns a green suite
+into a claim nobody should believe.
+
+1. **`SPI_ATTACH` is mandatory, and its absence is silent.** Until the ROM has
+   been pointed at its flash, `SPI_FLASH_MD5` does not return an error -- it
+   returns *nothing*, which on a serial line is indistinguishable from a dead
+   cable. The virtual device answered regardless.
+2. **`FLASH_BEGIN` takes five words on the S2 and later**, not four; the fifth
+   says whether the ROM should encrypt as it writes. A four-word request is not
+   malformed, it is a request for a different chip, and the ROM says only
+   "could not parse the message".
+3. **The `FLASH_END` reply must not be trusted.** Only the stub loader answers
+   it properly; a ROM refuses it, and treating that as fatal aborts a flash
+   that has already landed. esptool ignores it for the same reason.
+4. **A digest cannot be read while the part is still in flash-download mode.**
+   Re-entering the loader first is both necessary and better: it reads what the
+   flash *holds*, not what the write thought it wrote.
+5. **DTR means opposite things to the two programs.** The ROM loader answers
+   only a host that asserts DTR; the application answers only one that does
+   not. Opening a port asserts it, so the default is right for flashing and
+   wrong for talking. Backwards, you get a device that reads everything you
+   send and replies to nothing -- which looks exactly like broken firmware.
+6. **Booting costs two USB enumerations, not one.** The controller belongs to
+   the chip, so a reset takes the device node down; then the application
+   initialises it *again* for itself. Reopening immediately lands on the ROM's
+   device, which vanishes underneath you a moment later.
+7. **The app descriptor's section name is a version coupling.** esp-hal's
+   linker script places `.flash.appdesc` first; `esp-bootloader-esp-idf` before
+   0.5 emitted `.rodata_desc.appdesc`, which matches nothing in that script and
+   lands in the orphan pile after `.rodata`. Every tool accepts the result --
+   it builds, `espflash` flashes it, the digest verifies -- and the part
+   refuses to boot, saying so only on a UART nobody was watching:
+
+   ```
+   E boot_comm: Image requires efuse blk rev >= v359.46, but chip is v1.3
+   E boot: Factory app partition is not bootable
+   ```
+
+The image builder learned two more from a second chip. Reading ELF **program
+headers** instead of sections double-counts memory that is addressable twice
+(on the S3 the same SRAM is both DRAM and IRAM, under one `PT_LOAD`); and
+sections have to be **padded to alignment before** they are tested for
+adjacency, or the one-to-three byte gaps a linker leaves turn neighbours into
+separate segments and cost whole 64 KiB pages of padding. Together those made a
+78 KiB image into a 143 KiB one. Neither was visible on the first chip, which
+is the argument for cross-checking on two.
+
+The fixes went into both the flasher **and** the virtual device: it now stays
+silent without `SPI_ATTACH` and refuses a four-word `FLASH_BEGIN`, so the
+conversation that passes in CI is one a part accepts.
+
+### Does it terminate, and is it deterministic?
+
+Two questions, and they have different answers.
+
+**Termination: yes, everywhere.** Every wait is bounded. The protocol commands
+take a deadline; `sync` takes an attempt count; reopening a re-enumerating port
+gives up after ten seconds; the exchange bounds each step. A device that says
+nothing produces a failed stage, never a hung one, and there are tests that
+assert exactly that against a deliberately deaf link. The parser's loops
+consume a token per iteration, the scheduler's is Kahn's algorithm, and the
+one drain that had no structural bound now has one -- its producer could never
+have flooded it, but "in practice it stops" is not a termination argument.
+
+**Determinism: yes up to the serial port, and necessarily not past it.**
+
+Measured rather than assumed. Generation is a pure function of the document
+(tested). The image is a pure function of the ELF (tested, and byte-identical
+to espflash's on two chips). Four consecutive runs of the whole virtual
+pipeline produce byte-identical ledgers -- same image digest, same ten
+telemetry frames, same everything.
+
+Compilation needed a fix to get there. Two clean builds of an identical
+document differed by **exactly one byte**: the tens digit of the seconds in a
+build timestamp that `esp-bootloader-esp-idf` stamps into the ESP-IDF
+application descriptor. Everything the compiler emits was already
+deterministic. `SOURCE_DATE_EPOCH` is now pinned for the build, which restores
+the property that matters -- not tidiness, but that the evidence chain is
+**re-derivable**. A digest you can read but cannot reproduce records what
+happened; it does not let anyone check it afterwards, which is most of the
+point of writing it down. (A caller who wants a real timestamp can still set
+the variable.)
+
+Past the serial port, no. The `behaviour` stage is a wall-clock-bounded read
+loop against a physical device: it waits for the frames a step should produce,
+plus a short grace so that a device saying MORE than the model predicted is
+caught too. A part that answers slower than the deadline yields a different
+result -- a missing frame and a reported mismatch, never a hang. That is
+inherent in talking to hardware rather than a defect to be engineered away, and
+it is why the stage reports the frames side by side instead of a verdict: a
+timing failure and a behavioural one look different when you can see both
+columns, and identical when you cannot.
+
+### Two implementations of the protocol, on purpose
+
+The ROM serial loader protocol — SLIP framing, an eight-byte request header, a
+checksum over payload data only — is implemented twice: in Python
+(`esp_rom.py`) and in JavaScript (the editor's flasher). That is not an
+accident of porting. The browser is where flashing actually happens and a bad
+place to discover that your framing is wrong, so the browser's implementation
+is driven against the Python one over a WebSocket bridge, in a test, before it
+is ever pointed at a board.
+
+Both are written from esptool's documented wire format, and both have since
+flashed a real ESP32-S3 — the Python one directly, the JavaScript one against
+the Python device over the bridge. Everything the section above records was
+found by the first of those, and fixed in both.
+
+| endpoint | what it does |
+|---|---|
+| `GET /device/chips` | the parts this can build for, and their magic values |
+| `POST /device/plan` | validate, generate, build, and return the image and the exchange script |
+| `POST /device/observe` | compare what a device said against what the model says |
+| `POST /device/verify` | the whole chain against a virtual device, server-side |
+| `WS /device/serial` | a virtual ESP32 on the end of a socket, for the browser's flasher |
+
+```sh
+mbsys firmware doc.json -o ./firmware   # the crate: lib + two binaries
+mbsys verify   doc.json                 # the whole chain, with a ledger
+```
+
+The browser never learns the model's message layout: frames to send arrive from
+the server as bytes, and frames received go back to be decoded. There is
+exactly one implementation of the wire format in JavaScript, and it is none.
+
+### Status
+
+**Verified on hardware.** An ESP32-S3 was flashed by this tooling and then
+interrogated: the modelled events went out over its built-in USB-serial-JTAG,
+and all ten telemetry frames it sent back matched the model's own predictions
+exactly, `f32` bit patterns included. The full ledger:
+
+```
+ok   model           0.00s  0 error(s), 5 warning(s)
+ok   generate        0.00s  11 files
+ok   build-host      0.03s  the host simulator
+ok   build-firmware  0.09s  190,388 byte ELF for xtensa-esp32s3-none-elf
+ok   image           0.00s  77,616 bytes, 5 segments, entry 0x403785f0
+ok   connect         0.00s  /dev/ttyACM0, usb-serial-jtag
+ok   identify        0.62s  esp32s3, magic 0x00000009
+ok   flash           1.81s  77,616 bytes in 76 blocks at 0x10000
+ok   verify-flash    0.76s  the device computed the digest of its own flash and it matches
+ok   boot            2.01s  running the image that was just written
+ok   behaviour       1.48s  10/10 telemetry frames match the model
+```
+
+Also tested: the image is byte-identical to espflash's on **two** chips, the
+ROM protocol round-trips between two independent implementations, the digest
+check catches a single flipped bit, and the browser drives the whole chain in a
+Playwright test ending in a frame-by-frame comparison.
+
+Not there yet: three RISC-V parts and the ESP32-S3 (the other Xtensa parts are
+the same work and simply have not been run); no bootloader or partition table
+is written, so the image goes to the app offset of a part that already has
+both; no OTA, no secure boot, no flash encryption; the exchange script's
+condition solver is crude, nudging a field either side of the constant it is
+compared against; and a device that disagrees with the model is reported, not
+diagnosed.
+
+## The same topology, on a service mesh
+
+The channel model records who publishes to a channel and who subscribes. On a
+device that is a comment. On a cluster it can be **enforced** — and the gap
+between documented and enforced is the reason to generate the mesh from the
+model rather than write it alongside.
+
+```sh
+mbsys mesh manifests doc.json | kubectl apply -f -
+mbsys mesh sources   doc.json -o ./mesh     # the crate and its Dockerfile
+mbsys mesh verify    doc.json               # the ledger below
+```
+
+```
+ok   cluster        0.03s  Cluster reachable
+ok   pods           0.04s  Every node is running with a sidecar
+                           3/3 pods ready
+ok   declared       6.92s  The declared publisher reaches the subscriber
+                           supervisor -> controller -> observer: 10/10 telemetry
+                           frames match the model
+ok   undeclared     4.29s  An undeclared publisher is refused
+                           observer -> controller: sidecar denials 3 -> 4, and 0
+                           further telemetry bytes
+
+VERIFIED (mesh)
+```
+
+### Both directions, because one of them is free
+
+That a declared edge carries traffic is the easy half, and **a mesh that
+permits everything passes it**. The half worth testing is that an undeclared
+edge is refused. So each node gets its own `ServiceAccount` — a shared one
+would make every pod present the same certificate and the policy could not tell
+a declared publisher from anything else — `PeerAuthentication` is STRICT so the
+identity is mTLS rather than a header, and each subscriber gets an
+`AuthorizationPolicy` naming exactly the principals the model says publish to
+it. An ALLOW policy is deny-by-default for what it selects, so one generated
+object states both halves.
+
+The refusal is checked against the **sidecar's own RBAC counter**, not the
+client's impression. A denied L4 connection is accepted and then closed with
+nothing said, so from the client end it is nearly indistinguishable from a peer
+that had nothing to say — the generated node reports `CLOSED-BY-PEER` and the
+proxy reports the truth.
+
+### What runs in the pod
+
+The same `App`, the same generated state machine, the same COBS frames as the
+firmware — a TCP socket where the UART was. One library, now three binaries:
+the chip's, the host simulator's, and the pod's. A mesh test that exercised a
+reimplementation would be testing the reimplementation.
+
+The image is `FROM scratch` around a 578 KB static binary. There is no shell in
+it to debug with, which is the trade.
+
+Only channels on a transport a sidecar can carry are meshed; a CAN frame does
+not become routable by wishing, and one on a bus transport is reported and
+skipped rather than quietly turned into a port. A publisher is wired to one
+destination, so a channel with several subscribers has the others authorised
+but not sent to — reported as `fan-out-not-generated` rather than left to be
+discovered.
+
+### Where this was run
+
+A rootless `kind` cluster under podman with Istio 1.30.4, with **container
+storage redirected to tmpfs** — the machine this was built on had 2.3 GB free on
+its root filesystem, and a cluster's images would have filled it. Everything
+above ran without touching that disk. `tests/test_istio_e2e.py` skips unless a
+cluster is already prepared; its docstring says how, and `tests/test_k8s.py`
+checks the policy generation offline, where it belongs.
+
+## One document, six realisations
+
+Each half of this project checks itself against the model separately: the
+firmware on a part, the pod in a mesh, the page in a browser, the simulator on
+the host. `mbsys equivalence` runs one document on every realisation available
+and puts them in one table.
+
+```
+$ mbsys equivalence doc.json --port /dev/ttyACM0
+document a83cc701bcdf10bbc4d5f20b90bbc0cbebf59f8639d6530f7085f45654d580ca
+
+substrate  frames  telemetry digest  status
+oracle         10  c723f96426a80003  agrees
+host           10  c723f96426a80003  agrees
+virtual        10  c723f96426a80003  agrees
+browser        10  c723f96426a80003  agrees
+mesh           10  c723f96426a80003  agrees
+mcu            10  c723f96426a80003  agrees
+
+AGREE across 6: oracle, host, virtual, browser, mesh, mcu
+```
+
+### What this does and does not prove
+
+**It is not a new guarantee.** If every realisation matches the oracle, they
+match each other; pairwise agreement follows, and claiming otherwise would be
+the sort of overstatement the rest of this exists to avoid.
+
+What it adds is **provenance**: one document digest, six named realisations,
+one telemetry digest. Six passing test files prove six things about six
+artefacts built at six different times. This proves one thing about one
+document — and configuration drift, a cluster still running last week's image,
+shows up as a digest that does not match, which no per-substrate check can see.
+
+And **coverage, stated rather than assumed**. Every substrate is optional: no
+board, no cluster, no browser, no compiler. A suite where they all skip is
+green and has checked nothing, so fewer than two answering is reported as
+`NOT COMPARED` rather than passed. There is a test asserting that, and another
+asserting that the guard would still catch it.
+
+### The one thing it found
+
+On its first run the browser row disagreed. Not a bug in the firmware, the
+mesh, or the editor: **JavaScript has a single number type**, so a telemetry
+field of `0.0` returns from the page as `0`, and a digest over the raw values
+called that a difference.
+
+The interesting part is that no per-substrate check could see it, because
+Python holds `0 == 0.0` — the browser test passed, and the digests still
+differed. The fix was not to loosen the digest but to say what the value *is*,
+and the model already does: `pos` is an `f32` on every substrate, whatever
+carried it. Frames are now normalised against the model's declared field types
+before anything is hashed.
+
+So the matrix's first find was a flaw in its own comparison rather than in the
+system. That is worth writing down as what it was.
 
 ## Status (MBSE core)
 
