@@ -185,6 +185,9 @@ class SimulateIn(BaseModel):
                           "trace can carry what mode the system is in")
     event: str | None = Field(
         None, description="the event raised on the machine each step")
+    period: float | None = Field(
+        None, description="seconds per step as the deployment states it; used "
+                          "when the scenario does not state its own")
     scenario: str | None = Field(
         None, description="which scenario this run is, so that checks scoped "
                           "to particular scenarios are applied correctly")
@@ -212,8 +215,9 @@ def simulate(request: SimulateIn) -> dict[str, Any]:
             graph,
             dict(request.stimulus) if request.stimulus is not None
             else dict(graph.stimulus),
-            steps=request.steps, dt=request.dt, kinds=catalogue(),
-            machine=machine, event=request.event,
+            steps=request.steps,
+            dt=request.dt if request.dt is not None else request.period,
+            kinds=catalogue(), machine=machine, event=request.event,
         )
     except (BlockError, GraphError, ExprError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None

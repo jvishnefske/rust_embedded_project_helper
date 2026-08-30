@@ -125,7 +125,8 @@ def cmd_check(args) -> int:
         scenarios = chosen
 
     result = verify(document.blocks, scenarios, document.checks,
-                    known={s.id for s in document.scenarios}, machine=machine)
+                    known={s.id for s in document.scenarios}, machine=machine,
+                    period=document.control_period())
     text = {r.id: r.text for r in document.requirements}
 
     for scenario_id, results in result.by_scenario.items():
@@ -197,7 +198,7 @@ def cmd_simulate(args) -> int:
         if args.steps == 200:
             args.steps = chosen.steps
         if args.dt is None:
-            args.dt = chosen.dt
+            args.dt = chosen.dt if chosen.dt is not None else document.control_period()
 
     try:
         trace = run_trace(document.blocks, stimulus,

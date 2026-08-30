@@ -1898,8 +1898,16 @@ function ensureTrace(graph) {
   const machines = state.doc.machines || [];
   const machine = machines.find((m) => m.name === bound)
                || (machines.length === 1 ? machines[0] : null);
+  /* What the deployment says a step lasts. Without it the scope assumes a
+     default and the plot runs the control law at a speed the board will not
+     -- silently, because both halves stay internally consistent and only the
+     axis is wrong. */
+  const timers = ((state.doc.device || {}).timers) || [];
+  const on = ((state.doc.device || {}).compute || {}).on;
+  const clock = timers.find((t) => !on || t.event === on);
   const request = { graph, stimulus, scenario: scenario.id,
                     steps: scenario.steps || 200, dt: scenario.dt ?? null,
+                    period: clock && clock.hz ? 1 / clock.hz : null,
                     machine: scenario.event ? machine : null,
                     event: scenario.event || null,
                     checks: state.doc.checks || [] };

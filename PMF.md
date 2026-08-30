@@ -1047,3 +1047,48 @@ how I found the rule was worth having.
   worse bug than most this project refuses.
 - One timer per event, no jitter, no deadline. Whether that is enough depends
   on how hard their real-time requirements are, and I have no evidence.
+
+---
+
+## Iteration 20 — the plot and the board disagreed about how long a second is
+
+**Took the sharper of the two limits I recorded last time.** Nothing checked
+that a device timer's rate agreed with the graph's base clock. Measuring it
+found worse than a missing check: a genuine model/device divergence, in the
+one place this project claims to be immune.
+
+The scope's dt came from the graph's block rates. The board's period comes
+from the timer. A graph divided from 100 Hz, invoked by a 20 Hz timer, runs
+the plot five times faster than the part — and the commoner case is worse,
+because a graph that declares **no** rates defaults the scope to 100 Hz
+regardless of what the device does. Every settling time, every integrator
+rate, every anchored timing check from iteration 16 was wrong by the same
+factor. Silently, because both halves stay internally consistent and only the
+axis moves.
+
+**Two fixes, and the second is the one that matters.** A contradiction is now
+an error — one of the two is wrong and nothing downstream can tell which. But
+a check alone would have left the commoner case untouched, since a graph with
+no rates contradicts nothing. So the deployment's period now *drives* the
+trace: a scenario without its own `dt` takes it from the device. The plot is
+right by construction rather than by the author remembering to set a number.
+
+A scenario that states `dt` keeps it, because somebody wrote that down on
+purpose.
+
+**Why this over the other limit.** The stale-sample problem I also recorded is
+real, but it is a runtime hazard a user can model — a timeout is a state
+machine with a timer, and timers now exist. This one could not be modelled
+around, because it made the tool's own instrument lie.
+
+**What I want falsified by a real user.**
+- Is a timer's `hz` the right source of truth, or would they expect the
+  graph's `rate_hz` to *be* the clock and the device to inherit it? I chose
+  the deployment because only it states a duration; a team may find that
+  backwards.
+- Nothing yet relates a scenario's `steps` to real time. "Run for two seconds"
+  is what someone means, and today they compute step counts by hand — which is
+  the same class of arithmetic-by-hand that produced this bug.
+- Still open from last time: a retained sample never goes stale, and a control
+  law running on a sensor that stopped reporting is a worse bug than most this
+  project refuses.

@@ -308,7 +308,8 @@ class Verification:
         }
 
 
-def verify(graph, scenarios, checks, *, known=None, machine=None) -> Verification:
+def verify(graph, scenarios, checks, *, known=None, machine=None,
+           period=None) -> Verification:
     """Run every scenario and judge every check that applies to it.
 
     A check with no applicable scenario is reported rather than skipped: a
@@ -330,7 +331,7 @@ def verify(graph, scenarios, checks, *, known=None, machine=None) -> Verificatio
 
     for scenario in scenarios:
         try:
-            trace = run_scenario(graph, scenario, machine=machine)
+            trace = run_scenario(graph, scenario, machine=machine, period=period)
         except (ExprError, GraphError, BlockError) as exc:
             # Reported, not raised: one unrunnable scenario must not hide the
             # verdicts of every other one.

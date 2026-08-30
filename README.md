@@ -872,6 +872,21 @@ samples come when they come, the law runs on its period.
 An event raised by both a timer and a message is a warning: it then runs at
 the period *plus* whatever arrives, which is rarely what anyone means.
 
+#### The plot runs at the board's clock
+
+A graph says how often a block runs *relative to a base clock*. A device timer
+says how often that clock ticks. Only the second is a duration, so it is the
+one a trace is measured in -- and a scenario that does not state its own `dt`
+now takes it.
+
+Without that the scope assumed 100 Hz while a 20 Hz timer ran the board, so
+every settling time, integrator rate and anchored timing check on the plot was
+wrong by five times. Silently: both halves stayed internally consistent and
+only the axis moved.
+
+A graph divided from a 100 Hz base clock, invoked by a timer at 20 Hz, is now
+an **error** -- one of the two is wrong and nothing downstream can tell which.
+
 That is the whole HAL binding, and the suite compiles exactly that shape for
 Cortex-M0. The decoding, the event mapping, the schedule and the telemetry are
 generated, and are the same code the ESP32 firmware runs -- not a port of it.

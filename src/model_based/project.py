@@ -93,6 +93,24 @@ class SystemDocument:
     #: are judged against cannot be different runs.
     scenarios: list[Scenario] = field(default_factory=list)
 
+    def control_period(self) -> float | None:
+        """Seconds between runs of the schedule, as the deployment states it.
+
+        The graph says how often a block runs relative to a base clock; the
+        device says how often that clock ticks. Only the second is a duration,
+        so it is the one a trace should be measured in. Without it a scope
+        assumes a default and the plot runs the control law at a speed the
+        board will not -- silently, since both halves stay internally
+        consistent and only the axis is wrong.
+        """
+        if self.device is None or self.blocks is None:
+            return None
+        compute = self.device.compute
+        for timer in self.device.timers:
+            if compute is None or timer.event == compute.on:
+                return 1.0 / timer.hz if timer.hz else None
+        return None
+
     @property
     def crate_name(self) -> str:
         return "".join(c if c.isalnum() else "_" for c in self.name).strip("_") or "system"
@@ -302,6 +320,35 @@ def validate_document(
                 "runs the graph, so they stay at zero. Give the device a "
                 "`compute` binding.",
             ))
+
+    # Two numbers that must agree and nothing compared them. A graph whose
+    # blocks run at 100 Hz, invoked by a timer at 20, is a model that
+    # contradicts itself: the schedule the generator divides down is not the
+    # one the part will run.
+    if document.device is not None and document.blocks is not None:
+        from model_based.graph import GraphError, decimation
+        from model_based.graph import resolve as _resolve
+
+        compute = document.device.compute
+        for index, timer in enumerate(document.device.timers):
+            if compute is not None and timer.event != compute.on:
+                continue
+            try:
+                _, base, _ = decimation(
+                    document.blocks, _resolve(document.blocks,
+                                              blocks or block_catalogue()))
+            except (BlockError, GraphError):
+                break
+            if base and timer.hz and abs(base - timer.hz) > 1e-6:
+                findings.append(Finding(
+                    "ERROR", "clock-disagrees",
+                    f"device:timers[{index}]",
+                    f"the timer runs the schedule at {timer.hz:g} Hz while the "
+                    f"graph's blocks are divided from a {base:g} Hz base clock. "
+                    f"One of the two is wrong, and nothing downstream can tell "
+                    f"which: the trace would be measured in one and the part "
+                    f"would run in the other",
+                ))
 
     if document.requirements or document.checks:
         findings += _prefixed(

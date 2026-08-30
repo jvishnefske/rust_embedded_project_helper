@@ -610,3 +610,84 @@ class TestTheStimulusCannotSilentlyWeakenTheThermostat(unittest.TestCase):
         result = self.verified(
             self.retimed("18.0 + 4.0 * (t < 0.5 ? 0.0 : t - 0.5)"))
         self.assertTrue(result.ok, [r.message for _, r in result.failures])
+
+
+class TestTheTraceRunsAtTheDeploymentsClock(unittest.TestCase):
+    """The plot and the board have to agree about how long a step is.
+
+    A graph says how often a block runs *relative to a base clock*; a device
+    timer says how often that clock ticks. Only the second is a duration. With
+    a graph that declares no rates the scope assumed 100 Hz while a 20 Hz timer
+    ran the board -- so every settling time, every integrator rate and every
+    anchored timing check on the plot was wrong by five times, silently,
+    because both halves stayed internally consistent and only the axis moved.
+    """
+
+    THERMOSTAT = Path(__file__).resolve().parents[1] / "examples" / "thermostat.json"
+
+    def timed(self, hz=20.0):
+        raw = json.loads(self.THERMOSTAT.read_text())
+        raw["device"]["timers"] = [{"event": "sample", "hz": hz}]
+        raw["device"]["inputs"] = []
+        return document_from_dict(raw)
+
+    def test_the_document_reports_the_deployments_period(self):
+        self.assertAlmostEqual(self.timed(hz=20.0).control_period(), 0.05)
+        self.assertAlmostEqual(self.timed(hz=250.0).control_period(), 0.004)
+
+    def test_a_document_with_no_timer_has_no_period_to_report(self):
+        plain = document_from_dict(json.loads(self.THERMOSTAT.read_text()))
+        self.assertIsNone(plain.control_period())
+
+    def test_a_scenario_without_a_dt_takes_the_deployments(self):
+        import dataclasses
+
+        from model_based.simulate import run_scenario
+
+        document = self.timed(hz=20.0)
+        bare = dataclasses.replace(document.scenarios[0], dt=None)
+        trace = run_scenario(document.blocks, bare, machine=document.machines[0],
+                             period=document.control_period())
+        self.assertAlmostEqual(trace.dt, 0.05)
+
+    def test_a_scenario_that_states_its_own_dt_keeps_it(self):
+        """Somebody wrote that down on purpose."""
+        from model_based.simulate import run_scenario
+
+        document = self.timed(hz=250.0)
+        stated = document.scenarios[0]
+        self.assertIsNotNone(stated.dt)
+        trace = run_scenario(document.blocks, stated, machine=document.machines[0],
+                             period=document.control_period())
+        self.assertAlmostEqual(trace.dt, stated.dt)
+
+
+class TestAContradictedClockIsRefused(unittest.TestCase):
+    EXAMPLE = Path(__file__).resolve().parents[1] / "src/model_based/example-system.json"
+
+    def document(self, block_hz, timer_hz):
+        raw = json.loads(self.EXAMPLE.read_text())
+        for block in raw["blocks"]["blocks"]:
+            block["rate_hz"] = block_hz
+        raw["device"]["timers"] = [{"event": "tick", "hz": timer_hz}]
+        return document_from_dict(raw)
+
+    def codes(self, document):
+        from model_based.project import validate_document
+
+        return [f.code for f in validate_document(document)]
+
+    def test_a_graph_and_a_timer_that_disagree_is_an_error(self):
+        self.assertIn("clock-disagrees", self.codes(self.document(100, 20.0)))
+
+    def test_agreeing_is_silent(self):
+        self.assertNotIn("clock-disagrees", self.codes(self.document(20, 20.0)))
+
+    def test_the_message_says_neither_side_can_be_trusted(self):
+        from model_based.project import validate_document
+
+        finding = next(f for f in validate_document(self.document(100, 20.0))
+                       if f.code == "clock-disagrees")
+        self.assertIn("100", finding.message)
+        self.assertIn("20", finding.message)
+        self.assertIn("nothing downstream can tell which", finding.message)

@@ -83,9 +83,17 @@ def scenario_to_dict(scenario: Scenario) -> dict:
     return out
 
 
-def run_scenario(graph: BlockGraph, scenario: Scenario, **kwargs) -> "Trace":
+def run_scenario(graph: BlockGraph, scenario: Scenario, *, period: float | None = None,
+                 **kwargs) -> "Trace":
+    """`period` is what the deployment says a step lasts.
+
+    A scenario that states its own `dt` wins -- somebody wrote it down on
+    purpose. Otherwise the device's control period is used before the graph's
+    base clock, because only the device states a duration.
+    """
     return run(graph, dict(scenario.stimulus), steps=scenario.steps,
-               dt=scenario.dt, event=scenario.event, **kwargs)
+               dt=scenario.dt if scenario.dt is not None else period,
+               event=scenario.event, **kwargs)
 
 
 @dataclass(frozen=True)
