@@ -850,3 +850,54 @@ ranking is needed. Severity order was already there and is enough.
 - Three iterations in a row have found the tool degrading at real size. That
   is a pattern, and the next thing I would want is a real model from someone
   else to point it at rather than another one of mine.
+
+---
+
+## Iteration 16 — a window pinned to the clock is a requirement about nothing
+
+**Measured the thing I had flagged twice.** Timing requirements — "within
+200 ms of arm" — were the obvious next request, and I had twice written them
+down instead of building them. First I checked whether absolute-time windows
+were merely inconvenient or actually unsound.
+
+They are unsound, and in the project's own worst way. The thermostat's
+`start: 0.85` was chosen because the supervisor switched at 0.80. Start the
+room one degree warmer and **the heater never turns on** — and the whole
+document still passes, because "from 0.85 s, not heating" is true of a run
+where nothing the requirement is about ever happened. Green, and verified
+nothing. That is the fourth member of a family this project already refuses
+three times over: an empty window, a check nothing runs, a limit nothing
+approaches.
+
+**Two things were needed, and I only saw the first.** An `after` anchor makes
+a window start when a condition first holds, with `start`/`end` as offsets;
+an anchor that never happens fails rather than passing. I built that, rewrote
+the thermostat's checks around it, and the warmer-room stimulus **still
+passed** — correctly. "After the error rises past the deadband the heater is
+off" is *true* when it never turned on. Anchoring fixes retiming; it cannot
+say the run must reach the situation at all.
+
+That needed the other half: `mode: "eventually"`, at least one sample rather
+than all of them. Written as a requirement in its own right — "the heater
+turns on whenever the room is more than a deadband below the setpoint" — it is
+what actually catches the warmer room. It is also exactly the quantifier
+"reaches ready within 200 ms" needs, which is the request I had been recording.
+
+**What that says about the method.** I have three times now built the fix I
+predicted and found it did not catch the case I built it for. Each time the
+check was to *re-run the original failure against the fix*, not to reason
+about whether it should work. That step is cheap and I would not have found
+either gap without it.
+
+**What I want falsified by a real user.**
+- Is an anchor on a *level* enough, or do they need edges — "when heating goes
+  from on to off"? My first attempt at the thermostat wanted an edge and I
+  reached for a level plus a second check instead. That worked and may not
+  generalise.
+- `always` and `eventually` are the two quantifiers I am confident about.
+  "Within 200 ms and then stays" needs both at once, and today that is two
+  checks against one requirement, which is honest but wordy.
+- Nothing here bounds *how long* the anchoring event may take to arrive. A run
+  where it happens at the very last sample passes with one sample checked.
+  That is defensible and it is also the next place this family of bug will
+  turn up.

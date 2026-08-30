@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 from model_based.checks import (
+    Anchor,
     Check,
     Requirement,
     check_from_dict,
@@ -464,7 +465,12 @@ class TestARequirementCanBeAboutAState(unittest.TestCase):
     def test_the_example_meets_its_hysteresis_requirement(self):
         result = self.verified(self.document())
         self.assertTrue(result.ok, [r.message for _, r in result.failures])
-        self.assertEqual(result.total, 7)
+        self.assertEqual(
+            result.total,
+            sum(1 for s in self.document().scenarios
+                for c in self.document().checks
+                if not c.scenarios or s.id in c.scenarios),
+            "every check that applies to a scenario was judged under it")
 
     def test_removing_the_deadband_makes_it_chatter_and_fails(self):
         """The classic bug the requirement exists to catch.
@@ -491,3 +497,116 @@ class TestARequirementCanBeAboutAState(unittest.TestCase):
         document = self.document(variables=[{"name": "filtered", "initial": 0.0}])
         self.assertIn("variable-shadows-signal",
                       [f.code for f in validate_document(document)])
+
+
+class TestAWindowAnchoredToAnEvent(unittest.TestCase):
+    """A window pinned to the clock detaches from what it is about.
+
+    `start: 0.85` was chosen because the thermostat switched at 0.80. Change
+    the stimulus and that number means nothing -- and it goes wrong quietly:
+    start the room one degree warmer and the heater never turns on at all,
+    while "from 0.85 s, not heating" stays green over a run where the thing
+    the requirement is about never happened.
+    """
+
+    def test_a_window_can_start_when_something_happens(self):
+        run = trace(y=[0.0, 0.0, 5.0, 5.0, 5.0], z=[9.0, 9.0, 1.0, 1.0, 1.0])
+        result = run_checks(run, [Check("c", "z", "x < 2.0",
+                                        after=Anchor("y", "x > 1.0"))])[0]
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(result.samples, 3)
+        self.assertIn("after y first satisfies", result.message)
+
+    def test_offsets_are_measured_from_the_anchor(self):
+        run = trace(y=[0.0, 5.0, 5.0, 5.0], z=[0.0, 9.0, 1.0, 1.0])
+        # The anchor is at 0.1; the window starts one step later.
+        result = run_checks(run, [Check("c", "z", "x < 2.0", start=0.1,
+                                        after=Anchor("y", "x > 1.0"))])[0]
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(result.samples, 2)
+
+    def test_an_anchor_that_never_happens_fails(self):
+        """The whole reason this exists. An absolute window over a run where
+        the anchoring event never occurred is simply green."""
+        run = trace(y=[0.0, 0.0, 0.0], z=[1.0, 1.0, 1.0])
+        result = run_checks(run, [Check("c", "z", "x < 2.0",
+                                        after=Anchor("y", "x > 1.0"))])[0]
+        self.assertFalse(result.ok)
+        self.assertIn("never happens", result.message)
+        self.assertIn("not a requirement that was met", result.message)
+
+    def test_an_anchor_on_a_signal_that_is_not_there_fails(self):
+        run = trace(z=[1.0])
+        result = run_checks(run, [Check("c", "z", "x < 2.0",
+                                        after=Anchor("nope", "x > 1.0"))])[0]
+        self.assertFalse(result.ok)
+        self.assertIn("not a signal", result.message)
+
+
+class TestEventually(unittest.TestCase):
+    """"Reaches ready within 200 ms" is not a claim about every sample."""
+
+    def test_one_matching_sample_is_enough(self):
+        run = trace(y=[0.0, 0.0, 1.0, 0.0])
+        result = run_checks(run, [Check("c", "y", "x == 1.0", mode="eventually")])[0]
+        self.assertTrue(result.ok, result.message)
+        self.assertIn("1 of 4 samples", result.message)
+
+    def test_none_matching_fails_and_says_what_it_saw(self):
+        run = trace(y=[0.0, 0.0, 0.0])
+        result = run_checks(run, [Check("c", "y", "x == 1.0", mode="eventually")])[0]
+        self.assertFalse(result.ok)
+        self.assertIn("never holds", result.message)
+        self.assertIn("[0, 0]", result.message)
+
+    def test_it_still_needs_samples_to_look_at(self):
+        """`eventually` over an empty window is the vacuity trap again."""
+        run = trace(y=[1.0, 1.0])
+        result = run_checks(run, [Check("c", "y", "x == 1.0", mode="eventually",
+                                        start=99.0)])[0]
+        self.assertFalse(result.ok)
+        self.assertIn("verified nothing", result.message)
+
+    def test_a_mode_that_is_not_a_mode_is_caught(self):
+        findings = validate_checks([], [Check("c", "y", "x > 0.0", mode="sometimes")])
+        self.assertIn("bad-mode", [f.code for f in findings])
+
+
+class TestTheStimulusCannotSilentlyWeakenTheThermostat(unittest.TestCase):
+    """The case that motivated all of the above, end to end."""
+
+    THERMOSTAT = Path(__file__).resolve().parents[1] / "examples" / "thermostat.json"
+
+    def retimed(self, reading):
+        import copy
+
+        raw = copy.deepcopy(json.loads(self.THERMOSTAT.read_text()))
+        for scenario in raw["scenarios"]:
+            if scenario["id"] == "warming":
+                scenario["stimulus"]["reading"] = reading
+        return document_from_dict(raw)
+
+    def verified(self, document):
+        from model_based.checks import verify
+
+        return verify(document.blocks, document.scenarios, document.checks,
+                      machine=document.machines[0])
+
+    def test_the_example_passes_as_shipped(self):
+        result = self.verified(self.retimed("18.0 + 4.0 * t"))
+        self.assertTrue(result.ok, [r.message for _, r in result.failures])
+
+    def test_a_stimulus_that_never_reaches_the_situation_now_fails(self):
+        """One degree warmer and the heater never turns on. Every check about
+        it being off is then true, and true about nothing."""
+        result = self.verified(self.retimed("19.0 + 4.0 * t"))
+        self.assertFalse(result.ok)
+        self.assertIn("heater-turns-on-when-cold",
+                      [r.id for _, r in result.failures])
+
+    def test_delaying_the_ramp_still_passes(self):
+        """And the other half: a window anchored to an event survives being
+        retimed, where an absolute one would have moved out from under it."""
+        result = self.verified(
+            self.retimed("18.0 + 4.0 * (t < 0.5 ? 0.0 : t - 0.5)"))
+        self.assertTrue(result.ok, [r.message for _, r in result.failures])

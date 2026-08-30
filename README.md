@@ -554,6 +554,39 @@ mbsys check doc.json                     # 0 if every requirement is met
 mbsys check doc.json --scenario step-up  # just one of them
 ```
 
+#### A window anchored to an event, not to the clock
+
+`start: 0.85` was chosen because the thermostat switched at 0.80. Change the
+stimulus and that number means nothing -- and it goes wrong quietly. Start the
+room one degree warmer and the heater never turns on at all, while "from
+0.85 s, not heating" stays green over a run where the thing the requirement is
+about never happened.
+
+So a window can start when something happens:
+
+```json
+{ "id": "settles-off-once-warm", "signal": "state:heating",
+  "after": { "signal": "filtered", "holds": "x > 1.0" },
+  "start": 0.05, "expect": "x == 0.0" }
+```
+
+`start` and `end` become offsets from the anchor. If the anchoring event never
+happens the check **fails** -- a requirement about something that did not
+occur is not a requirement that was met.
+
+And `mode: "eventually"` is at least one sample rather than all of them, which
+is what "reaches ready within 200 ms" means and a for-all check cannot say:
+
+```json
+{ "id": "heater-turns-on-when-cold", "signal": "state:heating",
+  "mode": "eventually", "expect": "x == 1.0" }
+```
+
+That one is what actually catches the warmer room. Anchoring alone did not:
+"after the error rises past the deadband the heater is off" is *true* on a run
+where it never turned on. Saying the run must reach the situation at all is a
+separate claim, and it needed a separate quantifier.
+
 #### A requirement can be about a state
 
 Name an `event` on a scenario and the supervisor runs alongside the graph —

@@ -38,12 +38,37 @@ class Requirement:
 
 
 @dataclass(frozen=True)
+class Anchor:
+    """When a window starts, said as something that happens rather than a clock.
+
+    A window pinned to absolute time detaches from the thing it was written
+    about the moment the stimulus changes -- and it detaches quietly. Start
+    the thermostat one degree warmer and the heater never turns on; a check
+    reading "from 0.85 s, not heating" is then green over a run where nothing
+    it was about ever occurred.
+    """
+
+    signal: str
+    holds: str
+
+    def describe(self) -> str:
+        return f"{self.signal} first satisfies `{self.holds}`"
+
+
+@dataclass(frozen=True)
 class Check:
     """One condition over one signal, and the requirement it verifies."""
 
     id: str
     signal: str
     expect: str
+    #: What the window is relative to. Without one, `start` and `end` are
+    #: absolute times; with one they are offsets from when it first holds.
+    after: Anchor | None = None
+    #: `always` is every sample in the window; `eventually` is at least one,
+    #: which is what "reaches ready within 200 ms" means and what a
+    #: for-all check cannot say.
+    mode: str = "always"
     verifies: str | None = None
     start: float = 0.0
     end: float | None = None
@@ -53,9 +78,14 @@ class Check:
     scenarios: tuple[str, ...] = ()
 
     def window(self) -> str:
+        if self.after is None:
+            if self.end is None:
+                return "from 0 s" if not self.start else f"from {self.start:g} s"
+            return f"between {self.start:g} s and {self.end:g} s"
+        since = f"after {self.after.describe()}"
         if self.end is None:
-            return "from 0 s" if not self.start else f"from {self.start:g} s"
-        return f"between {self.start:g} s and {self.end:g} s"
+            return since if not self.start else f"from {self.start:g} s {since}"
+        return f"between {self.start:g} s and {self.end:g} s {since}"
 
 
 @dataclass(frozen=True)
@@ -93,6 +123,9 @@ def check_from_dict(raw: dict) -> Check:
         start=float(raw.get("start", 0.0)),
         end=None if raw.get("end") is None else float(raw["end"]),
         scenarios=tuple(raw.get("scenarios", ())),
+        after=(Anchor(raw["after"]["signal"], raw["after"]["holds"])
+               if raw.get("after") else None),
+        mode=raw.get("mode", "always"),
     )
 
 
@@ -106,6 +139,10 @@ def check_to_dict(check: Check) -> dict:
         out["end"] = check.end
     if check.scenarios:
         out["scenarios"] = list(check.scenarios)
+    if check.after is not None:
+        out["after"] = {"signal": check.after.signal, "holds": check.after.holds}
+    if check.mode != "always":
+        out["mode"] = check.mode
     return out
 
 
@@ -132,18 +169,53 @@ def _run_one(trace, check: Check) -> CheckResult:
         return CheckResult(check.id, False, verifies=check.verifies, signal=check.signal,
                            message=f"the condition does not parse: {exc}")
 
+    origin = 0.0
+    if check.after is not None:
+        if check.after.signal not in trace.series:
+            return CheckResult(
+                check.id, False, verifies=check.verifies, signal=check.signal,
+                message=f"the window starts after {check.after.signal!r}, which "
+                        f"is not a signal in the trace")
+        try:
+            anchor_node = parse(check.after.holds)
+            typecheck(anchor_node, {"x", "t"})
+        except ExprError as exc:
+            return CheckResult(
+                check.id, False, verifies=check.verifies, signal=check.signal,
+                message=f"the window's condition does not parse: {exc}")
+        found = None
+        for time, value in zip(trace.t, trace.series[check.after.signal]):
+            held = evaluate(anchor_node, {"x": value, "t": time}, precision="single")
+            if held is True or held == 1.0:
+                found = time
+                break
+        if found is None:
+            # The failure this whole idea exists to turn into a red result.
+            # An absolute window over a run where the anchoring event never
+            # happened is simply green, having checked nothing.
+            return CheckResult(
+                check.id, False, verifies=check.verifies, signal=check.signal,
+                message=f"{check.after.describe()} never happens in this run, so "
+                        f"the window never opens and nothing was checked. A "
+                        f"requirement about something that did not occur is not "
+                        f"a requirement that was met.")
+        origin = found
+
     values = trace.series[check.signal]
     seen = 0
     low = high = None
+    matched = 0
     # Sample times are floats, and a boundary typed as `0.3` is not the float
     # the run produced at that step. Half a step is the natural tie-break:
     # times are multiples of dt, so nothing else can fall inside it, and the
     # sample a person means by "at 0.3 seconds" is included.
     grace = (trace.dt / 2) if trace.dt else 1e-9
+    begin = origin + check.start
+    finish = None if check.end is None else origin + check.end
     for time, value in zip(trace.t, values):
-        if time < check.start - grace:
+        if time < begin - grace:
             continue
-        if check.end is not None and time > check.end + grace:
+        if finish is not None and time > finish + grace:
             break
         seen += 1
         low = value if low is None else min(low, value)
@@ -155,10 +227,14 @@ def _run_one(trace, check: Check) -> CheckResult:
                                samples=seen, failed_at=time, failed_value=value,
                                message=f"the condition could not be evaluated "
                                        f"at t={time:g}: {exc}")
-        if held is not True and held != 1.0:
+        satisfied = held is True or held == 1.0
+        if satisfied:
+            matched += 1
+        elif check.mode == "always":
             return CheckResult(
                 check.id, False, samples=seen, failed_at=time,
-                failed_value=value, verifies=check.verifies, signal=check.signal, low=low, high=high,
+                failed_value=value, verifies=check.verifies, signal=check.signal,
+                low=low, high=high,
                 message=f"{check.signal} = {value!r} at t={time:g}, where "
                         f"`{check.expect}` is false")
 
@@ -171,6 +247,21 @@ def _run_one(trace, check: Check) -> CheckResult:
             message=f"no samples {check.window()}: the run ends at "
                     f"t={(trace.t[-1] if trace.t else 0):g}, so this verified "
                     f"nothing. A check nothing ran against is not a pass.")
+
+    if check.mode == "eventually" and matched == 0:
+        return CheckResult(
+            check.id, False, samples=seen, verifies=check.verifies,
+            signal=check.signal, low=low, high=high,
+            message=f"`{check.expect}` never holds in the {seen} samples "
+                    f"{check.window()}, over which {check.signal} ranged "
+                    f"[{low:g}, {high:g}]")
+
+    if check.mode == "eventually":
+        return CheckResult(
+            check.id, True, samples=matched, verifies=check.verifies,
+            signal=check.signal, low=low, high=high,
+            message=f"holds at {matched} of {seen} samples {check.window()}, "
+                    f"over which {check.signal} ranged [{low:g}, {high:g}]")
 
     return CheckResult(
         check.id, True, samples=seen, verifies=check.verifies, signal=check.signal,
@@ -298,6 +389,17 @@ def validate_checks(
             typecheck(parse(check.expect), {"x", "t"})
         except ExprError as exc:
             findings.append(Finding("ERROR", "bad-condition", check.id, str(exc)))
+        if check.mode not in ("always", "eventually"):
+            findings.append(Finding(
+                "ERROR", "bad-mode", check.id,
+                f"{check.mode!r} is not a mode; there is `always` (every sample "
+                f"in the window) and `eventually` (at least one)"))
+        if check.after is not None:
+            try:
+                typecheck(parse(check.after.holds), {"x", "t"})
+            except ExprError as exc:
+                findings.append(Finding("ERROR", "bad-window-condition",
+                                        check.id, str(exc)))
 
     if scenarios is not None:
         known_scenarios = {s.id for s in scenarios}
@@ -334,6 +436,12 @@ def validate_checks(
             if machine is not None:
                 reachable |= {f"state:{s}" for s in machine.state_names()}
                 reachable |= set(machine.variable_names())
+            if check.after is not None and reachable \
+                    and check.after.signal not in reachable:
+                findings.append(Finding(
+                    "ERROR", "unknown-signal", check.id,
+                    f"its window starts after {check.after.signal!r}, which is "
+                    f"not a signal of this model"))
             if reachable and check.signal not in reachable:
                 findings.append(Finding(
                     "ERROR", "unknown-signal", check.id,
