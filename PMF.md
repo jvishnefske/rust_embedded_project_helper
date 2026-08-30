@@ -115,3 +115,50 @@ path has never run against hardware: headless Chromium cannot be driven through
 a Web Serial port chooser. The flasher logic is shared with the bridge path,
 which is tested, so what is untested is precisely the Web Serial transport.
 That needs a person, a browser and a board.
+
+---
+
+## Iteration 3 — latency is the product in an installer-shaped flow
+
+**The question.** In an ESPHome-shaped flow the experience is measured in
+seconds between plugging in a board and seeing it run. So before choosing
+between a block canvas and a prebuilt-firmware path, I measured what a hosted
+visitor actually waits for.
+
+**What the measurement said.** 23 seconds, on an already-warm cargo registry,
+for a model the server had never seen. Almost all of it was dependency
+compilation the visitor should never pay for: each document had its own target
+directory, so every new model rebuilt esp-hal and its graph. That is precisely
+the gap between this and an installer that ships prebuilt images.
+
+**What was built.** One shared target directory across all models, with each
+document's binaries copied out afterwards -- two documents can carry the same
+crate name, so their artefacts would otherwise overwrite each other. Plus
+`mbsys warm`, a deploy-time step paying the dependency build once.
+
+    first model on a cold server   21.2s
+    every model after it            2.8s, 3.0s
+    after `mbsys warm` at deploy    4.1s for the first visitor
+
+**Why this over the canvas.** A canvas helps somebody who has already decided
+to model their own system. Latency is paid by everybody, including the person
+deciding whether to bother.
+
+**Found while doing it.** Per-model build directories accumulate without bound
+and filled this machine's disk -- which cargo reported as a compile error
+rather than as a full disk, the confusing way round.
+
+**What I want falsified by a real user.**
+- Is 3 seconds enough? ESPHome is nearer 10 *including* the flash and compiles
+  nothing. If a team expects instant, the answer is a prebuilt image for the
+  unmodified example and a build only once they change something.
+- Does serialised building matter? One target directory means concurrent
+  visitors queue. Fine for a demo instance, wrong for a shared team server, and
+  I do not know which this is meant to be.
+- Would they rather wait 20 seconds watching a compile log than 3 seconds
+  watching nothing? A visible build is evidence something real is happening.
+
+**Process note.** Iteration 2's documentation was lost: the script that wrote
+it built the new README text and never saved the file, and the commit went
+through with the code alone. Restored here. Worth recording because the failure
+was silent -- the tests passed, because no test reads the README.

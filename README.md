@@ -963,6 +963,54 @@ several defensible answers — an event-emitting block kind, a machine that
 exposes its state as a signal, a machine that gates a subsystem — so it is
 written down here rather than guessed at.
 
+## Deploying it as a web service
+
+The intended shape is one a team hosts, and a user reaches with a URL and a
+cable — the ESPHome web installer's model, with a modelling tool behind it. The
+browser flashes the board over Web Serial; the server builds the firmware.
+
+```sh
+pip install '.[service]'
+mbsys warm                          # once, at deploy
+mbsys serve --host 0.0.0.0 --port 8000
+```
+
+**Serve it over https.** Browsers offer Web Serial only to a secure context, so
+a page served over plain http from anywhere but localhost has no
+`navigator.serial` at all. The editor detects that and says so — naming the
+page rather than blaming the browser, because the browser is usually fine and
+"unsupported browser" sends people looking for a fault they do not have. Behind
+a TLS-terminating proxy the requirement is satisfied.
+
+**Warm it at deploy time.** The first model built on a fresh server compiles
+esp-hal and its dependency graph. Measured here: 21 seconds for a model the
+machine had never seen, against about 3 for every model after it, because all
+models share one target directory. `mbsys warm` pays that once so the first
+visitor does not.
+
+Two consequences worth knowing. Cargo locks a target directory, so concurrent
+builds serialise rather than corrupt each other — fine for a small instance, a
+queue for a large one. And per-model directories accumulate one per distinct
+document; `mbsys warm` prunes the least recently used, and `MBSE_TARGET_DIR`
+moves the shared one off a tmpfs if you would rather it survived a reboot.
+
+**The server needs the toolchain for the chips it offers.** A deployment
+without cargo can validate, generate and show code, and cannot build. One with
+stock rustup can build for the RISC-V parts; the Xtensa parts need the forked
+toolchain from `espup`. `GET /capabilities` reports exactly what this instance
+can do, per chip, with the command that fixes each gap:
+
+```json
+{"chips": {"esp32c6": {"buildable": false,
+   "missing": ["the riscv32imac-unknown-none-elf target
+                (`rustup target add riscv32imac-unknown-none-elf`)"]}}}
+```
+
+The editor reads it and says so on the Device pane *before* the button is
+pressed. A chip being in the catalogue means the tool knows how to build it,
+not that your deployment can — and finding that out as a wall of cargo output
+is the worst version of the news.
+
 ## Status (MBSE core)
 
 Early. The core, traceability and validation work and are tested; there is no
