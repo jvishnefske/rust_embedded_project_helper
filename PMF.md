@@ -265,3 +265,77 @@ right there. Fixed at all three.
 - Is "your control law is checked against the model, frame by frame" the thing
   that makes them trust generated code, or do they want a coverage or MISRA
   story first?
+
+---
+
+## Iteration 6 — you can see the control law, and what you see is the schedule
+
+**Who this is for.** A controls engineer evaluating a Simulink replacement. In
+iteration 4 I wrote that a canvas is worth building "the moment the thing you
+draw does something"; iteration 5 made that true. So I checked rather than
+assumed: the example document carries a six-block PI controller that compiles
+into firmware and runs on the part, and the editor had no pane that showed any
+of it. For the one audience whose daily artifact *is* the block diagram, being
+unable to see their own control law is a hard reason to say no — nothing else
+in the tool gets evaluated after that.
+
+**Not a canvas.** Drag-and-drop wiring is the obvious read of "block editor"
+and I deliberately did not build it. Blocks and connections are tables; the
+diagram is generated from them. That ordering is the product argument, not a
+shortcut: the model stays text that reviews as a diff, and the picture is a
+view of it rather than a second source of truth that has to be kept in sync.
+It is also what makes the next claim possible at all.
+
+**The claim: the picture is the schedule.** Column position is depth in the
+feedthrough chain, so left-to-right is execution order, and the ordinal in each
+block is the line it occupies in the generated `step`. A block holding state
+carries two — `1·7` on the integrator — because it occupies two lines. Both
+come from `/schedule`, which calls the same functions the generator calls.
+
+To keep that honest rather than merely true today, I lifted the emission order
+out of `codegen` into `graph.step_order` and made the generator consume it. One
+implementation, and the generated Rust is byte-identical on all three test
+graphs — checked against `HEAD`, because a refactor of a generator that changes
+output is not a refactor.
+
+**The differentiator is a line style.** A wire touching a stateful block is
+dashed and says which way it crosses: `integ.y → ki.u` carries *last tick's
+value*; `err.y → integ.u` is *stored now, visible next tick*. That distinction
+is invisible on a whiteboard and on Simulink's canvas alike, and it is where
+integrator bugs live. If one thing on this pane earns a switch, it is this.
+
+**A real bug found on the way in.** `BlockIn` had no `rate_hz`, so every
+`/schedule`, `/generate` and `/compile` call silently dropped declared rates and
+answered a multi-rate model as a single-rate one. Nothing errored: the schedule
+was a real schedule and the Rust compiled. That is the shape of bug this whole
+project exists to argue against, sitting in its own API. Fixed, with tests at
+the service layer and one driven through the UI the way a person would hit it.
+
+**What the tests caught that I did not.** Writing the diagram is easy; writing
+what makes it trustworthy is where the work was.
+- The first ordinal was a single number, which claimed a stateful block runs at
+  one point in the step. Precisely the confusion the pane exists to remove.
+- `touch()` only re-renders when asked, so typing a gain left the picture
+  stale. A wrong diagram is worse than no diagram; it now repaints on every
+  edit without taking the caret out of the field being typed into.
+- A geometric test that walks every wire and fails if it passes through a block
+  it does not connect found two crossings I had not seen, including one hidden
+  behind a plausible-looking curve. Non-adjacent wires now route under the
+  diagram.
+- Visiting the tab wrote an empty `blocks` section into documents that had
+  none — a change nobody made, turning up in the next `git diff`, in a tool
+  whose pitch is that the model is reviewable text.
+
+**What I want falsified by a real user.**
+- Is "the diagram is a view, the tables are the model" acceptable, or does
+  read-only wiring read as unfinished no matter how good the picture is? This
+  is the iteration's real bet and I would want it tested before building a
+  canvas on top.
+- Does the two-ordinal notation (`1·7`) land, or does it need spelling out on
+  the diagram rather than in the schedule listing beside it?
+- Is auto-layout welcome or resented? Simulink users arrange diagrams by hand
+  and read meaning into position. Deriving position from the schedule is more
+  informative and takes that control away.
+- Would they reach for the diagram in review — the "what changed in this PR"
+  moment — or only while authoring? If it is review, the next thing is
+  rendering the diagram for a document at a given commit, without the editor.

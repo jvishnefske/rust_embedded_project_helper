@@ -211,3 +211,254 @@ class TestEditorDrivesTheChain(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(sync_playwright is None, "playwright not installed")
+class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
+    """The diagram has to be a picture of the code, not a picture of a graph.
+
+    Anyone can draw boxes and wires. The claim being made here is narrower and
+    checkable: the layout carries the emitted schedule, and a wire that crosses
+    a tick boundary is drawn differently from one that does not. Both come from
+    the server calling the same `schedule` the generator calls, so this also
+    catches the two drifting apart.
+
+    Needs no cargo -- nothing is compiled -- so it runs on more machines than
+    the flashing test above.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.port = free_port()
+        environment = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+        cls.server = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "model_based.service:app",
+             "--port", str(cls.port), "--log-level", "warning"],
+            env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", cls.port), timeout=0.5):
+                    break
+            except OSError:
+                if cls.server.poll() is not None:
+                    raise unittest.SkipTest("the service would not start (fastapi?)")
+                time.sleep(0.2)
+        else:
+            raise unittest.SkipTest("the service did not come up")
+        cls.playwright = sync_playwright().start()
+        try:
+            cls.browser = cls.playwright.chromium.launch()
+        except Exception as exc:  # pragma: no cover - browser not downloaded
+            cls.playwright.stop()
+            raise unittest.SkipTest(f"no browser: {exc}") from None
+
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls, "browser", None):
+            cls.browser.close()
+            cls.playwright.stop()
+        cls.server.terminate()
+        cls.server.wait(timeout=10)
+
+    def open_blocks(self):
+        page = self.browser.new_page(viewport={"width": 1400, "height": 1000})
+        self.errors: list[str] = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.on("console",
+                lambda m: self.errors.append(m.text) if m.type == "error" else None)
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.click("nav button:has-text('Blocks')")
+        page.wait_for_selector(".diagram svg", timeout=15_000)
+        page.wait_for_selector("ol.schedule li", timeout=15_000)
+        return page
+
+    def test_the_example_control_law_is_drawn_with_no_console_error(self):
+        page = self.open_blocks()
+        boxes = page.eval_on_selector_all(
+            ".diagram text.gid", "nodes => nodes.map(n => n.textContent)")
+        # Two model inputs, six blocks, one output.
+        self.assertEqual(
+            sorted(boxes),
+            sorted(["setpoint", "measured", "err", "kp", "integ", "ki", "sum",
+                    "sat", "command"]),
+            boxes)
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_the_ordinals_in_the_picture_are_the_lines_of_the_generated_step(self):
+        """Not "a" topological order -- the lines the generator will emit.
+
+        A stateful block occupies two of them, so it carries two ordinals. An
+        earlier draft of this pane showed one, which read as "the integrator
+        runs here" and is exactly the wrong thing to tell a controls engineer.
+        """
+        page = self.open_blocks()
+        drawn = page.evaluate("""() => {
+            const out = {};
+            for (const g of document.querySelectorAll('.diagram svg g')) {
+                const id = g.querySelector('text.gid');
+                const ord = g.querySelector('text.gord');
+                if (id && ord) out[id.textContent] = ord.textContent;
+            }
+            return out;
+        }""")
+        emitted = page.evaluate("() => state.schedule.emitted")
+        expected = {}
+        for line, entry in enumerate(emitted, 1):
+            expected.setdefault(entry["block"], []).append(str(line))
+        self.assertEqual(drawn, {k: "\u00b7".join(v) for k, v in expected.items()})
+
+        # The integrator is read before anything runs and written after
+        # everything does -- the whole reason it can sit inside a loop.
+        self.assertEqual(drawn["integ"], "1\u00b77", drawn)
+        self.assertEqual(emitted[0], {"block": "integ", "phase": "read"})
+        self.assertEqual(emitted[-1], {"block": "integ", "phase": "update"})
+        self.assertEqual(drawn["sat"], "6", drawn)
+        page.close()
+
+    def test_both_sides_of_the_integrator_are_marked_and_say_which(self):
+        """The distinction the whole diagram exists to make.
+
+        Every wire that touches a block holding state crosses a tick boundary,
+        and the two sides cross it in opposite directions: what comes out is a
+        tick old, what goes in is stored for next time. Drawn the same as the
+        rest, the picture would be no better than the one on the whiteboard;
+        drawn the same as each other, it would answer the wrong question.
+        """
+        page = self.open_blocks()
+        dashed = page.eval_on_selector_all(
+            ".diagram path.wire.delayed title", "n => n.map(t => t.textContent)")
+        plain = page.eval_on_selector_all(
+            ".diagram path.wire:not(.delayed) title", "n => n.map(t => t.textContent)")
+        self.assertEqual(sorted(dashed), [
+            "err.y → integ.u (stored now, visible next tick)",
+            "integ.y → ki.u (last tick's value)",
+        ])
+        self.assertEqual(len(plain), 7, plain)
+        self.assertTrue(all("tick" not in text for text in plain), plain)
+        page.close()
+
+    def test_a_wire_is_not_drawn_through_a_block_it_does_not_touch(self):
+        """`setpoint -> err` used to pass straight through the integrator.
+
+        A line that enters one edge of a box and leaves the other reads as a
+        connection, and on a control diagram a connection that is not there is
+        the most expensive kind of wrong. Boundary nodes are placed next to
+        what they touch so the long horizontal runs do not happen.
+        """
+        page = self.open_blocks()
+        crossings = page.evaluate("""() => {
+            const svg = document.querySelector('.diagram svg');
+            const boxes = [...svg.querySelectorAll('rect')].map(r => ({
+                id: r.parentNode.querySelector('text.gid').textContent,
+                x: +r.getAttribute('x'), y: +r.getAttribute('y'),
+                w: +r.getAttribute('width'), h: +r.getAttribute('height'),
+            }));
+            const bad = [];
+            for (const path of svg.querySelectorAll('path.wire')) {
+                const label = path.querySelector('title').textContent;
+                const ends = label.split(' → ').map(s => s.split('.')[0]
+                    .replace('(model)', ''));
+                const total = path.getTotalLength();
+                for (let i = 1; i < total; i += 2) {
+                    const p = path.getPointAtLength(i);
+                    for (const b of boxes) {
+                        if (ends.includes(b.id)) continue;
+                        // Well inside, not merely grazing a rounded corner.
+                        if (p.x > b.x + 3 && p.x < b.x + b.w - 3 &&
+                            p.y > b.y + 3 && p.y < b.y + b.h - 3) {
+                            bad.push(`${label} crosses ${b.id}`);
+                        }
+                    }
+                }
+            }
+            return [...new Set(bad)];
+        }""")
+        self.assertEqual(crossings, [])
+        page.close()
+
+    def test_declaring_a_second_rate_changes_the_picture_and_the_schedule(self):
+        """A rate typed in the table has to survive the round trip.
+
+        The API dropped `rate_hz` silently until this iteration: the graph still
+        scheduled, still generated and still compiled -- as a single-rate model,
+        which is the kind of wrong answer that gets believed. This is the test
+        that would have caught it, driven the way a person would drive it.
+
+        Two rates, not one: a lone declared rate becomes the base clock and
+        divides nothing, so a single edit would have passed against the bug.
+        """
+        page = self.open_blocks()
+
+        def rate(row_index, block_id, value):
+            row = page.locator(".card:has-text('Blocks') tbody tr").nth(row_index)
+            self.assertEqual(row.locator("input.mono").first.input_value(), block_id)
+            row.locator("input[type=number]").last.fill(value)
+
+        rate(0, "err", "100")
+        rate(1, "kp", "10")
+        page.wait_for_function(
+            "() => state.schedule && state.schedule.every "
+            "&& state.schedule.every.kp === 10", timeout=15_000)
+
+        self.assertIn("every 10", page.inner_text(".diagram"))
+        self.assertIn("every 10", page.inner_text("ol.schedule"))
+        # And the crossing it now needs is named rather than quietly generated.
+        schedule_card = page.inner_text(".card:has-text('Schedule')")
+        self.assertIn("rate-mismatch", schedule_card)
+        self.assertIn("different rates", schedule_card)
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_looking_at_the_tab_does_not_change_the_document(self):
+        """A tab visit is not an edit.
+
+        The pane needs an object to bind its tables to, and the lazy way to get
+        one is to write an empty `blocks` section into the document. Then a
+        model that never had a block diagram acquires one by being looked at,
+        and it turns up in the next `git diff` as a change nobody made -- in a
+        tool whose whole pitch is that the model is text you can review.
+        """
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.evaluate("""() => {
+            state.doc = { name: "no-blocks", equations: [], machines: [] };
+            render();
+        }""")
+        page.click("nav button:has-text('Blocks')")
+        page.wait_for_selector(".card:has-text('Blocks')")
+        page.wait_for_timeout(600)
+        self.assertNotIn("blocks", page.evaluate("() => Object.keys(state.doc)"))
+
+        # ...and it attaches the moment there is something to hold.
+        page.click(".card:has-text('Blocks') button:has-text('+ Add')")
+        page.wait_for_timeout(300)
+        self.assertIn("blocks", page.evaluate("() => Object.keys(state.doc)"))
+        self.assertEqual(page.evaluate("() => state.doc.blocks.blocks.length"), 1)
+        page.close()
+
+    def test_no_wire_is_drawn_outside_the_canvas(self):
+        """A routed wire turning back to the first column needs room to turn.
+
+        Without it the path ran to a negative x, so the arrowhead closing the
+        feedback loop was clipped off the left edge -- the one wire on the
+        diagram whose whole job is to be noticed.
+        """
+        page = self.open_blocks()
+        outside = page.evaluate("""() => {
+            const svg = document.querySelector('.diagram svg');
+            const w = +svg.getAttribute('width'), h = +svg.getAttribute('height');
+            const bad = [];
+            for (const path of svg.querySelectorAll('path.wire')) {
+                const box = path.getBBox();
+                if (box.x < 0 || box.y < 0 || box.x + box.width > w ||
+                    box.y + box.height > h) {
+                    bad.push(path.querySelector('title').textContent);
+                }
+            }
+            return bad;
+        }""")
+        self.assertEqual(outside, [])
+        page.close()

@@ -36,8 +36,10 @@ from model_based.graph import (
     Connection,
     Endpoint,
     GraphError,
+    decimation,
     resolve,
     schedule,
+    step_order,
 )
 from model_based.project import (
     document_from_dict,
@@ -68,6 +70,9 @@ class BlockIn(BaseModel):
     id: str
     kind: str
     params: dict[str, float] = Field(default_factory=dict)
+    rate_hz: float | None = Field(
+        None, description="how often this block runs; null inherits the base clock"
+    )
 
 
 class GraphIn(BaseModel):
@@ -80,7 +85,10 @@ class GraphIn(BaseModel):
     def to_graph(self) -> BlockGraph:
         return BlockGraph(
             name=self.name,
-            blocks=[BlockInstance(b.id, b.kind, dict(b.params)) for b in self.blocks],
+            blocks=[
+                BlockInstance(b.id, b.kind, dict(b.params), b.rate_hz)
+                for b in self.blocks
+            ],
             connections=[
                 Connection(
                     Endpoint(c.source.block, c.source.port),
@@ -123,13 +131,34 @@ def list_blocks() -> dict[str, Any]:
 
 @app.post("/schedule")
 def compute_schedule(graph_in: GraphIn) -> dict[str, Any]:
-    """The Kahn order alone -- useful for showing a loop without generating."""
+    """The order the generated `step` will run in, and how often each block runs.
+
+    Answered here rather than in the browser so that what a diagram shows and
+    what the code does cannot drift apart: this calls the same `schedule` and
+    `decimation` the generator calls.
+    """
     graph = graph_in.to_graph()
     try:
         kinds = resolve(graph, catalogue())
-        return {"order": schedule(graph, kinds)}
+        order = schedule(graph, kinds)
+        emitted = step_order(graph, kinds)
+        factors, base_rate, findings = decimation(graph, kinds)
     except (BlockError, GraphError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    return {
+        "order": order,
+        # What `step` actually does, line by line. A stateful block is here
+        # twice: read at the top, written at the bottom.
+        "emitted": [{"block": b, "phase": phase} for b, phase in emitted],
+        "base_rate": base_rate,
+        "every": {bid: factors[bid] for bid in order},
+        "stateful": {bid: kinds[bid].stateful for bid in order},
+        "findings": [
+            {"severity": f.severity, "code": f.code, "subject": f.subject,
+             "message": f.message}
+            for f in findings
+        ],
+    }
 
 
 @app.post("/generate")

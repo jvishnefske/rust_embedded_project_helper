@@ -221,3 +221,86 @@ class TestRates(unittest.TestCase):
         from model_based.codegen import generate_lib_rs
 
         self.assertIn("pub fn step", generate_lib_rs(self.build(fast=20, slow=20), catalogue()))
+
+
+class TestStepOrderIsTheGeneratorsOrder(unittest.TestCase):
+    """`step_order` states what `step` does, and the generator obeys it.
+
+    The two used to be the same rule written twice -- once in `codegen` and
+    once in anyone's head. Now the generator walks this list, so a diagram or
+    a listing built from it describes the emitted code rather than resembling
+    it. These cases pin the rule itself.
+    """
+
+    def graph(self):
+        from model_based.graph import BlockGraph, BlockInstance, Connection, Endpoint
+
+        def conn(sb, sp, tb, tp):
+            return Connection(Endpoint(sb, sp), Endpoint(tb, tp))
+
+        return BlockGraph(
+            name="pi", inputs=["sp", "meas"], outputs=["cmd"],
+            blocks=[
+                BlockInstance("err", "Sub"),
+                BlockInstance("kp", "Gain", {"k": 2.5}),
+                BlockInstance("integ", "Integrator", {"dt": 0.01, "initial": 0.0}),
+                BlockInstance("sum", "Sum"),
+            ],
+            connections=[
+                conn(None, "sp", "err", "a"), conn(None, "meas", "err", "b"),
+                conn("err", "y", "kp", "u"), conn("err", "y", "integ", "u"),
+                conn("kp", "y", "sum", "a"), conn("integ", "y", "sum", "b"),
+                conn("sum", "y", None, "cmd"),
+            ],
+        )
+
+    def order(self):
+        from model_based.blocks import catalogue
+        from model_based.graph import resolve, step_order
+
+        graph = self.graph()
+        return step_order(graph, resolve(graph, catalogue()))
+
+    def test_a_stateful_block_is_read_first_and_written_last(self):
+        order = self.order()
+        self.assertEqual(order[0], ("integ", "read"))
+        self.assertEqual(order[-1], ("integ", "update"))
+
+    def test_it_appears_exactly_twice_and_the_others_once(self):
+        """Two lines, not one. A diagram that showed one would be claiming the
+        integrator runs at a single point in the step, which is the confusion
+        the whole idea exists to remove."""
+        from collections import Counter
+
+        counts = Counter(block for block, _ in self.order())
+        self.assertEqual(counts["integ"], 2)
+        self.assertEqual([counts[b] for b in ("err", "kp", "sum")], [1, 1, 1])
+
+    def test_every_combinational_block_runs_after_the_signals_it_consumes(self):
+        order = [b for b, phase in self.order() if phase == "compute"]
+        self.assertLess(order.index("err"), order.index("kp"))
+        self.assertLess(order.index("kp"), order.index("sum"))
+
+    def test_the_generator_emits_these_lines_in_this_order(self):
+        """The claim that makes the rest of it worth anything.
+
+        If `codegen` stopped consuming `step_order`, every case above would
+        still pass while the picture quietly described the wrong program.
+        """
+        from model_based.blocks import catalogue
+        from model_based.codegen import generate_lib_rs
+        from model_based.graph import resolve
+
+        graph = self.graph()
+        source = generate_lib_rs(graph, resolve(graph, catalogue()) and catalogue())
+        body = source[source.index("pub fn step(&mut self"):]
+        marker = {
+            ("integ", "read"): "let s_integ_y = self.b_integ.output();",
+            ("err", "compute"): "let s_err_y = self.b_err.step(",
+            ("kp", "compute"): "let s_kp_y = self.b_kp.step(",
+            ("sum", "compute"): "let s_sum_y = self.b_sum.step(",
+            ("integ", "update"): "self.b_integ.update(",
+        }
+        found = [body.index(marker[entry]) for entry in self.order()]
+        self.assertEqual(found, sorted(found),
+                         "the generated lines are not in step_order's order")

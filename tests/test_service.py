@@ -97,3 +97,94 @@ class TestService(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(CLIENT is None, "fastapi not installed")
+class TestRatesSurviveTheAPI(unittest.TestCase):
+    """`rate_hz` used to be dropped on the way in.
+
+    `BlockIn` had no such field, so a multi-rate graph posted to `/schedule`,
+    `/generate` or `/compile` was answered as a single-rate one. Nothing
+    errored: the schedule was a real schedule, the Rust compiled, and the
+    numbers it produced were wrong in a way that only shows up as a control
+    loop behaving differently on the bench than in the model. Silence about a
+    field the caller supplied is the worst available answer, so it is pinned
+    here at every endpoint that takes a graph.
+    """
+
+    def graph(self):
+        return {
+            "name": "two_rates", "inputs": ["fast", "slow"], "outputs": ["y"],
+            "blocks": [
+                {"id": "sensor", "kind": "Gain", "params": {"k": 1.0}, "rate_hz": 100},
+                {"id": "setpoint", "kind": "Gain", "params": {"k": 2.0}, "rate_hz": 10},
+                {"id": "cross", "kind": "ZeroOrderHold", "params": {"initial": 0.0},
+                 "rate_hz": 100},
+                {"id": "err", "kind": "Sub"},
+            ],
+            "connections": [
+                {"source": {"block": None, "port": "fast"},
+                 "target": {"block": "sensor", "port": "u"}},
+                {"source": {"block": None, "port": "slow"},
+                 "target": {"block": "setpoint", "port": "u"}},
+                {"source": {"block": "setpoint", "port": "y"},
+                 "target": {"block": "cross", "port": "u"}},
+                {"source": {"block": "sensor", "port": "y"},
+                 "target": {"block": "err", "port": "a"}},
+                {"source": {"block": "cross", "port": "y"},
+                 "target": {"block": "err", "port": "b"}},
+                {"source": {"block": "err", "port": "y"},
+                 "target": {"block": None, "port": "y"}},
+            ],
+        }
+
+    def test_schedule_reports_the_division(self):
+        body = CLIENT.post("/schedule", json=self.graph()).json()
+        self.assertEqual(body["base_rate"], 100.0)
+        self.assertEqual(body["every"]["setpoint"], 10)
+        self.assertEqual(body["every"]["sensor"], 1)
+
+    def test_generate_emits_the_divided_schedule(self):
+        source = CLIENT.post("/generate", json=self.graph()).json()["src/lib.rs"]
+        self.assertIn("if self.tick % 10 == 0 {", source)
+        self.assertIn("h_setpoint: f32", source,
+                      "a divided block must hold its output between runs")
+
+    def test_a_graph_with_no_rates_is_unchanged(self):
+        """The field is optional, and its absence must stay meaningless."""
+        source = CLIENT.post("/generate", json=PI).json()["src/lib.rs"]
+        self.assertNotIn("tick", source)
+
+
+@unittest.skipIf(CLIENT is None, "fastapi not installed")
+class TestScheduleDescribesTheEmittedStep(unittest.TestCase):
+    """`/schedule` answers with the lines, not just the topological order."""
+
+    def test_a_stateful_block_appears_twice_around_the_others(self):
+        body = CLIENT.post("/schedule", json=PI).json()
+        emitted = [(e["block"], e["phase"]) for e in body["emitted"]]
+        self.assertEqual(emitted[0], ("integ", "read"))
+        self.assertEqual(emitted[-1], ("integ", "update"))
+        self.assertEqual([b for b, _ in emitted].count("integ"), 2)
+        self.assertEqual(
+            [b for b, phase in emitted if phase == "compute"],
+            [b for b in body["order"] if b != "integ"])
+
+    def test_an_algebraic_loop_is_still_a_422(self):
+        """The pane has an order to draw or it has a reason; never both."""
+        loop = {
+            "name": "loop", "inputs": ["x"], "outputs": ["y"],
+            "blocks": [{"id": "a", "kind": "Gain", "params": {"k": 1.0}},
+                       {"id": "b", "kind": "Sum"}],
+            "connections": [
+                {"source": {"block": None, "port": "x"},
+                 "target": {"block": "b", "port": "a"}},
+                {"source": {"block": "a", "port": "y"},
+                 "target": {"block": "b", "port": "b"}},
+                {"source": {"block": "b", "port": "y"},
+                 "target": {"block": "a", "port": "u"}},
+                {"source": {"block": "b", "port": "y"},
+                 "target": {"block": None, "port": "y"}},
+            ],
+        }
+        self.assertEqual(CLIENT.post("/schedule", json=loop).status_code, 422)

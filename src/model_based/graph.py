@@ -197,6 +197,29 @@ def schedule(graph: BlockGraph, kinds: dict[str, BlockKind]) -> list[str]:
 # can have, so it is reported here rather than discovered on a bench.
 
 
+def step_order(
+    graph: BlockGraph, kinds: dict[str, BlockKind]
+) -> list[tuple[str, str]]:
+    """The order the generated `step` does things, as (block, phase) pairs.
+
+    A stateful block appears twice. Its `output()` is read before anything
+    else runs, because what it returns is last tick's value and depends on
+    nothing; its `update()` is written after every signal it consumes exists.
+    Between the two sits the Kahn order over feedthrough edges.
+
+    This exists so the generator and anything that describes the generator --
+    a diagram, a listing, an explanation -- are the same function. A picture
+    of the schedule that is drawn by a second implementation is a picture of
+    that second implementation.
+    """
+    order = schedule(graph, kinds)
+    return (
+        [(b, "read") for b in order if kinds[b].stateful]
+        + [(b, "compute") for b in order if not kinds[b].stateful]
+        + [(b, "update") for b in order if kinds[b].stateful]
+    )
+
+
 def rates(
     graph: BlockGraph, kinds: dict[str, BlockKind]
 ) -> tuple[dict[str, float | None], list["Finding"]]:

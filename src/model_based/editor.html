@@ -197,6 +197,35 @@ footer .findings { overflow: auto; padding: 0 16px 12px; }
 .stage.bad .mark { color: var(--error); }
 .stage.bad { background: var(--error-soft); }
 .stage.pending .mark { color: var(--muted); }
+
+/* ---------- block diagram ---------- */
+.diagram { overflow-x: auto; background: var(--sunken); border: 1px solid var(--line);
+           border-radius: 8px; padding: 10px 12px; }
+.diagram svg { display: block; }
+.diagram .node { fill: var(--panel); stroke: var(--line); stroke-width: 1; }
+.diagram .node.stateful { stroke: var(--accent); stroke-width: 1.6; }
+.diagram .boundary { fill: none; stroke: var(--line); stroke-width: 1;
+                     stroke-dasharray: 3 3; }
+.diagram .wire { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: .8; }
+.diagram .wire.delayed { stroke: var(--accent); stroke-dasharray: 5 4; opacity: 1; }
+.diagram .head { stroke: none; }
+.diagram .head.plain { fill: var(--muted); }
+.diagram .head.delayed { fill: var(--accent); }
+.diagram text { font-family: var(--sans); font-size: 11px; fill: var(--ink); }
+.diagram text.gid { font-family: var(--mono); font-weight: 600; }
+.diagram text.gsub { font-size: 10px; fill: var(--muted); }
+.diagram text.gord { font-size: 9px; font-family: var(--mono); fill: var(--muted); }
+.params { display: flex; flex-wrap: wrap; gap: 8px; }
+.param { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+.param input { width: 84px; }
+ol.schedule { margin: 0 0 10px; padding-left: 26px; }
+ol.schedule li { padding: 2px 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; align-items: center;
+          margin-top: 9px; font-size: 11px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+ol.schedule .tag { margin-left: 8px; font-size: 10px; color: var(--muted);
+                   border: 1px solid var(--line); border-radius: 999px;
+                   padding: 1px 7px; }
 </style>
 </head>
 <body>
@@ -244,6 +273,8 @@ const state = {
   select: { equation: 0, machine: 0, type: 0, file: null },
   language: null,
   transports: null,
+  kinds: null,
+  schedule: null,
   chips: null,
   capabilities: null,
   ledger: null,
@@ -295,7 +326,15 @@ function touch({ rerender = false } = {}) {
   if (rerender) render();
   clearTimeout(validateTimer);
   validateTimer = setTimeout(validate, 250);
+  if (state.tab === "blocks" && !rerender) {
+    // The diagram is a picture of the model, so it has to follow the model on
+    // every edit -- but re-rendering the whole pane would take the caret out
+    // of the field being typed into, so only the picture is repainted.
+    clearTimeout(blocksTimer);
+    blocksTimer = setTimeout(refreshBlocks, 250);
+  }
 }
+let blocksTimer = null;
 
 async function validate() {
   try {
@@ -315,6 +354,7 @@ function sectionOf(finding) {
   const prefix = finding.subject.split(":")[0];
   if (prefix === "equations") return "equations";
   if (prefix.startsWith("machine")) return "machines";
+  if (prefix === "blocks") return "blocks";
   if (prefix === "channels") return "channels";
   if (prefix === "device") return "device";
   return null;
@@ -325,6 +365,7 @@ function sectionOf(finding) {
 const TABS = [
   ["equations", "Equations"],
   ["machines", "State machines"],
+  ["blocks", "Blocks"],
   ["channels", "Channels"],
   ["device", "Device"],
   ["rust", "Rust"],
@@ -1170,6 +1211,477 @@ function renderBusLoad(system) {
  * the output, which is the wrong person and the wrong time.
  * ================================================================== */
 
+/* ================================================================== *
+ * Blocks
+ *
+ * The picture is the schedule. A block's column is its depth in the
+ * feedthrough chain -- the same chain the generated `step` walks -- so
+ * reading left to right is reading the order the code will run in, and
+ * the ordinal in each block is the line it occupies. Wires into a
+ * stateful block are dashed, because that value is written at the end
+ * of one tick and read at the start of the next.
+ *
+ * That last distinction is the point of drawing this at all. On a
+ * hand-drawn block diagram a delay looks exactly like a wire, and the
+ * difference is where integrator bugs live. Here it is a different kind
+ * of line, and the order and the rates come from the server calling the
+ * same `schedule` and `decimation` the generator calls -- so the diagram
+ * cannot drift away from the code it is a picture of.
+ * ================================================================== */
+
+const SVGNS = "http://www.w3.org/2000/svg";
+
+function svg(tag, props, ...kids) {
+  const node = document.createElementNS(SVGNS, tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    node.setAttribute(key, value);
+  }
+  for (const kid of kids.flat(9)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+
+function blankGraph() {
+  return { name: "model", inputs: ["u"], outputs: ["y"], blocks: [], connections: [] };
+}
+
+/* A document with no block diagram keeps not having one. Looking at a tab is
+   not an edit, and a `"blocks": {}` that appeared because someone clicked
+   would show up in the next diff as a change nobody made. It attaches to the
+   document at the moment there is a block to put in it. */
+let draftGraph = null;
+function graphOf() {
+  const graph = state.doc.blocks
+    || (draftGraph = draftGraph || blankGraph());
+  graph.blocks = graph.blocks || [];
+  graph.connections = graph.connections || [];
+  graph.inputs = graph.inputs || [];
+  graph.outputs = graph.outputs || [];
+  if (graph.blocks.length) attachGraph(graph);
+  return graph;
+}
+
+function attachGraph(graph) {
+  state.doc.blocks = graph;
+  draftGraph = null;
+}
+
+function kindOf(block) {
+  return (state.kinds || {})[block ? block.kind : ""] || null;
+}
+
+/* The order and the rates are the server's answer, not a second
+   implementation of scheduling in the browser. Keyed on the graph so a
+   re-render costs nothing and an edit costs one call. */
+let scheduleKey = null;
+function ensureSchedule(graph) {
+  const key = JSON.stringify(graph);
+  if (key === scheduleKey) return;
+  scheduleKey = key;
+  if (!graph.blocks.length) { state.schedule = {}; return; }
+  api("/schedule", graph)
+    .then((result) => { state.schedule = result; })
+    .catch((error) => { state.schedule = { error: error.message || String(error) }; })
+    .then(() => { if (state.tab === "blocks") paintBlocks(graphOf()); });
+}
+
+const NODE_W = 118, NODE_H = 46, COL_GAP = 60, ROW_GAP = 20, PAD = 14;
+// How far a routed wire runs horizontally before it turns for its lane.
+const LANE_REACH = 40, LANE_BEND = 25;
+
+function graphLayout(graph) {
+  const byId = Object.fromEntries(graph.blocks.map((b) => [b.id, b]));
+  const incoming = {};
+  for (const conn of graph.connections) {
+    if (!conn.target.block) continue;
+    (incoming[conn.target.block] = incoming[conn.target.block] || [])
+      .push(conn.source.block || null);
+  }
+
+  /* A stateful block's output is last tick's value, so it depends on
+     nothing and sits at the left edge -- which is exactly why it can
+     close a loop. `busy` stops an algebraic loop from recursing; the
+     validator is what names it. */
+  const depth = {}, busy = new Set();
+  const depthOf = (id) => {
+    if (id in depth) return depth[id];
+    if (!byId[id] || busy.has(id)) return 1;
+    if ((kindOf(byId[id]) || {}).stateful) return (depth[id] = 0);
+    busy.add(id);
+    let deep = 1;
+    for (const source of incoming[id] || []) {
+      if (source) deep = Math.max(deep, depthOf(source) + 1);
+    }
+    busy.delete(id);
+    return (depth[id] = deep);
+  };
+  graph.blocks.forEach((b) => depthOf(b.id));
+
+  const last = Math.max(0, ...graph.blocks.map((b) => depth[b.id]));
+  const consumers = {}, producers = {};
+  for (const conn of graph.connections) {
+    if (!conn.source.block) (consumers[conn.source.port] = consumers[conn.source.port] || [])
+      .push(conn.target.block);
+    if (!conn.target.block) (producers[conn.target.port] = producers[conn.target.port] || [])
+      .push(conn.source.block);
+  }
+  const nodes = [
+    ...graph.inputs.map((name) => ({
+      // Just left of the first block that reads it.
+      col: Math.min(0, ...(consumers[name] || [])
+        .filter((id) => id in depth).map((id) => depth[id] - 1)),
+      key: `in:${name}`, id: name, sub: "input", boundary: true,
+    })),
+    ...graph.blocks.map((b) => ({
+      col: depth[b.id], key: b.id, id: b.id, block: b, sub: b.kind,
+      stateful: !!(kindOf(b) || {}).stateful,
+    })),
+    ...graph.outputs.map((name) => ({
+      // Just right of the last block that writes it.
+      col: Math.max(last, ...(producers[name] || [])
+        .filter((id) => id in depth).map((id) => depth[id])) + 1,
+      key: `out:${name}`, id: name, sub: "output", boundary: true,
+    })),
+  ];
+
+  const columns = {};
+  for (const node of nodes) (columns[node.col] = columns[node.col] || []).push(node);
+  const keys = Object.keys(columns).map(Number).sort((a, b) => a - b);
+  let rows = 1;
+  keys.forEach((col, index) => {
+    rows = Math.max(rows, columns[col].length);
+    columns[col].forEach((node, row) => {
+      node.ci = index;
+      node.x = PAD + index * (NODE_W + COL_GAP);
+      node.y = PAD + row * (NODE_H + ROW_GAP);
+    });
+  });
+
+  const at = Object.fromEntries(nodes.map((n) => [n.key, n]));
+  const edges = graph.connections.map((conn) => {
+    const from = at[conn.source.block || `in:${conn.source.port}`];
+    const to = at[conn.target.block || `out:${conn.target.port}`];
+    if (!from || !to) return null;
+    const kind = to.block ? kindOf(to.block) : null;
+    const ports = kind ? kind.inputs : [conn.target.port];
+    const index = Math.max(0, ports.indexOf(conn.target.port));
+    const wire = `${conn.source.block || "(model)"}.${conn.source.port}` +
+                 ` → ${conn.target.block || "(model)"}.${conn.target.port}`;
+    return {
+      x1: from.x + NODE_W, y1: from.y + NODE_H / 2,
+      x2: to.x, y2: to.y + NODE_H / 2 + (index - (ports.length - 1) / 2) * 13,
+      direct: to.ci === from.ci + 1,
+      delayed: !!(to.stateful || from.stateful),
+      label: from.stateful ? `${wire} (last tick's value)`
+           : to.stateful ? `${wire} (stored now, visible next tick)`
+           : wire,
+    };
+  }).filter(Boolean);
+
+  const delays = edges.some((edge) => edge.delayed);
+  const routed = edges.filter((edge) => !edge.direct);
+  const floor = PAD + rows * NODE_H + (rows - 1) * ROW_GAP;
+  // Lanes below everything else. Several, so that two routed wires running
+  // the same stretch stay separate lines rather than one thicker one.
+  routed.forEach((edge, index) => { edge.lane = floor + 14 + (index % 3) * 8; });
+
+  /* A wire running back to the first column needs somewhere to turn around,
+     and the first column starts at the edge of the canvas. Everything shifts
+     right by that much rather than the wire being clipped. */
+  const margin = routed.some((edge) => edge.x2 - LANE_REACH < PAD) ? LANE_REACH : 0;
+  if (margin) {
+    for (const node of nodes) node.x += margin;
+    for (const edge of edges) { edge.x1 += margin; edge.x2 += margin; }
+  }
+
+  return {
+    nodes, edges, delays,
+    width: PAD * 2 + margin + keys.length * NODE_W
+           + Math.max(0, keys.length - 1) * COL_GAP,
+    height: floor + (routed.length ? 14 + Math.min(3, routed.length) * 8 + 6 : 0) + PAD,
+  };
+}
+
+function wirePath(edge) {
+  if (edge.direct) {
+    // Between neighbouring columns there is nothing but the gap.
+    const dx = Math.max(22, (edge.x2 - edge.x1) / 2);
+    return `M ${edge.x1} ${edge.y1} C ${edge.x1 + dx} ${edge.y1},` +
+           ` ${edge.x2 - dx} ${edge.y2}, ${edge.x2} ${edge.y2}`;
+  }
+  /* Anything else -- a wire that skips a column, or one that runs backwards
+     to close a loop -- drops into an empty lane under the diagram and comes
+     back up. Drawn straight, it would pass through whatever stands between
+     its two ends, and a line entering one side of a block and leaving the
+     other reads as a connection. On a control diagram a connection that is
+     not there is the most expensive kind of wrong.
+
+     Both descent and ascent stay inside a column gap, which is why they
+     cannot clip the blocks they pass. */
+  const reach = LANE_REACH, bend = LANE_BEND, lane = edge.lane;
+  return `M ${edge.x1} ${edge.y1}` +
+         ` C ${edge.x1 + bend} ${edge.y1}, ${edge.x1 + bend} ${lane},` +
+         ` ${edge.x1 + reach} ${lane}` +
+         ` L ${edge.x2 - reach} ${lane}` +
+         ` C ${edge.x2 - bend} ${lane}, ${edge.x2 - bend} ${edge.y2},` +
+         ` ${edge.x2} ${edge.y2}`;
+}
+
+function describe(block) {
+  const params = Object.entries(block.params || {})
+    .map(([name, value]) => `${name}=${value}`).join(", ");
+  return `${block.id}: ${block.kind}${params ? `(${params})` : ""}` +
+         (block.rate_hz ? ` at ${block.rate_hz} Hz` : "");
+}
+
+function renderDiagram(graph) {
+  if (!graph.blocks.length) {
+    return h("p", { class: "hint" }, "No blocks yet: add one below and it appears here.");
+  }
+  const meta = state.schedule || {};
+  const every = meta.every || {};
+  // A stateful block occupies two lines of `step` -- read at the top, written
+  // at the bottom -- so it gets two ordinals. Collapsing them to one would be
+  // the very confusion the diagram is here to remove.
+  const places = {};
+  (meta.emitted || []).forEach((entry, index) => {
+    (places[entry.block] = places[entry.block] || []).push(index + 1);
+  });
+  const { nodes, edges, width, height, delays } = graphLayout(graph);
+
+  return h("div", { class: "diagram" },
+    svg("svg", {
+      width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
+      "aria-label": `${graph.name || "model"} block diagram`,
+    },
+      svg("defs", {}, ...["plain", "delayed"].map((sort) =>
+        svg("marker", {
+          id: `arrow-${sort}`, viewBox: "0 0 8 8", refX: 7.5, refY: 4,
+          markerWidth: 6, markerHeight: 6, orient: "auto-start-reverse",
+        }, svg("path", { class: `head ${sort}`, d: "M 0 0 L 8 4 L 0 8 z" })))),
+      ...edges.map((edge) => svg("path", {
+        class: edge.delayed ? "wire delayed" : "wire", d: wirePath(edge),
+        "marker-end": `url(#arrow-${edge.delayed ? "delayed" : "plain"})`,
+      }, svg("title", {}, edge.label))),
+      ...nodes.map((node) => {
+        const place = (places[node.key] || []).join("·");
+        const factor = every[node.key] || 1;
+        return svg("g", {},
+          svg("rect", {
+            class: node.boundary ? "boundary" : (node.stateful ? "node stateful" : "node"),
+            x: node.x, y: node.y, width: NODE_W, height: NODE_H, rx: 7,
+          }, svg("title", {}, node.block ? describe(node.block) : `model ${node.sub}`)),
+          svg("text", { class: "gid", x: node.x + 10, y: node.y + 20 }, node.id),
+          svg("text", { class: "gsub", x: node.x + 10, y: node.y + 35 },
+              node.sub + (factor > 1 ? ` · every ${factor}` : "")),
+          place ? svg("text", {
+            class: "gord", x: node.x + NODE_W - 9, y: node.y + 17, "text-anchor": "end",
+          }, place) : null);
+      }),
+    ),
+    h("div", { class: "legend" },
+      h("span", {}, svg("svg", { width: 26, height: 8, "aria-hidden": "true" },
+        svg("path", { class: "wire", d: "M 1 4 L 20 4" }),
+        svg("path", { class: "head plain", d: "M 19 1 L 25 4 L 19 7 z" })),
+        "this tick"),
+      delays ? h("span", {}, svg("svg", { width: 26, height: 8, "aria-hidden": "true" },
+        svg("path", { class: "wire delayed", d: "M 1 4 L 20 4" }),
+        svg("path", { class: "head delayed", d: "M 19 1 L 25 4 L 19 7 z" })),
+        "crosses a tick boundary") : null,
+      h("span", {}, svg("svg", { width: 26, height: 12, "aria-hidden": "true" },
+        svg("rect", { class: "node stateful", x: 1, y: 1, width: 24, height: 10, rx: 3 })),
+        "holds state"),
+      h("span", { class: "muted" }, "hover a wire or a block for detail"),
+    ),
+  );
+}
+
+function nameListInput(graph, key) {
+  return h("input", {
+    class: "mono", spellcheck: false, value: (graph[key] || []).join(", "),
+    oninput: (event) => {
+      graph[key] = event.target.value.split(",").map((s) => s.trim()).filter(Boolean);
+      touch();
+    },
+    onchange: () => render(),
+  });
+}
+
+function renderBlockTable(graph) {
+  const names = Object.keys(state.kinds || {});
+  return h("div", { class: "card" },
+    cardHeader("Blocks", h("button", {
+      class: "icon",
+      onclick: () => {
+        graph.blocks.push({ id: `b${graph.blocks.length + 1}`, kind: names[0] || "Gain", params: {} });
+        attachGraph(graph);
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    graph.blocks.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Id"), h("th", {}, "Kind"), h("th", {}, "Parameters"),
+        h("th", {}, "Rate (Hz)"), h("th", {}))),
+      h("tbody", {}, ...graph.blocks.map((block, index) => {
+        const kind = kindOf(block);
+        block.params = block.params || {};
+        return h("tr", {},
+          h("td", { style: "width:118px" }, textInput(block, "id")),
+          h("td", { style: "width:150px" },
+            selectInput(block, "kind", names.length ? names : [block.kind], { rerender: true })),
+          h("td", {}, kind && kind.params.length
+            ? h("div", { class: "params" }, ...kind.params.map((name) =>
+                h("label", { class: "param" },
+                  h("span", { class: "muted" }, name),
+                  numberInput(block.params, name, { blank: 0 }))))
+            : h("span", { class: "muted" }, "—")),
+          h("td", { style: "width:104px" }, numberInput(block, "rate_hz", { blank: null })),
+          h("td", { class: "shrink" }, removeButton(graph.blocks, index)));
+      }))) : h("p", { class: "hint" },
+        "A block is an instance of a catalogue kind. Its parameters become " +
+        "`const fn new` arguments, so they cost nothing at runtime."),
+    h("p", { class: "hint" },
+      "Leave the rate blank to run on the base clock. A block declared slower " +
+      "runs on every Nth tick and holds its output in between; crossing between " +
+      "two rates needs a ZeroOrderHold, which is the one place the handover is " +
+      "written down instead of assumed."),
+  );
+}
+
+function endpointBlock(graph, endpoint) {
+  return h("select", {
+    onchange: (event) => {
+      endpoint.block = event.target.value || null;
+      endpoint.port = "";
+      touch({ rerender: true });
+    },
+  },
+    h("option", { value: "", selected: !endpoint.block }, "(model)"),
+    ...graph.blocks.map((block) =>
+      h("option", { value: block.id, selected: endpoint.block === block.id }, block.id)));
+}
+
+function endpointPort(graph, endpoint, role) {
+  let ports;
+  if (!endpoint.block) {
+    ports = role === "source" ? graph.inputs : graph.outputs;
+  } else {
+    const block = graph.blocks.find((b) => b.id === endpoint.block);
+    const kind = kindOf(block);
+    ports = kind ? (role === "source" ? kind.outputs : kind.inputs) : [];
+  }
+  if (!ports.length) ports = [endpoint.port || ""];
+  return selectInput(endpoint, "port", ports, { rerender: true });
+}
+
+function renderConnectionTable(graph) {
+  return h("div", { class: "card" },
+    cardHeader("Connections", h("button", {
+      class: "icon",
+      onclick: () => {
+        graph.connections.push({
+          source: { block: null, port: graph.inputs[0] || "" },
+          target: { block: graph.blocks.length ? graph.blocks[0].id : null, port: "" },
+        });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    graph.connections.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", { colspan: 2 }, "From"), h("th", { colspan: 2 }, "To"), h("th", {}))),
+      h("tbody", {}, ...graph.connections.map((conn, index) => h("tr", {},
+        h("td", { style: "width:130px" }, endpointBlock(graph, conn.source)),
+        h("td", { style: "width:110px" }, endpointPort(graph, conn.source, "source")),
+        h("td", { style: "width:130px" }, endpointBlock(graph, conn.target)),
+        h("td", { style: "width:110px" }, endpointPort(graph, conn.target, "target")),
+        h("td", { class: "shrink" }, removeButton(graph.connections, index)))))
+    ) : h("p", { class: "hint" },
+      "`(model)` on the left is one of the inputs above; on the right, one of " +
+      "the outputs."),
+  );
+}
+
+function renderScheduleCard(graph) {
+  const meta = state.schedule || {};
+  if (meta.error) {
+    return h("div", { class: "card" }, cardHeader("Schedule"),
+      h("p", { class: "bad" }, meta.error),
+      h("p", { class: "hint" },
+        "There is no order to show until the graph has one. An algebraic loop " +
+        "is refused rather than broken arbitrarily, because a schedule that " +
+        "runs a stale operand still produces numbers, and numbers are believed."));
+  }
+  const emitted = meta.emitted || [];
+  if (!emitted.length) return null;
+  const every = meta.every || {};
+  const PHASE = {
+    read: "reads last tick's value",
+    compute: "computes from this tick's inputs",
+    update: "stores for the next tick",
+  };
+  return h("div", { class: "card" },
+    cardHeader("Schedule",
+      meta.base_rate ? h("span", { class: "sub" }, `base clock ${meta.base_rate} Hz`) : null),
+    h("ol", { class: "schedule" }, ...emitted.map((entry) =>
+      h("li", {}, h("span", { class: "mono" }, entry.block),
+        h("span", { class: "muted" }, " ", PHASE[entry.phase] || entry.phase),
+        (every[entry.block] || 1) > 1
+          ? h("span", { class: "tag" }, `every ${every[entry.block]}`) : null))),
+    ...(meta.findings || []).map((finding) =>
+      h("p", { class: finding.severity === "ERROR" ? "bad" : "warn" },
+        h("span", { class: "mono" }, finding.code), " ", finding.message)),
+    h("p", { class: "hint" },
+      "One line per line of the generated `step`, from the same call the " +
+      "generator makes rather than a second implementation of it. A stateful " +
+      "block appears twice — read at the top, written at the bottom — which is " +
+      "what lets a loop close without an algebraic loop."),
+  );
+}
+
+function renderBlocks() {
+  const graph = graphOf();
+  ensureSchedule(graph);
+  $("pane").replaceChildren(
+    h("div", { class: "card" },
+      cardHeader(graph.name || "model"),
+      h("div", { class: "grid2", style: "margin-bottom:12px" },
+        ...field("Name", textInput(graph, "name")),
+        ...field("Inputs", nameListInput(graph, "inputs"), "comma separated"),
+        ...field("Outputs", nameListInput(graph, "outputs"), "comma separated"),
+      ),
+      h("div", { id: "diagram" }, renderDiagram(graph)),
+      h("p", { class: "hint" },
+        "Left to right is the order the code runs in, and the number in a block " +
+        "is the line it occupies. A dashed wire feeds a block that holds state: " +
+        "the value on it is a tick old. What a block that holds state returns " +
+        "is always last tick's value, and what it is given is stored for the " +
+        "next one. That is how a loop closes without an algebraic loop, and it " +
+        "is the one thing an ordinary block diagram cannot show you."),
+    ),
+    renderBlockTable(graph),
+    renderConnectionTable(graph),
+    h("div", { id: "schedcard" }, renderScheduleCard(graph)),
+  );
+}
+
+/* Just the parts that describe the model, for an edit that must not move the
+   caret. Everything else on the pane is what the person is typing into. */
+function paintBlocks(graph) {
+  const diagram = $("diagram");
+  if (diagram) diagram.replaceChildren(renderDiagram(graph));
+  const card = $("schedcard");
+  if (card) card.replaceChildren(...[renderScheduleCard(graph)].filter(Boolean));
+}
+
+function refreshBlocks() {
+  const graph = graphOf();
+  ensureSchedule(graph);
+  paintBlocks(graph);
+}
+
 function renderRust() {
   const buttons = h("div", { class: "actions" },
     h("button", { class: "primary", onclick: generateSources }, "Generate"),
@@ -1965,6 +2477,7 @@ function render() {
   renderTabs();
   if (state.tab === "equations") renderEquations();
   else if (state.tab === "machines") renderMachines();
+  else if (state.tab === "blocks") renderBlocks();
   else if (state.tab === "channels") renderChannels();
   else if (state.tab === "device") renderDevice();
   else renderRust();
@@ -2019,9 +2532,9 @@ $("findingsbar").addEventListener("click", () => {
   if (stored) {
     try { state.doc = JSON.parse(stored); } catch { state.doc = blankDocument(); }
   }
-  [state.language, state.transports, state.chips, state.capabilities] =
+  [state.language, state.transports, state.kinds, state.chips, state.capabilities] =
     await Promise.all([
-      api("/language"), api("/transports"), api("/device/chips"),
+      api("/language"), api("/transports"), api("/blocks"), api("/device/chips"),
       api("/capabilities").catch(() => null),
     ]);
   if (!stored) state.doc = await api("/example");

@@ -240,7 +240,7 @@ is the only signal type, blocks have exactly one output, there is no
 multi-rate/task partitioning, no simulation, and no `Cargo.toml` dependency
 injection for blocks that need a crate.
 
-## The editor: channels, state machines, equations
+## The editor: channels, state machines, blocks, equations
 
 A third half, and the one with a user interface. `mbsys serve` puts a browser
 editor at `/editor` over three things that show up together in every embedded
@@ -255,6 +255,7 @@ PYTHONPATH=src python3 -m model_based.system_cli serve
 |---|---|
 | Equations | named arithmetic, rendered live in Rust, C and Python |
 | State machines | a dense (state × event) transition table |
+| Blocks | the block diagram, drawn as the schedule the generator will emit |
 | Channels | message types, pubsub topics, and the transports under them |
 | Device | the model on a part: build, flash, and verify it against the model |
 | Rust | the generated crate, and `cargo build` over it |
@@ -314,6 +315,44 @@ python     -math.sqrt(-x) if x < 0.0 else math.sqrt(x)
 
 The conditional is the clearest case for holding an AST rather than a string:
 the three spellings share no syntax at all.
+
+### Blocks: the picture is the schedule
+
+A block diagram is the one artifact a controls engineer will not give up, and
+for a long time this tool could compile one but not show it. The pane draws it
+— and draws it out of the answer `/schedule` gives, which comes from the same
+`schedule` and `decimation` calls the generator makes. A diagram produced by a
+second implementation of scheduling is a picture of that second
+implementation.
+
+Two things are on it that a hand-drawn block diagram cannot carry:
+
+**The ordinal in each block is the line it occupies in the generated `step`.**
+Column position is depth in the feedthrough chain, so left-to-right reading
+order is execution order. A block that holds state carries two ordinals —
+`1·7` on the example's integrator — because it occupies two lines: its
+`output()` is read before anything else runs, and its `update()` is written
+after every signal it consumes exists.
+
+**A wire that touches a block holding state is dashed**, and says which
+direction it crosses in: `integ.y → ki.u` carries *last tick's value*, while
+`err.y → integ.u` is *stored now, visible next tick*. Drawn like every other
+wire — which is what a whiteboard does — that distinction is invisible, and it
+is where integrator bugs come from.
+
+`/schedule` answers with the line-by-line `emitted` order as well as the
+topological one, so the same listing is available without a browser:
+
+```sh
+curl -s localhost:8000/schedule -H 'content-type: application/json' \
+  -d @graph.json | python3 -m json.tool
+```
+
+Wires that would run through a block they do not touch are routed under the
+diagram instead. A line entering one side of a box and leaving the other reads
+as a connection, and on a control diagram a connection that is not there is
+the most expensive kind of wrong — so a browser test walks every path and
+fails if one passes through a block that is not one of its endpoints.
 
 ### Channels: a transport is a set of capabilities, not a name
 
