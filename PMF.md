@@ -954,3 +954,47 @@ believe about my own project actually checked anywhere?"
 - Would a team on another part even find this? The whole front page is a
   browser flashing an ESP32, and that is a positioning decision I should not
   make alone.
+
+---
+
+## Iteration 18 — the glue was written and unreachable
+
+**Closed the gap iteration 17 opened.** Proving the model builds for Cortex-M0
+made a different hole visible: nothing generated the *loop*. The model is
+arithmetic and a jump table; something still has to decode a frame, work out
+which events it raises, run the graph, dispatch and publish. On ESP32 that is
+generated. Everywhere else it was theirs to write — from an example they could
+not build.
+
+**Measuring first showed it was already written.** Of the ESP32 firmware
+crate, only `src/bin/firmware.rs` (65 lines) and the two manifests mention a
+chip. `app.rs` — 116 lines, the whole loop — has zero ESP references, and the
+host simulator binary already proved a non-ESP `Sink` works. The piece a team
+most needed existed, was portable, and was reachable only through a generator
+that also handed them esp-hal.
+
+That is the same shape as iteration 17: not broken, not missing, just not
+offered. Twice in a row the blocker turned out to be positioning of something
+already built, which makes me suspect the remaining gaps are less about
+capability than about what the tool admits it can do.
+
+**Now `mbsys generate` emits it**, when the document says how the model meets
+a wire. What is left for a team is one `Sink`, and the suite compiles exactly
+that shape for Cortex-M0 — a `Uart` struct, an `App`, `push(byte, &mut uart)`
+from their interrupt. The API is byte-at-a-time, which is what a UART hands
+you; I guessed a chunked `feed` when writing the test and the compiler
+corrected me, which is the sort of thing only building a consumer finds.
+
+A document with no device binding gets exactly what it got before, since a
+feature that rewrites models which do not use it is not a feature.
+
+**What I want falsified by a real user.**
+- Is `push(byte, sink)` the right shape, or do they arrive with a DMA buffer
+  and want `feed(&[u8])`? I declined to add it on speculation; a loop is one
+  line, and I would rather hear the ask.
+- The `Sink` is output only. Nothing models a *timer* — on ESP32 the tick
+  comes from a message, and a team wanting a periodic control law has to
+  invent their own cadence. That is the next honest gap and this iteration
+  makes it visible rather than closing it.
+- Two iterations running have found the answer was "it already does that, and
+  never said so". If a third does, the problem is not the tool.

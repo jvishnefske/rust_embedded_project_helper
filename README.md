@@ -831,6 +831,29 @@ let n = channels::Telemetry { current_ma: (command * 1000.0) as i16, ..z }
             .encode(out)?;
 ```
 
+### The loop comes with it
+
+The model alone is arithmetic and a jump table. Something still has to decode
+a frame, work out which events it raises, run the graph, dispatch and publish
+-- and that loop mentions no chip. It used to be generated only inside the
+ESP32 firmware crate, so a team on any other part received the model and wrote
+the loop themselves, from an example they could not build.
+
+`mbsys generate` emits it. What is left is one `Sink`:
+
+```rust
+impl app::Sink for MyUart {
+    fn write(&mut self, bytes: &[u8]) { /* your HAL */ }
+}
+
+// from your interrupt, your RTOS task, your `loop {}`:
+app.push(byte, &mut uart);
+```
+
+That is the whole HAL binding, and the suite compiles exactly that shape for
+Cortex-M0. The decoding, the event mapping, the schedule and the telemetry are
+generated, and are the same code the ESP32 firmware runs -- not a port of it.
+
 The ESP32 firmware is *one caller* of that crate, not a layer under it.
 Flashing over Web Serial is how you get to a running board in a minute; it is
 not how you use the rest.

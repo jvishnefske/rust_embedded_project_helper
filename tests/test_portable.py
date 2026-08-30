@@ -189,3 +189,142 @@ class TestTheCrateExplainsItself(unittest.TestCase):
             root = write_project(
                 document_from_dict(json.loads(EXAMPLE.read_text())), tmp)
             self.assertTrue((Path(root) / "README.md").exists())
+
+
+@unittest.skipUnless(has_target(), f"{TARGET} not installed")
+class TestTheApplicationLayerComesWithIt(unittest.TestCase):
+    """The piece it would be reasonable to expect a tool to write.
+
+    The model alone is arithmetic and a jump table; something still has to
+    decode a frame, work out which events it raises, run the graph, dispatch
+    and publish. That loop existed, mentioned no chip, and was generated only
+    inside the ESP32 firmware crate -- so a team on any other part received
+    the model and wrote the loop themselves, from an example they could not
+    build.
+
+    It is now part of an ordinary `generate`, and all that is left for them is
+    the HAL binding: one `Sink`, however their UART works.
+    """
+
+    def build_with(self, path, consumer):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_project(document_from_dict(json.loads(path.read_text())), tmp)
+            (Path(root) / "src" / "port.rs").write_text(consumer)
+            lib = Path(root) / "src" / "lib.rs"
+            lib.write_text(lib.read_text() + "\npub mod port;\n")
+            return subprocess.run(
+                [CARGO, "build", "--offline", "--release", "--target", TARGET],
+                cwd=root, capture_output=True, text=True, timeout=900)
+
+    def test_a_hal_binding_is_all_that_is_left_to_write(self):
+        port = '''
+//! Everything a team on another part has to supply: somewhere to put bytes.
+use crate::app::{App, Sink};
+
+/// Their UART, whatever it is. A fixed buffer here stands in for it.
+pub struct Uart {
+    pub out: [u8; 256],
+    pub used: usize,
+}
+
+impl Sink for Uart {
+    fn write(&mut self, bytes: &[u8]) {
+        let end = (self.used + bytes.len()).min(self.out.len());
+        self.out[self.used..end].copy_from_slice(&bytes[..end - self.used]);
+        self.used = end;
+    }
+}
+
+pub struct Firmware {
+    app: App,
+    uart: Uart,
+}
+
+impl Firmware {
+    pub fn new() -> Self {
+        Self { app: App::new(), uart: Uart { out: [0; 256], used: 0 } }
+    }
+
+    /// Called from their interrupt, their RTOS task, their `loop {}`.
+    /// A byte at a time, which is what a UART hands you.
+    pub fn on_bytes(&mut self, chunk: &[u8]) {
+        for byte in chunk {
+            self.app.push(*byte, &mut self.uart);
+        }
+    }
+
+    pub fn sent(&self) -> &[u8] {
+        &self.uart.out[..self.uart.used]
+    }
+}
+'''
+        proc = self.build_with(EXAMPLE, port)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
+
+    def test_the_second_model_gets_one_too(self):
+        """Different machine, different channels, same shape of binding."""
+        port = '''
+use crate::app::{App, Sink};
+
+pub struct Nowhere;
+impl Sink for Nowhere {
+    fn write(&mut self, _bytes: &[u8]) {}
+}
+
+pub fn drive(app: &mut App, chunk: &[u8]) {
+    for byte in chunk {
+        app.push(*byte, &mut Nowhere);
+    }
+}
+'''
+        proc = self.build_with(THERMOSTAT, port)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
+
+
+class TestTheLayerIsNotChipSpecific(unittest.TestCase):
+    """Checked by reading, so it holds where no toolchain is installed."""
+
+    def sources(self, path):
+        return generate_sources(document_from_dict(json.loads(path.read_text())))
+
+    def test_the_application_layer_is_generated(self):
+        for path in (EXAMPLE, THERMOSTAT):
+            with self.subTest(path.name):
+                sources = self.sources(path)
+                self.assertIn("src/app.rs", sources)
+                self.assertIn("src/framing.rs", sources)
+
+    def test_it_names_no_chip(self):
+        import re
+
+        for path in (EXAMPLE, THERMOSTAT):
+            text = self.sources(path)["src/app.rs"]
+            with self.subTest(path.name):
+                self.assertEqual(
+                    re.findall(r"esp_hal|esp_bootloader|xtensa|riscv", text), [])
+
+    def test_a_document_with_no_device_gets_only_the_model(self):
+        """A feature that rewrites models which do not use it is not a feature."""
+        raw = json.loads(EXAMPLE.read_text())
+        raw.pop("device")
+        sources = generate_sources(document_from_dict(raw))
+        self.assertNotIn("src/app.rs", sources)
+        self.assertNotIn("src/framing.rs", sources)
+
+    def test_the_readme_says_what_is_left_to_write(self):
+        from model_based.project import generate_sources as gen
+
+        text = " ".join(gen(document_from_dict(
+            json.loads(EXAMPLE.read_text())))["README.md"].split())
+        self.assertIn("What is left for you to write", text)
+        self.assertIn("impl app::Sink", text)
+        self.assertIn("push(byte", text)
+
+    def test_a_model_with_no_device_does_not_promise_one(self):
+        from model_based.project import generate_sources as gen
+
+        raw = json.loads(EXAMPLE.read_text())
+        raw.pop("device")
+        text = gen(document_from_dict(raw))["README.md"]
+        self.assertNotIn("What is left for you to write", text)
+        self.assertNotIn("app::Sink", text)
