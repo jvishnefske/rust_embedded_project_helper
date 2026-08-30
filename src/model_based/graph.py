@@ -64,6 +64,12 @@ class BlockGraph:
     inputs: list[str] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
     name: str = "generated_model"
+    #: Per input, an expression in the model's language with `t` in scope,
+    #: used to drive a trace. It lives in the model rather than in whoever
+    #: happened to run it: a control law and the stimulus it is judged
+    #: against are the same artifact, and a saved one makes a trace something
+    #: CI can reproduce instead of something somebody saw once.
+    stimulus: dict[str, str] = field(default_factory=dict)
 
     def by_id(self) -> dict[str, BlockInstance]:
         seen: dict[str, BlockInstance] = {}
@@ -373,6 +379,11 @@ class BlockRun:
                 "so the same arithmetic can be both generated and predicted."
             )
 
+        #: Every signal the last `step` produced, by a name a person can ask
+        #: for: a model input is `in:<port>`, a block's output is its id. Kept
+        #: so a trace can show what happens INSIDE the graph -- the outputs
+        #: alone rarely say why a control law is doing what it is doing.
+        self.last: dict[str, float] = {}
         self.state: dict[str, dict[str, float]] = {}
         for block_id in self.order:
             kind = kinds[block_id]
@@ -449,5 +460,13 @@ class BlockRun:
             self.state[block_id].update(updated)
 
         self.tick += 1
+        self.last = {
+            **{f"in:{name}": signals[str(Endpoint(None, name))]
+               for name in self.graph.inputs
+               if str(Endpoint(None, name)) in signals},
+            **{block_id: signals[str(Endpoint(
+                block_id, self.kinds[block_id].outputs[0].name))]
+               for block_id in self.order},
+        }
         return {name: signals[str(driven[str(Endpoint(None, name))])]
                 for name in self.graph.outputs}

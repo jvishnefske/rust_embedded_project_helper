@@ -100,6 +100,7 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
             ],
             inputs=list(blocks.get("inputs", [])),
             outputs=list(blocks.get("outputs", [])),
+            stimulus=dict(blocks.get("stimulus", {})),
         )
     return SystemDocument(
         name=doc.get("name", "system"),
@@ -139,6 +140,7 @@ def document_to_dict(document: SystemDocument) -> dict[str, Any]:
                 }
                 for c in graph.connections
             ],
+            **({"stimulus": dict(graph.stimulus)} if graph.stimulus else {}),
         }
     return out
 

@@ -462,3 +462,109 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         }""")
         self.assertEqual(outside, [])
         page.close()
+
+    def scope(self, page):
+        page.wait_for_selector(".plot svg path.series", timeout=15_000)
+        return page.eval_on_selector_all(
+            ".plot path.series title", "n => n.map(t => t.textContent)")
+
+    def test_the_scope_plots_a_step_response_without_a_board(self):
+        """The loop a controls engineer actually works in: edit, run, look.
+
+        Before this, finding out whether a control law did anything sensible
+        meant flashing a part -- a long way round for "is the sign right".
+        """
+        page = self.open_blocks()
+        self.assertEqual(sorted(self.scope(page)),
+                         ["in:measured", "in:setpoint", "sat"])
+        trace = page.evaluate("() => state.trace.series.sat")
+        self.assertEqual(trace[0], 0.0)
+        self.assertGreater(trace[-1], trace[10], "the integrator never accumulated")
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def axis_labels(self, page):
+        return page.eval_on_selector_all(
+            ".plot text.axis", "n => n.map(t => t.textContent)")
+
+    def test_editing_the_stimulus_changes_the_plot(self):
+        """Typing in the box has to move the plot, or it is a decoration.
+
+        Note where the change shows. The controller is linear and this
+        stimulus does not saturate it, so doubling the input doubles every
+        signal -- and against an auto-scaled axis the curve is pixel for pixel
+        the same. What moves is the scale. Asserting on the path would have
+        been asserting the wrong thing, and passing it by accident on a model
+        that happened to be non-linear.
+        """
+        page = self.open_blocks()
+        before = page.evaluate("() => Math.max(...state.trace.series.sat)")
+        before_labels = self.axis_labels(page)
+
+        row = page.locator(".card:has-text(\'SCOPE\') tbody tr").first
+        self.assertEqual(row.locator("td").first.inner_text(), "setpoint")
+        row.locator("input").fill("t < 0.05 ? 0.0 : 0.04")
+        page.wait_for_function(
+            "() => Math.max(...state.trace.series.sat) > %r" % before,
+            timeout=15_000)
+
+        after = page.evaluate("() => Math.max(...state.trace.series.sat)")
+        self.assertAlmostEqual(after, before * 2, places=3,
+                               msg="doubling the step should double the response")
+        self.assertNotEqual(self.axis_labels(page), before_labels,
+                            "the axis did not follow the data")
+        page.close()
+
+    def test_a_stimulus_the_plot_cannot_scale_away_still_shows(self):
+        """A shape change, not an amplitude change, must reach the curve."""
+        page = self.open_blocks()
+        before = page.get_attribute(".plot path.series", "d")
+        page.locator(".card:has-text(\'SCOPE\') tbody tr").first.locator(
+            "input").fill("sin(6.28318 * t)")
+        page.wait_for_function(
+            "() => Math.min(...state.trace.series['in:setpoint']) < -0.5",
+            timeout=15_000)
+        self.assertNotEqual(page.get_attribute(".plot path.series", "d"), before)
+        page.close()
+
+    def test_the_stimulus_is_saved_with_the_model(self):
+        """So `mbsys simulate` reproduces this plot instead of approximating it.
+
+        A stimulus that lived only in the browser would make every trace a
+        thing somebody saw once, which is not something CI can check.
+        """
+        page = self.open_blocks()
+        page.locator(".card:has-text('SCOPE') tbody tr").first.locator(
+            "input").fill("sin(6.28318 * t)")
+        page.wait_for_timeout(900)
+        self.assertEqual(
+            page.evaluate("() => state.doc.blocks.stimulus.setpoint"),
+            "sin(6.28318 * t)")
+        stored = page.evaluate(
+            "() => JSON.parse(localStorage.getItem('%s')).blocks.stimulus.setpoint"
+            % page.evaluate("() => STORAGE_KEY"))
+        self.assertEqual(stored, "sin(6.28318 * t)")
+        page.close()
+
+    def test_a_stimulus_that_does_not_parse_says_so(self):
+        """Rather than leaving the last good plot up, which reads as agreement."""
+        page = self.open_blocks()
+        page.locator(".card:has-text('SCOPE') tbody tr").first.locator(
+            "input").fill("t +")
+        page.wait_for_selector(".card:has-text('SCOPE') p.bad", timeout=15_000)
+        self.assertIn("expected a value",
+                      page.inner_text(".card:has-text('SCOPE') p.bad"))
+        page.close()
+
+    def test_the_legend_shows_and_hides_a_signal(self):
+        """The intermediate signals are what say why, and there are too many
+        of them to show by default."""
+        page = self.open_blocks()
+        self.assertNotIn("integ", self.scope(page))
+        page.click(".card:has-text('SCOPE') button.chip:has-text('integ')")
+        page.wait_for_timeout(400)
+        self.assertIn("integ", self.scope(page))
+        page.click(".card:has-text('SCOPE') button.chip:has-text('integ')")
+        page.wait_for_timeout(400)
+        self.assertNotIn("integ", self.scope(page))
+        page.close()

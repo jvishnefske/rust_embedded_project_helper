@@ -30,6 +30,8 @@ from model_based import expr as expr_mod
 from model_based.blocks import BlockError, catalogue
 from model_based.channels import transports as transport_catalogue
 from model_based.codegen import generate_cargo_toml, generate_lib_rs, write_project
+from model_based.expr import ExprError
+from model_based.simulate import run as run_trace
 from model_based.graph import (
     BlockGraph,
     BlockInstance,
@@ -77,6 +79,7 @@ class BlockIn(BaseModel):
 
 class GraphIn(BaseModel):
     name: str = "generated_model"
+    stimulus: dict[str, str] = Field(default_factory=dict)
     blocks: list[BlockIn] = Field(default_factory=list)
     connections: list[ConnectionIn] = Field(default_factory=list)
     inputs: list[str] = Field(default_factory=list)
@@ -98,6 +101,7 @@ class GraphIn(BaseModel):
             ],
             inputs=list(self.inputs),
             outputs=list(self.outputs),
+            stimulus=dict(self.stimulus),
         )
 
 
@@ -159,6 +163,41 @@ def compute_schedule(graph_in: GraphIn) -> dict[str, Any]:
             for f in findings
         ],
     }
+
+
+class SimulateIn(BaseModel):
+    graph: GraphIn
+    stimulus: dict[str, str] | None = Field(
+        None,
+        description="per input, an expression in the model's language with `t` "
+                    "in scope; an input with none is held at zero",
+    )
+    steps: int = 200
+    dt: float | None = Field(
+        None, description="seconds per step; defaults to the model's base clock"
+    )
+
+
+@app.post("/simulate")
+def simulate(request: SimulateIn) -> dict[str, Any]:
+    """Run the model and return what every signal did.
+
+    The interpreter is the one used as the oracle that hardware output is
+    checked against, so this is the arithmetic the part will execute rather
+    than an approximation of it -- which is the only reason a plot is worth
+    looking at before flashing anything.
+    """
+    try:
+        graph = request.graph.to_graph()
+        trace = run_trace(
+            graph,
+            dict(request.stimulus) if request.stimulus is not None
+            else dict(graph.stimulus),
+            steps=request.steps, dt=request.dt, kinds=catalogue(),
+        )
+    except (BlockError, GraphError, ExprError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return trace.to_dict()
 
 
 @app.post("/generate")

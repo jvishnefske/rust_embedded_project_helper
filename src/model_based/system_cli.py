@@ -9,6 +9,7 @@ reads a different format from the editor is a check people learn to distrust.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import shutil
@@ -17,6 +18,7 @@ import sys
 from pathlib import Path
 
 from model_based import expr
+from model_based.blocks import BlockError
 from model_based.esp32 import firmware_sources
 from model_based.project import (
     document_from_dict,
@@ -47,6 +49,57 @@ def cmd_validate(args) -> int:
     if errors:
         return 1
     return 1 if (args.strict and warnings) else 0
+
+
+def cmd_simulate(args) -> int:
+    """Run the model and print the trace, as CSV.
+
+    The same numbers the editor plots and the same numbers the part will
+    compute, so a regression in a control law can be a diff in CI rather than
+    something noticed on a bench.
+    """
+    from model_based.expr import ExprError
+    from model_based.graph import GraphError
+    from model_based.simulate import run as run_trace
+
+    document = _load(args.path)
+    if document.blocks is None or not document.blocks.blocks:
+        print("error: this document has no block diagram to run", file=sys.stderr)
+        return 1
+
+    stimulus = {}
+    for binding in args.stimulus:
+        name, _, source = binding.partition("=")
+        if not source:
+            print(f"error: --stimulus wants NAME=EXPRESSION, got {binding!r}",
+                  file=sys.stderr)
+            return 1
+        stimulus[name.strip()] = source
+
+    # No --stimulus means the one the model carries, so a saved trace is
+    # reproducible by whoever reads the document next.
+    try:
+        trace = run_trace(document.blocks, stimulus or dict(document.blocks.stimulus),
+                          steps=args.steps, dt=args.dt)
+    except (ExprError, GraphError, BlockError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    for finding in trace.findings:
+        print(f"warning: {finding.subject}: {finding.message}", file=sys.stderr)
+
+    names = args.signal or sorted(trace.series)
+    unknown = [n for n in names if n not in trace.series]
+    if unknown:
+        print(f"error: no such signal: {', '.join(unknown)}. Available: "
+              f"{', '.join(sorted(trace.series))}", file=sys.stderr)
+        return 1
+
+    writer = csv.writer(sys.stdout)
+    writer.writerow(["t", *names])
+    for index, now in enumerate(trace.t):
+        writer.writerow([repr(now), *(repr(trace.series[n][index]) for n in names)])
+    return 0
 
 
 def cmd_generate(args) -> int:
@@ -442,6 +495,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--out", type=Path, default=Path("target-model"),
                    help="where to write the crate (default: ./target-model)")
     p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser(
+        "simulate", help="run the block diagram and print the trace as CSV")
+    p.add_argument("path", type=Path)
+    p.add_argument("--stimulus", action="append", default=[], metavar="NAME=EXPR",
+                   help="drive an input, e.g. --stimulus 'sp=t < 0.05 ? 0.0 : 1.0'; "
+                        "`t` is the time in seconds. An input with no stimulus is "
+                        "held at zero")
+    p.add_argument("--steps", type=int, default=200)
+    p.add_argument("--dt", type=float, default=None,
+                   help="seconds per step (default: the model's base clock)")
+    p.add_argument("--signal", action="append", default=[], metavar="NAME",
+                   help="only this signal; repeatable (default: all of them)")
+    p.set_defaults(func=cmd_simulate)
 
     p = sub.add_parser("expr", help="render one expression in Rust, C and Python")
     p.add_argument("expression")

@@ -223,6 +223,34 @@ ol.schedule li { padding: 2px 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 16px; align-items: center;
           margin-top: 9px; font-size: 11px; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
+.plot { background: var(--sunken); border: 1px solid var(--line);
+        border-radius: 8px; padding: 6px 4px; }
+.plot svg { display: block; width: 100%; height: auto; }
+.plot .grid { stroke: var(--line); stroke-width: 1; }
+.plot .axis-line { stroke: var(--line); stroke-width: 1.2; }
+.plot text.axis { font-family: var(--mono); font-size: 10px; fill: var(--muted); }
+.plot .series { fill: none; stroke-width: 1.6; }
+.chip { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line);
+        border-radius: 999px; padding: 2px 9px; background: var(--panel);
+        cursor: pointer; color: var(--ink); }
+.chip.off { color: var(--muted); opacity: .55; }
+.chip::before { content: ""; display: inline-block; width: 8px; height: 8px;
+                border-radius: 2px; margin-right: 6px; vertical-align: -1px;
+                background: currentColor; }
+.s0 { color: #1f6feb; } .plot .s0 { stroke: #1f6feb; }
+.s1 { color: #c2333a; } .plot .s1 { stroke: #c2333a; }
+.s2 { color: #1a7f4b; } .plot .s2 { stroke: #1a7f4b; }
+.s3 { color: #9a6a00; } .plot .s3 { stroke: #9a6a00; }
+.s4 { color: #8250df; } .plot .s4 { stroke: #8250df; }
+.s5 { color: #0d7f8f; } .plot .s5 { stroke: #0d7f8f; }
+@media (prefers-color-scheme: dark) {
+  .s0 { color: #6ea8fe; } .plot .s0 { stroke: #6ea8fe; }
+  .s1 { color: #ff7b72; } .plot .s1 { stroke: #ff7b72; }
+  .s2 { color: #56d364; } .plot .s2 { stroke: #56d364; }
+  .s3 { color: #e3b341; } .plot .s3 { stroke: #e3b341; }
+  .s4 { color: #b083f0; } .plot .s4 { stroke: #b083f0; }
+  .s5 { color: #39c5cf; } .plot .s5 { stroke: #39c5cf; }
+}
 ol.schedule .tag { margin-left: 8px; font-size: 10px; color: var(--muted);
                    border: 1px solid var(--line); border-radius: 999px;
                    padding: 1px 7px; }
@@ -275,6 +303,8 @@ const state = {
   transports: null,
   kinds: null,
   schedule: null,
+  trace: null,
+  sim: { steps: 200, dt: null, show: null },
   chips: null,
   capabilities: null,
   ledger: null,
@@ -1644,6 +1674,7 @@ function renderScheduleCard(graph) {
 function renderBlocks() {
   const graph = graphOf();
   ensureSchedule(graph);
+  ensureTrace(graph);
   $("pane").replaceChildren(
     h("div", { class: "card" },
       cardHeader(graph.name || "model"),
@@ -1664,6 +1695,7 @@ function renderBlocks() {
     renderBlockTable(graph),
     renderConnectionTable(graph),
     h("div", { id: "schedcard" }, renderScheduleCard(graph)),
+    renderScope(graph),
   );
 }
 
@@ -1674,12 +1706,193 @@ function paintBlocks(graph) {
   if (diagram) diagram.replaceChildren(renderDiagram(graph));
   const card = $("schedcard");
   if (card) card.replaceChildren(...[renderScheduleCard(graph)].filter(Boolean));
+  paintScope(graph);
 }
 
 function refreshBlocks() {
   const graph = graphOf();
   ensureSchedule(graph);
   paintBlocks(graph);
+}
+
+/* ================================================================== *
+ * Scope
+ *
+ * The reason to run a model before flashing anything, and the reason
+ * this one is worth believing: the trace comes from the interpreter
+ * that already serves as the oracle hardware output is checked against,
+ * at `f32`, in the generated schedule's order. So the line on this plot
+ * is not an approximation of what the part will compute -- it is what
+ * the part will compute, and a test compiles the crate and compares bit
+ * patterns to keep that sentence true.
+ *
+ * That distinction is the whole pitch. "The model and the generated
+ * code disagree" is a sentence embedded engineers say about the tools
+ * they already have, and it is why a simulation is something they stop
+ * trusting exactly when it starts to matter.
+ * ================================================================== */
+
+function stimulusOf(graph) {
+  graph.stimulus = graph.stimulus || {};
+  return graph.stimulus;
+}
+
+/* Inputs, and whatever drives each declared output. Enough to see a
+   response without a legend full of intermediate signals nobody asked
+   about; everything else is one click away in the legend. */
+function defaultShow(graph) {
+  const producers = graph.connections
+    .filter((conn) => !conn.target.block && conn.source.block)
+    .map((conn) => conn.source.block);
+  return [...graph.inputs.map((name) => `in:${name}`), ...producers];
+}
+
+let traceKey = null;
+function ensureTrace(graph) {
+  // An empty box means "no stimulus", which is not the same as an empty
+  // expression -- that would be a parse error thrown at someone midway
+  // through typing one.
+  const stimulus = {};
+  for (const [name, source] of Object.entries(stimulusOf(graph))) {
+    if (String(source).trim()) stimulus[name] = source;
+  }
+  const request = { graph, stimulus, steps: state.sim.steps, dt: state.sim.dt };
+  const key = JSON.stringify(request);
+  if (key === traceKey) return;
+  traceKey = key;
+  if (!graph.blocks.length) { state.trace = null; return; }
+  api("/simulate", request)
+    .then((trace) => { state.trace = trace; })
+    .catch((error) => { state.trace = { error: error.message || String(error) }; })
+    .then(() => { if (state.tab === "blocks") paintScope(graphOf()); });
+}
+
+const PLOT_W = 820, PLOT_H = 200, PLOT_L = 56, PLOT_R = 14, PLOT_T = 12, PLOT_B = 28;
+
+/* `format` elsewhere renders a telemetry value, where seven significant
+   figures is the point. An axis wants the opposite. */
+function axisLabel(value) {
+  if (!isFinite(value)) return "—";
+  if (value !== 0 && (Math.abs(value) >= 10000 || Math.abs(value) < 0.001)) {
+    return value.toExponential(1);
+  }
+  return String(Math.round(value * 10000) / 10000);
+}
+
+function niceRange(low, high) {
+  if (!(isFinite(low) && isFinite(high))) return [0, 1];
+  if (high - low < 1e-9) {
+    // A flat trace still deserves an axis, and one centred on the value
+    // says "this is constant" where an auto-fit would say "this is noise".
+    const pad = Math.max(Math.abs(high) * 0.1, 0.5);
+    return [low - pad, high + pad];
+  }
+  const pad = (high - low) * 0.08;
+  return [low - pad, high + pad];
+}
+
+function renderPlot(graph) {
+  const trace = state.trace;
+  if (!trace) {
+    return h("p", { class: "hint" }, "Add a block and the trace appears here.");
+  }
+  if (trace.error) return h("p", { class: "bad" }, trace.error);
+
+  const names = Object.keys(trace.series).sort();
+  if (!state.sim.show) state.sim.show = defaultShow(graph);
+  const shown = state.sim.show.filter((name) => names.includes(name));
+
+  let low = Infinity, high = -Infinity;
+  for (const name of shown) {
+    for (const value of trace.series[name]) {
+      if (value < low) low = value;
+      if (value > high) high = value;
+    }
+  }
+  const [bottom, top] = niceRange(low, high);
+  const span = trace.t.length > 1 ? trace.t[trace.t.length - 1] : 1;
+  const x = (t) => PLOT_L + (t / (span || 1)) * (PLOT_W - PLOT_L - PLOT_R);
+  const y = (v) => PLOT_T + (1 - (v - bottom) / (top - bottom)) * (PLOT_H - PLOT_T - PLOT_B);
+
+  const gridlines = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const value = bottom + f * (top - bottom);
+    return svg("g", {},
+      svg("line", { class: "grid", x1: PLOT_L, x2: PLOT_W - PLOT_R,
+                    y1: y(value), y2: y(value) }),
+      svg("text", { class: "axis", x: PLOT_L - 8, y: y(value) + 3,
+                    "text-anchor": "end" }, axisLabel(value)));
+  });
+
+  const colour = (name) => `s${names.indexOf(name) % 6}`;
+  const lines = shown.map((name) => svg("path", {
+    class: `series ${colour(name)}`,
+    d: trace.series[name].map((value, index) =>
+      `${index ? "L" : "M"} ${x(trace.t[index]).toFixed(2)} ${y(value).toFixed(2)}`
+    ).join(" "),
+  }, svg("title", {}, name)));
+
+  return h("div", {},
+    h("div", { class: "plot" },
+      svg("svg", { viewBox: `0 0 ${PLOT_W} ${PLOT_H}`, role: "img",
+                   "aria-label": `trace of ${shown.join(", ")}` },
+        ...gridlines,
+        svg("line", { class: "axis-line", x1: PLOT_L, x2: PLOT_W - PLOT_R,
+                      y1: PLOT_H - PLOT_B, y2: PLOT_H - PLOT_B }),
+        svg("text", { class: "axis", x: PLOT_L, y: PLOT_H - 8 }, "0 s"),
+        svg("text", { class: "axis", x: PLOT_W - PLOT_R, y: PLOT_H - 8,
+                      "text-anchor": "end" }, `${axisLabel(span)} s`),
+        ...lines)),
+    h("div", { class: "legend" }, ...names.map((name) => {
+      const on = shown.includes(name);
+      return h("button", {
+        class: `chip ${on ? colour(name) : "off"}`,
+        title: on ? "hide this signal" : "show this signal",
+        onclick: () => {
+          state.sim.show = on
+            ? state.sim.show.filter((other) => other !== name)
+            : [...state.sim.show, name];
+          paintScope(graphOf());
+        },
+      }, name);
+    })),
+    ...(trace.findings || []).map((finding) =>
+      h("p", { class: "warn" },
+        h("span", { class: "mono" }, finding.subject), " ", finding.message)),
+  );
+}
+
+function renderScope(graph) {
+  const stimulus = stimulusOf(graph);
+  const inputs = graph.inputs || [];
+  return h("div", { class: "card" },
+    cardHeader("Scope", h("span", { class: "sub" }, "as the part will run it")),
+    inputs.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Input"), h("th", {}, "Stimulus"))),
+      h("tbody", {}, ...inputs.map((name) => h("tr", {},
+        h("td", { class: "mono", style: "width:140px" }, name),
+        h("td", {}, textInput(stimulus, name, {
+          placeholder: "held at zero",
+        })))))) : null,
+    h("div", { class: "grid2", style: "margin:10px 0" },
+      ...field("Steps", numberInput(state.sim, "steps", { step: 1, blank: 200 })),
+      ...field("dt (s)", numberInput(state.sim, "dt", { blank: null }),
+               "blank uses the model's base clock"),
+    ),
+    h("div", { id: "plot" }, renderPlot(graph)),
+    h("p", { class: "hint" },
+      "A stimulus is an expression in the same language as the equations, " +
+      "with `t` in seconds: `t < 0.05 ? 0.0 : 1.0` is a step, " +
+      "`sin(6.28318 * t)` a tone. It is saved with the model, so " +
+      "`mbsys simulate` reproduces this plot rather than approximating it, " +
+      "and a control law can be regression-tested as a diff."),
+  );
+}
+
+function paintScope(graph) {
+  ensureTrace(graph);
+  const plot = $("plot");
+  if (plot) plot.replaceChildren(renderPlot(graph));
 }
 
 function renderRust() {

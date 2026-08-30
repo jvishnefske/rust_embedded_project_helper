@@ -255,7 +255,7 @@ PYTHONPATH=src python3 -m model_based.system_cli serve
 |---|---|
 | Equations | named arithmetic, rendered live in Rust, C and Python |
 | State machines | a dense (state × event) transition table |
-| Blocks | the block diagram, drawn as the schedule the generator will emit |
+| Blocks | the block diagram, the schedule it becomes, and a scope over it |
 | Channels | message types, pubsub topics, and the transports under them |
 | Device | the model on a part: build, flash, and verify it against the model |
 | Rust | the generated crate, and `cargo build` over it |
@@ -353,6 +353,50 @@ diagram instead. A line entering one side of a box and leaving the other reads
 as a connection, and on a control diagram a connection that is not there is
 the most expensive kind of wrong — so a browser test walks every path and
 fails if one passes through a block that is not one of its endpoints.
+
+### The scope: the arithmetic the part will run
+
+Edit, run, look, tune is the loop a controls engineer actually works in, and
+until there was a scope the only way to find out whether a control law did
+anything sensible was to flash a board — a long way round for "is the sign
+right".
+
+What makes this one worth believing is which interpreter draws it. The trace
+comes from `BlockRun`, the same code already used as the oracle that hardware
+output is checked against frame by frame: `f32`, in the generated schedule's
+order. So the line on the plot is not an approximation of what the part will
+compute, it *is* what the part will compute — and a test compiles the crate
+and compares `f32` bit patterns over 300 steps to keep that sentence true.
+
+That is the whole claim. "The model and the generated code disagree" is a
+sentence embedded engineers say about the tools they already have, and it is
+why a simulation becomes something you stop trusting exactly when it starts to
+matter.
+
+A stimulus is an expression in the same language as the equations, with `t` in
+seconds:
+
+```json
+"stimulus": { "setpoint": "t < 0.05 ? 0.0 : 0.02", "measured": "0.0" }
+```
+
+It lives in the document rather than in whoever ran it, so a trace is
+reproducible instead of something somebody saw once:
+
+```sh
+mbsys simulate doc.json --signal sat --signal integ      # CSV, full precision
+mbsys simulate doc.json --stimulus 'sp=sin(6.28318 * t)' --steps 500
+```
+
+Full precision on purpose: a rounded column would hide a bit-level regression
+in exactly the diff meant to catch it. Every internal signal is returned, not
+only the declared outputs — the outputs rarely say *why* a control law is
+doing what it is doing.
+
+One thing the plot deliberately does not do is rescale silently. On a linear
+model an amplitude change moves the axis labels and leaves the curve pixel for
+pixel identical, which a test in `test_e2e_browser.py` pins so nobody later
+"fixes" the axis into hiding it.
 
 ### Channels: a transport is a set of capabilities, not a name
 

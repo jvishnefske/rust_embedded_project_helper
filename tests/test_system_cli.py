@@ -78,6 +78,57 @@ class TestGenerate(unittest.TestCase):
         self.assertIn("equations", json.loads(out))
 
 
+class TestSimulate(unittest.TestCase):
+    """A trace CI can read, so a control law regression is a diff."""
+
+    def test_it_prints_csv_of_the_signals_asked_for(self):
+        code, out, _ = run("simulate", str(EXAMPLE), "--steps", "8",
+                           "--dt", "0.01", "--signal", "sat", "--signal", "integ")
+        self.assertEqual(code, 0)
+        rows = [line.split(",") for line in out.strip().splitlines()]
+        self.assertEqual(rows[0], ["t", "sat", "integ"])
+        self.assertEqual(len(rows), 9)
+        self.assertGreater(float(rows[-1][1]), 0.0, "a flat trace proves nothing")
+
+    def test_it_uses_the_stimulus_the_document_carries(self):
+        """No flags, and the plot the author saw is the plot CI sees."""
+        code, out, err = run("simulate", str(EXAMPLE), "--steps", "8",
+                             "--signal", "sat")
+        self.assertEqual(code, 0)
+        self.assertNotIn("warning:", err, "the example drives all its inputs")
+        values = [float(line.split(",")[1]) for line in out.strip().splitlines()[1:]]
+        self.assertEqual(values[0], 0.0)
+        self.assertGreater(max(values), 0.0)
+
+    def test_the_numbers_are_full_precision(self):
+        """Rounded output would make a bit-level regression invisible in a diff."""
+        _, out, _ = run("simulate", str(EXAMPLE), "--steps", "8", "--signal", "sat")
+        self.assertTrue(
+            any(len(line.split(",")[1].split(".")[-1]) > 8
+                for line in out.strip().splitlines()[1:]),
+            out)
+
+    def test_an_unknown_signal_lists_the_ones_there_are(self):
+        code, _, err = run("simulate", str(EXAMPLE), "--signal", "nope")
+        self.assertEqual(code, 1)
+        self.assertIn("nope", err)
+        self.assertIn("integ", err)
+
+    def test_a_malformed_stimulus_flag_is_refused(self):
+        code, _, err = run("simulate", str(EXAMPLE), "--stimulus", "setpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("NAME=EXPRESSION", err)
+
+    def test_a_document_with_no_block_diagram_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bare.json"
+            path.write_text(json.dumps(
+                {"name": "bare", "equations": [], "machines": []}))
+            code, _, err = run("simulate", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("no block diagram", err)
+
+
 if __name__ == "__main__":
     unittest.main()
 

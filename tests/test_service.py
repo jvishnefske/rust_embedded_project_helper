@@ -188,3 +188,73 @@ class TestScheduleDescribesTheEmittedStep(unittest.TestCase):
             ],
         }
         self.assertEqual(CLIENT.post("/schedule", json=loop).status_code, 422)
+
+
+@unittest.skipIf(CLIENT is None, "fastapi not installed")
+class TestSimulate(unittest.TestCase):
+    """Running the model is the loop a controls engineer actually works in.
+
+    Edit, run, look, tune. Until this existed the only way to find out whether
+    a control law did anything sensible was to flash a board, which is a long
+    way round for "is the sign right".
+    """
+
+    def trace(self, **overrides):
+        body = {"graph": PI, "stimulus": {"setpoint": "t < 0.05 ? 0.0 : 0.02",
+                                          "measured": "0.0"},
+                "steps": 200, "dt": 0.01}
+        body.update(overrides)
+        return CLIENT.post("/simulate", json=body)
+
+    def test_it_returns_every_signal_not_only_the_outputs(self):
+        """The outputs rarely say WHY a control law is doing what it does."""
+        series = self.trace().json()["series"]
+        self.assertLessEqual(
+            {"in:setpoint", "in:measured", "err", "kp", "integ", "ki", "sum", "sat"},
+            set(series))
+        self.assertTrue(all(len(v) == 200 for v in series.values()))
+
+    def test_the_step_response_is_a_step_response(self):
+        """Flat output would match a graph that never ran."""
+        series = self.trace().json()["series"]
+        self.assertEqual(series["sat"][0], 0.0, "responding before the step")
+        self.assertGreater(series["sat"][-1], series["sat"][10],
+                           "the integrator never accumulated")
+        self.assertGreater(max(series["integ"]), 0.0)
+
+    def test_an_input_with_no_stimulus_is_named_not_guessed(self):
+        body = self.trace(stimulus={"setpoint": "1.0"}).json()
+        self.assertEqual([f["code"] for f in body["findings"]], ["undriven-input"])
+        self.assertEqual(body["findings"][0]["subject"], "measured")
+        self.assertEqual(set(body["series"]["in:measured"]), {0.0})
+
+    def test_a_stimulus_that_does_not_parse_is_a_422(self):
+        self.assertEqual(self.trace(stimulus={"setpoint": "t +"}).status_code, 422)
+
+    def test_a_stimulus_for_a_port_that_is_not_an_input_is_refused(self):
+        """Silently ignoring it would leave someone tuning a dead knob."""
+        response = self.trace(stimulus={"nonesuch": "1.0"})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("nonesuch", response.json()["detail"])
+
+    def test_the_stimulus_can_come_from_the_model(self):
+        """So a saved document reproduces its own plot."""
+        graph = dict(PI, stimulus={"setpoint": "t < 0.05 ? 0.0 : 0.02",
+                                   "measured": "0.0"})
+        body = CLIENT.post("/simulate",
+                           json={"graph": graph, "steps": 60, "dt": 0.01}).json()
+        self.assertEqual(body["findings"], [])
+        self.assertGreater(max(body["series"]["sat"]), 0.0)
+
+    def test_dt_defaults_to_the_models_base_clock(self):
+        """A model that has stated its rate should not be asked again."""
+        graph = dict(PI)
+        graph["blocks"] = [dict(b, rate_hz=50) if b["id"] == "err" else b
+                           for b in PI["blocks"]]
+        body = CLIENT.post("/simulate", json={"graph": graph, "steps": 4}).json()
+        self.assertAlmostEqual(body["dt"], 0.02)
+
+    def test_an_absurd_run_is_refused_rather_than_attempted(self):
+        response = self.trace(steps=10_000_000)
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("limit", response.json()["detail"])

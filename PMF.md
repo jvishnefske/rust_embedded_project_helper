@@ -339,3 +339,67 @@ what makes it trustworthy is where the work was.
 - Would they reach for the diagram in review — the "what changed in this PR"
   moment — or only while authoring? If it is review, the next thing is
   rendering the diagram for a document at a given commit, without the editor.
+
+---
+
+## Iteration 7 — a scope, and the reason to believe it
+
+**Who this is for.** The same controls engineer. Iteration 6 let them *see*
+their control law; this one lets them *run* it. Edit, run, look, tune is the
+loop they actually work in — it is most of what Simulink is for — and until
+now the only way to find out whether a control law did anything sensible was
+to flash a part. That is a long way round for "is the sign right", and it is
+the single biggest thing standing between opening the page and getting value
+out of it.
+
+**The pick was not "add simulation".** `BlockRun` already existed, buried as
+the oracle that hardware output is checked against. The change is exposing it:
+`/simulate`, `mbsys simulate`, and a plot. What that buys is a claim no
+Simulink replacement can usually make — the scope and the firmware are the
+same arithmetic, at `f32`, in the same schedule order, not two implementations
+that agree approximately. "The model and the generated code disagree" is a
+sentence embedded engineers say about the tools they have; being immune to it
+by construction is worth more than any number of block types.
+
+**The stimulus is part of the model**, written in the same expression language
+as the equations with `t` in scope. So it is checked the way an equation is,
+it reads the same in a document as in the browser, and `mbsys simulate` with
+no flags reproduces the author's plot. A stimulus that lived only in a browser
+would make every trace something somebody saw once, which is not something CI
+can check. Full-precision CSV for the same reason: a rounded column hides a
+bit-level regression in the diff meant to catch it.
+
+**The test that nearly proved nothing.** The bit-exactness test compares the
+trace against the compiled crate over 300 steps. My first version drove it
+with a unit step — and the controller *saturates at 1.0 for most of that run*,
+where `f32` and `f64` accumulation agree exactly. It passed, and it would have
+passed with the precision handling removed entirely. The stimulus is now a
+small unsaturated step where 268 of 300 samples genuinely differ between the
+two precisions, plus a second test that fails if the stimulus ever goes inert
+again. Third iteration running where the first green test was worthless; I now
+assume it is until shown otherwise.
+
+**A wrong assertion that taught me something about the plot.** I asserted that
+editing the stimulus changes the drawn path. It does not: the model is linear
+and unsaturated, so doubling the input doubles every signal, and against an
+auto-scaled axis the curve is pixel for pixel identical — only the labels
+move. The test now asserts on the axis, with a second case using a sine so a
+*shape* change is checked too. Worth knowing as a UX fact, not just a test fix.
+
+**Interruption.** The shell died mid-iteration and stayed dead for ~20
+minutes. I stopped rather than write the plotting UI blind, which was right:
+the four bugs in iteration 6 were all found by tests, not by looking. My
+guess at the cause (a full disk, which has bitten this project twice) was
+wrong — 40 GB free.
+
+**What I want falsified by a real user.**
+- Is a step response against a numeric axis enough, or is the first question
+  always "overshoot, rise time, settling time"? Those are cheap to compute and
+  I deliberately did not guess.
+- Does bit-exactness-with-the-firmware register as remarkable, or as table
+  stakes they assume every tool has? The whole pitch rests on it landing.
+- Is a stimulus-in-the-document welcome, or does it read as test data
+  contaminating the model? The alternative is a sibling scenario file.
+- Would they want the trace to become an assertion — "sat must settle within
+  2% by t=1.0" — so CI fails on a regression rather than printing numbers at
+  it? That is the obvious next step and I would rather hear them ask for it.

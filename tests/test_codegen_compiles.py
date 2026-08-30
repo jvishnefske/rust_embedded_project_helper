@@ -296,3 +296,122 @@ fn print_trace() {
             for i in range(30)
         ]
         self.assertEqual(predicted, rust)
+
+
+class TestTheTraceIsTheFirmwaresArithmetic(unittest.TestCase):
+    """The claim the scope rests on.
+
+    A simulation that agrees with the generated code only approximately is one
+    you stop trusting exactly when it matters -- which is why "the model and
+    the code disagree" is a sentence embedded engineers say about the tools
+    they already have. Here the trace is produced by the same interpreter used
+    as the hardware oracle, so the two are compared on `f32` bit patterns.
+    Printed decimals would hide a divergence inside a rounding difference, and
+    a nearly-right prediction is worse than none.
+
+    The stimulus is chosen so the controller never saturates. The first
+    version of this used a unit step, and the output sat on the saturation
+    limit for most of the run -- where `f32` and `f64` accumulation agree
+    exactly, so the comparison proved nothing and would have passed with the
+    precision handling removed. `test_the_stimulus_is_one_where_precision_
+    shows` below is what keeps that from creeping back.
+    """
+
+    #: Small enough that the PI output stays well inside +/-1, long enough for
+    #: single-precision accumulation in the integrator to pull away from
+    #: double. Verified by the case below, not assumed.
+    STIMULUS = "t < 0.05 ? 0.0 : 0.02"
+    STEPS, DT = 300, 0.01
+
+    def drive(self):
+        from model_based.expr import evaluate_source
+
+        return [
+            (float(evaluate_source(self.STIMULUS, {"t": i * self.DT},
+                                   precision="single")), 0.0)
+            for i in range(self.STEPS)
+        ]
+
+    def test_the_stimulus_is_one_where_precision_shows(self):
+        """Guarding the guard: an inert stimulus makes the next case a no-op.
+
+        If the trace ever stops depending on being evaluated at the target's
+        precision -- because it saturates, or settles, or is too short -- then
+        comparing bit patterns against the compiled crate stops being evidence
+        of anything, while still passing.
+        """
+        from model_based import expr
+        from model_based.graph import BlockRun, resolve
+
+        def trace(precision):
+            real = expr.evaluate
+            expr.evaluate = (
+                lambda node, env=None, *, precision=None, _p=precision, _r=real:
+                _r(node, env, precision=_p))
+            try:
+                graph = pi_controller()
+                run = BlockRun(graph, resolve(graph, catalogue()))
+                seen = []
+                for value, measured in self.drive():
+                    run.step(setpoint=value, measured=measured)
+                    seen.append(run.last["sat"])
+                return seen
+            finally:
+                expr.evaluate = real
+
+        def bits(value):
+            return struct.unpack("<I", struct.pack("<f", value))[0]
+
+        single, double = trace("single"), trace("double")
+        differ = sum(1 for a, b in zip(single, double) if bits(a) != bits(b))
+        self.assertGreater(differ, self.STEPS // 4,
+                           "f32 and f64 agree on this stimulus, so comparing "
+                           "bit patterns against the crate proves nothing")
+        self.assertLess(max(single), 0.9, "saturated: the limit hides the arithmetic")
+
+    @unittest.skipIf(CARGO is None, "cargo not on PATH")
+    def test_every_step_of_the_trace_matches_the_compiled_crate(self):
+        from model_based.simulate import run
+
+        drive = self.drive()
+        literals = ", ".join(
+            f"(f32::from_bits({struct.unpack('<I', struct.pack('<f', a))[0]}u32), "
+            f"f32::from_bits({struct.unpack('<I', struct.pack('<f', b))[0]}u32))"
+            for a, b in drive)
+        harness = f'''
+use pi_controller::Model;
+#[test]
+fn print_trace() {{
+    let drive: [(f32, f32); {self.STEPS}] = [{literals}];
+    let mut model = Model::new();
+    for (sp, meas) in drive {{
+        println!("BITS {{:08x}}", model.step(sp, meas).to_bits());
+    }}
+}}
+'''
+        graph = pi_controller()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_project(graph, catalogue(), tmp)
+            (root / "tests").mkdir()
+            (root / "tests" / "trace.rs").write_text(harness, encoding="utf-8")
+            proc = subprocess.run([CARGO, "test", "--offline", "--", "--nocapture"],
+                                  cwd=root, capture_output=True, text=True, timeout=600)
+            self.assertEqual(proc.returncode, 0,
+                             proc.stdout[-2000:] + proc.stderr[-2000:])
+        rust = [line.split()[1] for line in proc.stdout.splitlines()
+                if line.startswith("BITS ")]
+        self.assertEqual(len(rust), self.STEPS, proc.stdout[-500:])
+
+        trace = run(graph, {"setpoint": self.STIMULUS, "measured": "0.0"},
+                    steps=self.STEPS, dt=self.DT)
+
+        def bits(value: float) -> str:
+            return f"{struct.unpack('<I', struct.pack('<f', value))[0]:08x}"
+
+        self.assertEqual([bits(v) for v in trace.series["sat"]], rust)
+
+        # And it has to be a response, not a flat line matching dead code on
+        # both sides.
+        self.assertEqual(trace.series["sat"][0], 0.0)
+        self.assertGreater(max(trace.series["integ"]), 0.0,
+                           "the integrator never moved; this proves nothing")
