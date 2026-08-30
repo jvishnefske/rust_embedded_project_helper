@@ -80,3 +80,44 @@ class TestGenerate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDemo(unittest.TestCase):
+    """The first ninety seconds of somebody's evaluation.
+
+    Tested because it is the one command most likely to be run before anything
+    else and least likely to be run by us -- and a broken front door costs more
+    than a broken feature.
+    """
+
+    def test_it_runs_with_no_arguments(self):
+        code, out, err = run("demo")
+        self.assertEqual(code, 0, err)
+        self.assertIn("MODEL", out)
+        self.assertIn("VALIDATE", out)
+        self.assertIn("GENERATE", out)
+        self.assertIn("VERIFY", out)
+
+    def test_it_shows_one_expression_in_three_languages(self):
+        _code, out, _err = run("demo")
+        self.assertIn("core::f32::consts::PI", out)
+        self.assertIn("M_PI", out)
+        self.assertIn("math.pi", out)
+
+    def test_it_names_the_diff_as_the_point(self):
+        _code, out, _err = run("demo")
+        self.assertIn("git diff", out)
+
+    def test_it_degrades_without_a_compiler(self):
+        """An evaluator without Rust installed must still see something, and be
+        told exactly what they are missing rather than shown a traceback."""
+        import model_based.verify as verify_module
+
+        original = verify_module.CARGO
+        verify_module.CARGO = None
+        try:
+            code, out, _err = run("demo")
+        finally:
+            verify_module.CARGO = original
+        self.assertEqual(code, 0)
+        self.assertIn("cargo is not on PATH", out)

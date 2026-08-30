@@ -271,6 +271,102 @@ def cmd_equivalence(args) -> int:
     return 1
 
 
+def cmd_demo(args) -> int:
+    """Model to verified Rust, in one command and about fifteen seconds.
+
+    This exists for the first ninety seconds of somebody's evaluation. The
+    audience is a team on Simulink who has heard a claim and wants to know
+    whether it is real before reading anything. What has to land in that window
+    is not a feature list -- it is that the model is text they could review,
+    that the generated code is legible, and that something CHECKED it. Anything
+    that does not serve those three is left out on purpose.
+    """
+    import json as _json
+
+    from model_based.equivalence import equivalence
+    from model_based.render import all_renderings
+    from model_based.verify import CARGO
+
+    document = _load(EXAMPLE)
+    machine = document.machines[0]
+    rule = "-" * 62
+
+    print(f"MODEL  {EXAMPLE.name}  --  plain text, one file, reviewable in a diff")
+    print(rule)
+    print(f"  machine {machine.name!r}: {len(machine.states)} states, "
+          f"{len(machine.events)} events, {len(machine.transitions)} rows")
+    for row in machine.transitions[:3]:
+        guard = f"  [{row.guard}]" if row.guard else ""
+        print(f"    {row.state:<9} --{row.event:<11}--> {row.target}{guard}")
+    print(f"    ... and {len(machine.transitions) - 3} more")
+
+    print()
+    print("VALIDATE")
+    print(rule)
+    findings = validate_document(document)
+    errors = sum(1 for f in findings if f.severity == "ERROR")
+    print(f"  {errors} error(s), {len(findings) - errors} warning(s)")
+    for finding in findings[:2]:
+        print(f"    {finding.severity}: {finding.code}: {finding.message[:64]}")
+    print("  (warnings are the normal state of a model under design; they do")
+    print("   not block generation, and every one names what is incomplete)")
+
+    print()
+    print("GENERATE  no_std Rust: no allocation, no dyn, no runtime")
+    print(rule)
+    equation = document.equations[0]
+    renderings = all_renderings(equation.ast)
+    print(f"  the equation {equation.name!r} is one expression, three languages:")
+    for language in ("rust", "c", "python"):
+        print(f"    {language:<7} {renderings[language]}")
+    print()
+    sources = generate_sources(document)
+    dispatch = sources[f"src/{machine.name}.rs"]
+    start = dispatch.index("pub static INDEX")
+    for line in dispatch[start:].splitlines()[:6]:
+        print(f"  {line}")
+    print("  (the transition table is DATA; dispatch is a lookup, not a search)")
+
+    print()
+    print("VERIFY  the part nobody else does")
+    print(rule)
+    if CARGO is None:
+        print("  cargo is not on PATH, so this stops at generating.")
+        print("  Install Rust and re-run to see the generated code compiled and")
+        print("  its behaviour compared, frame by frame, against the model.")
+        return 0
+    print("  compiling the generated crate and running it against the model's")
+    print("  own interpreter, comparing every telemetry frame ...")
+    result = equivalence(document, substrates=("oracle", "host"))
+    print()
+    for line in result.table().splitlines():
+        print(f"  {line}")
+    print()
+    if result.vacuous:
+        print("  NOT COMPARED -- fewer than two realisations answered.")
+    elif result.agree:
+        print("  The generated Rust and the model agree, frame for frame.")
+    else:
+        print("  They DISAGREE. That is the tool working: something is wrong,")
+        print("  and it was found before a board was involved.")
+
+    print()
+    print("NOW TRY THIS")
+    print(rule)
+    print(f"  1. edit a guard in {EXAMPLE.name} -- say `pos < 1` to `pos < 0.9`")
+    print("  2. `git diff` it. One line. That is the whole point: your model")
+    print("     is text your team can review, not a binary somebody merges by")
+    print("     opening two copies of a desktop application side by side.")
+    print("  3. re-run this command; the generated code and the comparison")
+    print("     both move with it.")
+    print()
+    print("  mbsys serve                 the editor, in a browser")
+    print("  mbsys verify  <doc> --port  flash a real part and interrogate it")
+    print("  mbsys equivalence <doc>     every realisation, one table")
+    _ = _json
+    return 0
+
+
 def cmd_example(args) -> int:
     print(EXAMPLE.read_text(encoding="utf-8"), end="")
     return 0
@@ -359,6 +455,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--namespace", default="mbse", help="for the mesh row")
     p.add_argument("--url", help="an already-running editor, for the browser row")
     p.set_defaults(func=cmd_equivalence)
+
+    p = sub.add_parser(
+        "demo", help="model to verified Rust in one command; start here")
+    p.set_defaults(func=cmd_demo)
 
     p = sub.add_parser("example", help="print the worked example document")
     p.set_defaults(func=cmd_example)

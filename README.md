@@ -9,6 +9,27 @@ No third-party dependencies. Python >= 3.11.
 ## Quick start
 
 ```sh
+pip install -e .
+mbsys demo
+```
+
+Fifteen seconds, no arguments. It takes the worked example from a plain-text
+model to `no_std` Rust, compiles it, runs it, and compares every frame it
+produces against the model's own interpreter — then tells you to change a guard
+and watch the one-line `git diff` move the generated code with it.
+
+That is the whole pitch: **your model is text your team reviews, and the code
+generated from it is checked against the model rather than trusted.**
+
+The rest of this file is the reasoning behind each piece. If you would rather
+read the model first, `mbsys example` prints it.
+
+### The requirements core
+
+The original half of this project — typed elements, requirement traceability,
+and the consistency checks over the pair — has its own command:
+
+```sh
 PYTHONPATH=src python3 -m model_based.cli example.json
 ```
 
