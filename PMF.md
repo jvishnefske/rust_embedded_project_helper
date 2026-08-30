@@ -1281,3 +1281,50 @@ findings panel and the landing tab; it is now `TestTheEditorInABrowser`.
 - The board is now chosen before the model is known to build. Somebody with a
   broken model picks a port and then watches a build fail, which is a worse
   order for that case and I have not weighed the two.
+
+---
+
+## Iteration 25 — the other half of the headline path was wrong too
+
+**Asked what else on that path had never run.** Iteration 24 found the browser
+flash could not have worked for anyone. That makes the rest of the browser's
+serial code suspect for the same reason: it had never been executed, so
+nothing kept it honest.
+
+`WebSerialPort.reset` ran the dance for a board with a USB-serial bridge on
+**every** part. The worked example declares `usb-serial-jtag`, and the part on
+the desk is one -- its own controller is the USB device, and it watches the
+two lines for a different sequence. The command-line half had been made to
+work on real hardware through seven protocol bugs. The browser's was written
+once, never run, and had drifted. The plan did not even tell it which
+interface the model declared.
+
+**Transcribed rather than reimplemented**, one line at a time, because the
+command-line half writes DTR and RTS separately and the part sees the states
+between. Setting both at once skips them, and on a bridge board one of those
+skipped states is the moment EN and IO0 are both low, which is the entire
+point of the dance.
+
+**The test is the interesting part.** It runs the command-line reset against a
+recording stand-in and the browser's through a stubbed port, then compares the
+signals write for write. Neither side is my belief about the sequence written
+down twice; one is derived from the implementation that has met hardware.
+
+**Two mistakes of mine it took a guard step to find.** The first version
+called `resetUsbJtag` directly, so it compared the sequences while never
+exercising the *choice* -- which was the actual bug; reverting the dispatch
+left it green. And I asserted the usb-jtag dance "never shows both lines low",
+which is not what the code does: it starts there deliberately. The claim is
+about the window from pulling IO0 down to releasing it, and I had misread a
+comment.
+
+**What I want falsified by a real user.**
+- I still cannot answer a port chooser, so the browser path has been fixed
+  twice without once being run against the board. The signals are now provably
+  the same as the path that works, which is the best evidence available
+  without a human click, and it is not the same as working.
+- The plan now carries `interface`, so a model declaring a bridge board would
+  get the other dance -- untested, since both examples declare the same
+  interface and I have one part.
+- Nothing checks that the *flash* protocol above the reset matches between the
+  two either. Reset was the obvious divergence; it may not be the only one.

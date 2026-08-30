@@ -2569,7 +2569,11 @@ async function runVerification(kind) {
 
     let started = Date.now();
     if (port === null) port = new BridgePort(plan.bridge);
-    else port.baud = plan.baud;      // known only once the model has been read
+    else {
+      // Both known only once the model has been read.
+      port.baud = plan.baud;
+      port.strategy = plan.interface;
+    }
     await port.open();
     stageUpdate("connect", "Port open", true, port.name, {}, started);
 
@@ -2801,7 +2805,14 @@ class BridgePort {
 }
 
 class WebSerialPort {
-  constructor(baud) { this.baud = baud; this.incoming = []; }
+  constructor(baud) {
+    this.baud = baud;
+    this.incoming = [];
+    this.dtr = false;
+    this.rts = false;
+    //: Which reset the part needs; the plan says, once it is known.
+    this.strategy = "uart0";
+  }
   get name() { return "Web Serial port"; }
 
   /* Asking for a port needs transient user activation, and that is spent by
@@ -2840,18 +2851,70 @@ class WebSerialPort {
     })();
   }
   async write(bytes) { await this.writer.write(bytes); }
-  take() { const out = Uint8Array.from(this.incoming); this.incoming.length = 0; return out; }
-  /* The reset dance: EN low puts the part in reset, IO0 low while EN rises
-     makes it boot the ROM loader instead of the flash. DTR and RTS are wired
-     to those two on every development board that can auto-flash. */
+  /* Two dances, and the part decides which.
+
+     On a board with a USB-serial bridge, DTR and RTS are wired to IO0 and EN.
+     On a part whose own controller is the USB device there is no such
+     circuit: the controller watches the two lines for a particular sequence,
+     and must never see both low together, which it reads as something else.
+
+     This ran the first on every part, including the second kind -- the worked
+     example's, and the one on the desk. The sequences below are transcribed
+     from `esp_rom.SerialLink`, the half that has been made to work on real
+     hardware, one line at a time because that is what it does and the part
+     sees the states in between. A test drives both and compares the signals,
+     so they cannot drift apart again. */
+  async setDtr(value) {
+    this.dtr = value;
+    await this.port.setSignals({ dataTerminalReady: value });
+    if (this.trace) this.trace.push([this.dtr, this.rts]);
+  }
+
+  async setRts(value) {
+    this.rts = value;
+    await this.port.setSignals({ requestToSend: value });
+    if (this.trace) this.trace.push([this.dtr, this.rts]);
+  }
+
   async reset(intoBootloader) {
-    await this.port.setSignals({ dataTerminalReady: false, requestToSend: true });
-    await sleep(100);
-    await this.port.setSignals({ dataTerminalReady: intoBootloader, requestToSend: false });
-    await sleep(50);
-    await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
-    await sleep(200);
+    if (this.strategy === "usb-serial-jtag") await this.resetUsbJtag(intoBootloader);
+    else await this.resetClassic(intoBootloader);
     this.incoming.length = 0;
+  }
+
+  /* The transistor pair on a board with a USB-serial bridge. */
+  async resetClassic(intoBootloader) {
+    await this.setDtr(false);           // IO0 high
+    await this.setRts(true);            // EN low: the part is held in reset
+    await sleep(100);
+    await this.setDtr(intoBootloader);  // IO0 low: start the ROM loader
+    await this.setRts(false);           // EN high: the part starts
+    await sleep(50);
+    await this.setDtr(false);           // release IO0
+    await sleep(250);
+  }
+
+  /* The sequence the chip's own USB-serial-JTAG controller watches for. */
+  async resetUsbJtag(intoBootloader) {
+    if (!intoBootloader) {
+      await this.setRts(true);          // EN low
+      await sleep(100);
+      await this.setRts(false);         // EN high: run what is in flash
+      await sleep(100);
+      return;
+    }
+    await this.setRts(false);
+    await this.setDtr(false);
+    await sleep(100);
+    await this.setDtr(true);            // IO0 low
+    await this.setRts(false);
+    await sleep(100);
+    await this.setRts(true);            // reset, avoiding (0, 0)
+    await this.setDtr(false);
+    await this.setRts(true);
+    await sleep(100);
+    await this.setDtr(false);
+    await this.setRts(false);
   }
   async close() {
     try { await this.reader.cancel(); this.writer.releaseLock(); await this.port.close(); }

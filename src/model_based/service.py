@@ -576,6 +576,10 @@ def device_plan(body: dict[str, Any]) -> dict[str, Any]:
             "flash_offset": CHIPS[binding.chip].flash_offset if binding.chip in CHIPS else 0,
         },
         "baud": binding.baud,
+        # Which reset sequence the part needs. Without it the browser guessed,
+        # and guessed the one for boards with a USB-serial bridge -- on a part
+        # whose own USB controller wants a different dance entirely.
+        "interface": binding.interface,
     }
     if image is None:
         return result

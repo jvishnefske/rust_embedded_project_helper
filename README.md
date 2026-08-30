@@ -977,6 +977,25 @@ that watches one appear. It is covered by asserting the property that was
 violated: `requestPort` is called while `navigator.userActivation.isActive`,
 and nothing is fetched before it. Putting the old order back fails that test.
 
+### Two implementations of one reset
+
+The browser had its own copy of the reset dance, and it was the wrong one. It
+ran the sequence for a board with a USB-serial bridge -- DTR and RTS wired to
+IO0 and EN -- on every part, including the ones whose own controller is the
+USB device and which watch the two lines for something different. That is the
+worked example's part, and the one on the desk.
+
+Nothing had compared them because the browser's half had never been executed.
+The command-line half was made to work against real hardware through seven
+protocol bugs; the browser's was written once and never run.
+
+Now the plan tells the browser which interface the model declares, the browser
+has both dances, and each is transcribed from `esp_rom.SerialLink` a line at a
+time -- because that half writes DTR and RTS separately and the part sees the
+states in between. A test runs the command-line reset against a recording
+stand-in, runs the browser's through a stubbed port, and compares the two
+signal sequences write for write. Putting the single dance back fails it.
+
 ### What "end to end" is being claimed
 
 Each stage records a digest of what it produced and the next checks it, so the

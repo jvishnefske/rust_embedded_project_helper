@@ -1094,3 +1094,109 @@ class TestTheEditorInABrowser(unittest.TestCase):
                                timeout=15_000)
         self.assertIn("no port chosen", page.evaluate("() => state.ledger.error"))
         page.close()
+
+    def cli_signals(self, strategy, into_bootloader):
+        """The (DTR, RTS) states the hardware-validated path produces.
+
+        Derived by running `SerialLink`'s own reset against a recording stand-in
+        rather than restating what I believe it does, so the comparison below
+        is between two implementations and not between one implementation and
+        my memory of it.
+        """
+        from model_based.esp_rom import SerialLink
+
+        class Recorder:
+            def __init__(self):
+                self._dtr = False
+                self._rts = False
+                self.states = []
+
+            def _note(self):
+                # Every write, as the browser records every call -- the two
+                # are compared as written, not as tidied.
+                self.states.append([self._dtr, self._rts])
+
+            @property
+            def dtr(self):
+                return self._dtr
+
+            @dtr.setter
+            def dtr(self, value):
+                self._dtr = bool(value)
+                self._note()
+
+            @property
+            def rts(self):
+                return self._rts
+
+            @rts.setter
+            def rts(self, value):
+                self._rts = bool(value)
+                self._note()
+
+        link = SerialLink.__new__(SerialLink)
+        link.port = Recorder()
+        if strategy == "usb-serial-jtag":
+            SerialLink._reset_usb_jtag(link, into_bootloader)
+        else:
+            SerialLink._reset_classic(link, into_bootloader)
+        return link.port.states
+
+    def browser_signals(self, page, strategy, into_bootloader):
+        return page.evaluate("""async ([strategy, boot]) => {
+            const port = new WebSerialPort(115200);
+            port.strategy = strategy;
+            port.trace = [];
+            port.port = { setSignals: async () => {} };
+            port.incoming = [];
+            // Through `reset`, not the strategy method, because choosing the
+            // wrong dance for the part is the bug this is about.
+            await port.reset(boot);
+            return port.trace;
+        }""", [strategy, into_bootloader])
+
+    def test_the_browser_resets_a_part_the_way_the_command_line_does(self):
+        """Two implementations of one dance, and only one had ever met a board.
+
+        The browser ran the sequence for a board with a USB-serial bridge on
+        every part, including the ones whose own controller is the USB device
+        and which want something different -- the worked example's, and the one
+        on the desk. Nothing compared them because the browser's half had never
+        been executed at all.
+        """
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        for strategy in ("usb-serial-jtag", "uart0"):
+            for boot in (True, False):
+                with self.subTest(strategy=strategy, bootloader=boot):
+                    self.assertEqual(
+                        self.browser_signals(page, strategy, boot),
+                        self.cli_signals(strategy, boot),
+                        "the browser and the command line disagree about reset")
+        page.close()
+
+    def test_the_usb_jtag_dance_never_shows_both_lines_low_together(self):
+        """The property its comment exists for: the controller reads (0,0) as
+        something else entirely."""
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        states = self.browser_signals(page, "usb-serial-jtag", True)
+        # The claim is about the reset itself, not the settling before it: the
+        # sequence starts with both lines low on purpose. From the moment IO0
+        # is pulled down until the final release, the pair must never be low
+        # on both.
+        first_io0 = next(i for i, (dtr, _) in enumerate(states) if dtr)
+        window = states[first_io0:-1]
+        self.assertTrue(window, states)
+        self.assertNotIn([False, False], window, states)
+        page.close()
+
+    def test_the_plan_tells_the_browser_which_dance(self):
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        plan = page.evaluate("async () => await api('/device/plan', state.doc)")
+        self.assertEqual(plan["interface"], "usb-serial-jtag")
+        page.close()
