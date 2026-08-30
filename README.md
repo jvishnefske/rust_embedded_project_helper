@@ -46,6 +46,26 @@ WARNING: unverified: R2: nothing verifies it
 Note what is *not* reported: `R1` has no satisfying element of its own, but its
 children do, so it is covered.
 
+## Every capability, and whether anyone can reach it
+
+Three iterations running found the same defect: something modelled, validated,
+generated, oracle-supported and tested, which the editor could not author. The
+block graph, `compute`, `timers`, requirements and checks. No test fails for
+that, because every other test drives the model directly.
+
+`tests/test_editor_reaches_the_schema.py` is a **register**, not a detector.
+Attempts at detecting it by pattern were wrong in both directions -- calling
+`transitions[].internal` unreachable when it has a checkbox. So every field
+the schema can carry is listed as reachable, with where, or deferred, with a
+reason. A field that is neither fails the suite, so adding a capability means
+deciding in writing whether a person can use it.
+
+The field list is walked from the dataclasses rather than from a worked
+example, because an example only exercises what somebody happened to write:
+deriving it from the two documents missed `states[].parent` and
+`transitions[].internal` completely. On its first run the register found
+`channels[].channels[].depth`, which nobody had thought about either way.
+
 ## Tests
 
 ```sh

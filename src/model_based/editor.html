@@ -878,17 +878,29 @@ function renderStates(machine) {
     }, "+ Add")),
     h("table", {},
       h("thead", {}, h("tr", {},
-        h("th", {}, "Name"), h("th", {}, "On entry"), h("th", {}, "On exit"), h("th", {}))),
-      h("tbody", {}, ...machine.states.map((item, i) =>
-        h("tr", {},
+        h("th", {}, "Name"), h("th", {}, "Inside"), h("th", {}, "Starts in"),
+        h("th", {}, "On entry"), h("th", {}, "On exit"), h("th", {}))),
+      h("tbody", {}, ...machine.states.map((item, i) => {
+        const others = machine.states.filter((s) => s.name !== item.name)
+                                     .map((s) => s.name);
+        const children = machine.states.filter((s) => s.parent === item.name)
+                                       .map((s) => s.name);
+        return h("tr", {},
           h("td", {}, textInput(item, "name")),
+          h("td", { style: "width:140px" },
+            selectInput(item, "parent", ["", ...others], { rerender: true })),
+          h("td", { style: "width:140px" }, children.length
+            ? selectInput(item, "initial", ["", ...children], { rerender: true })
+            : h("span", { class: "muted" }, "—")),
           h("td", {}, actionsInput(item, "on_entry")),
           h("td", {}, actionsInput(item, "on_exit")),
-          h("td", { class: "shrink" }, removeButton(machine.states, i)),
-        )))),
+          h("td", { class: "shrink" }, removeButton(machine.states, i)));
+      }))),
     h("p", { class: "hint" },
       "Entry and exit actions are assignments, separated by ';'. An internal " +
-      "transition runs neither."),
+      "transition runs neither. A state inside another inherits its rows, and " +
+      "overrides one it declares itself; the enclosing state says which of its " +
+      "children a transition to it lands in."),
   );
 }
 

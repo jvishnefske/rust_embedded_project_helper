@@ -1499,3 +1499,43 @@ ports. Reaching for the existing helper was right and I did not do it first.
 - The sweep is a script I ran once, not a test. The next capability added
   without UI will be found the same way -- by somebody noticing -- unless the
   sweep becomes something that fails.
+
+---
+
+## Iteration 30 — turning a recurring find into something that fails
+
+**Made the sweep a test, as I said, and it corrected me twice on the way.**
+
+The first correction: my regex sweep from iteration 29 reported
+`transitions[].internal` as having no control. It has a checkbox. The pattern
+looked for the string `"internal"` and the code says `row.internal`. So the
+detector produced a false positive, and I nearly "fixed" something that was
+not broken -- which is the argument against detecting this by pattern at all.
+
+The second: deriving the field list from the worked documents, as I did in
+iteration 29, only sees what somebody happened to write. Walking the
+dataclasses instead surfaced `states[].parent`, `states[].initial` and
+`transitions[].internal` -- hierarchical statecharts, a feature with its own
+codegen for parents, depths and the walk to a common ancestor, entirely
+invisible to the sweep that was supposed to find exactly this.
+
+**So it is a register rather than a detector.** Every field is listed as
+reachable, with where, or deferred, with a reason. Neither, and the suite
+fails. Adding a capability now means deciding in writing whether a person can
+use it, which is the only version of this that survives me not being here.
+
+On its first run it found `channels[].channels[].depth`, which nobody had
+thought about in either direction. It turned out to be reachable.
+
+**And hierarchy is now drawable**: a state can be put inside another, and the
+enclosing one says which child a transition to it lands in.
+
+**What I want falsified by a real user.**
+- A register is a promise that somebody keeps it honest. It fails when a field
+  is added and not when a control is quietly removed, so it is half a guard.
+- Eleven fields are deferred as "documentation only". That is a real judgement
+  and might be wrong: a `doc` on a transition is where the reason for a rule
+  would live, and it cannot be written in the editor.
+- Three of the last four iterations have been about reachability rather than
+  capability. That was the right seam to work while it kept yielding, and the
+  register is my attempt to stop having to find it by eye.

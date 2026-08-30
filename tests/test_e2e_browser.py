@@ -1463,3 +1463,49 @@ class TestTheEditorInABrowser(unittest.TestCase):
             "() => state.trace && Object.keys(state.trace.series)"
             ".some(k => k.startsWith('state:'))", timeout=20_000)
         page.close()
+
+    def test_a_state_can_be_put_inside_another(self):
+        """Hierarchy is generated, validated and interpreted, and until now
+        could not be drawn: composite states, inherited rows and the walk up
+        to a common ancestor were all reachable only by editing the document
+        somewhere else. Neither worked example uses it, which is why deriving
+        the schema from them missed it entirely."""
+        page = self.browser.new_page(viewport={"width": 1500, "height": 1100})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(800)
+        page.click("nav button:has-text('State machines')")
+        page.wait_for_selector("table:has(th:text-is('Inside'))", timeout=15_000)
+
+        row = page.locator("table:has(th:text-is('Inside')) tbody tr").first
+        name = row.locator("input.mono").first.input_value()
+        parent = row.locator("select").first
+        options = parent.locator("option").all_text_contents()
+        self.assertNotIn(name, options, "a state cannot be inside itself")
+        parent.select_option(options[1])
+        page.wait_for_timeout(500)
+
+        states = page.evaluate("() => state.doc.machines[0].states")
+        self.assertEqual(states[0]["parent"], options[1])
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_the_enclosing_state_says_which_child_it_starts_in(self):
+        page = self.browser.new_page(viewport={"width": 1500, "height": 1100})
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(800)
+        page.click("nav button:has-text('State machines')")
+        page.wait_for_selector("table:has(th:text-is('Inside'))", timeout=15_000)
+        page.evaluate("""() => {
+            const states = state.doc.machines[0].states;
+            states[0].parent = states[1].name;
+            touch({ rerender: true });
+        }""")
+        page.wait_for_timeout(500)
+        rows = page.locator("table:has(th:text-is('Inside')) tbody tr")
+        # The second state now encloses the first, so it can say where to land.
+        starts = rows.nth(1).locator("select").nth(1)
+        self.assertIn(page.evaluate("() => state.doc.machines[0].states[0].name"),
+                      starts.locator("option").all_text_contents())
+        page.close()
