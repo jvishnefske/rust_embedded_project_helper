@@ -262,6 +262,31 @@ PYTHONPATH=src python3 -m model_based.system_cli serve
 
 Everything the editor does, `mbsys` also does, over the same file:
 
+### A report you finish reading
+
+Every validator reports one finding per subject, which is right: you need to
+know *which* cells drop an event. But a twenty-state supervisor emits
+thirty-three copies of the same advice about guarded rows, and printed flat
+they bury the nine unreachable states underneath -- which are the actual bugs
+and the reason to look.
+
+So findings are grouped by code for reading, in the editor and on the command
+line alike, from the same `group_findings` call:
+
+```
+WARNING: no-default-row (33)
+    every row is guarded, so the event is silently dropped when no guard holds
+    machine/big:s0/e3, machine/big:s0/e9, ..., and 27 more
+WARNING: unreachable-state (9)
+    no sequence of transitions reaches it from 's0'
+    machine/big:s11, machine/big:s12, ..., and 3 more
+```
+
+Fifty-two findings, nineteen lines, and the nine that matter are visible. A
+code whose message differs per subject is not collapsed, because which event
+is ignored where is the part worth reading. Grouping is presentation only: the
+findings list and the exit code are unchanged.
+
 ```sh
 mbsys validate src/model_based/example-system.json
 mbsys expr 'hypot(dx, dy) < tol' -b dx=3 -b dy=4 -b tol=6

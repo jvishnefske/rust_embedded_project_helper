@@ -900,3 +900,58 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         }""")
         self.assertIn("hatch", text)
         page.close()
+
+    def test_dozens_of_findings_become_a_handful_of_rows(self):
+        """A panel nobody finishes reading is a panel nobody reads.
+
+        The worked example has five warnings and looked fine. A twenty-state
+        machine has fifty-two, thirty-three of them the same advice, and flat
+        they bury the nine unreachable states -- which are the bugs.
+        """
+        page = self.browser.new_page(viewport={"width": 1300, "height": 900})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.evaluate("""() => {
+            const states = 20, events = 10, transitions = [];
+            for (let i = 0; i < states; i++)
+              for (let j = 0; j < events; j++)
+                if ((i + j) % 3 === 0) {
+                  const row = { state: `s${i}`, event: `e${j}`,
+                                target: `s${(i + j + 1) % states}`,
+                                actions: ["count = count + 1.0"] };
+                  if (j % 2) row.guard = `count < ${j + 1}.0`;
+                  transitions.push(row);
+                }
+            state.doc = { name: "big", equations: [], machines: [{
+              name: "big", initial: "s0",
+              states: Array.from({length: states}, (_, i) => ({name: `s${i}`})),
+              events: Array.from({length: events}, (_, j) => ({name: `e${j}`})),
+              variables: [{name: "count", initial: 0.0}],
+              transitions }] };
+            touch({ rerender: true });
+        }""")
+        page.wait_for_selector("#findings .finding", timeout=15_000)
+        page.wait_for_timeout(600)
+
+        held = page.evaluate("() => state.findings.length")
+        self.assertGreater(held, 40, "the premise: this model reports dozens")
+        rows = page.eval_on_selector_all("#findings > div > .finding", "n => n.length")
+        self.assertLess(rows, 6, f"{held} findings shown as {rows} rows")
+        self.assertIn("unreachable-state", page.inner_text("#findings"),
+                      "the findings that are bugs must be visible without scrolling")
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_a_group_opens_to_show_where(self):
+        page = self.browser.new_page(viewport={"width": 1300, "height": 900})
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_selector("#findings .finding", timeout=15_000)
+        page.wait_for_timeout(500)
+        group = page.locator("#findings .finding:has-text('partially-handled-event')")
+        before = page.eval_on_selector_all("#findings .finding.sub", "n => n.length")
+        group.click()
+        page.wait_for_timeout(300)
+        after = page.eval_on_selector_all("#findings .finding.sub", "n => n.length")
+        self.assertGreater(after, before, "opening a group showed nothing")
+        page.close()

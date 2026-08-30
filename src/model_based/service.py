@@ -32,6 +32,7 @@ from model_based.channels import transports as transport_catalogue
 from model_based.codegen import generate_cargo_toml, generate_lib_rs, write_project
 from model_based.checks import applicable, check_from_dict, run_checks
 from model_based.expr import ExprError
+from model_based.findings import group_findings
 from model_based.statemachine import machine_from_dict
 from model_based.simulate import run as run_trace
 from model_based.graph import (
@@ -397,6 +398,10 @@ def validate_system(body: dict[str, Any]) -> dict[str, Any]:
     findings = validate_document(_document(body))
     return {
         "findings": [f.as_dict() for f in findings],
+        # Grouped by the same code the CLI groups by, so a reader of one
+        # report recognises the other. Presentation only; `findings` above is
+        # unchanged and is what anything machine-readable should use.
+        "groups": [g.as_dict() for g in group_findings(findings)],
         "errors": sum(1 for f in findings if f.severity == "ERROR"),
         "warnings": sum(1 for f in findings if f.severity == "WARNING"),
     }

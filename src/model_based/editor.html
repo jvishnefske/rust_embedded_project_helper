@@ -174,6 +174,7 @@ footer .findings { overflow: auto; padding: 0 16px 12px; }
 .finding .sev { font-weight: 650; font-size: 11px; letter-spacing: 0.04em; }
 .finding.ERROR .sev { color: var(--error); }
 .finding.WARNING .sev { color: var(--warn); }
+.finding.sub { padding-left: 26px; opacity: .82; }
 .finding .subject { font-family: var(--mono); color: var(--muted); overflow-wrap: break-word; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .dot.ok { background: var(--ok); } .dot.err { background: var(--error); }
@@ -314,6 +315,9 @@ const state = {
   kinds: null,
   schedule: null,
   trace: null,
+  groups: [],
+  //: Which finding groups the reader has opened, by code.
+  openFindings: new Set(),
   sim: { scenario: null, show: null },
   chips: null,
   capabilities: null,
@@ -380,9 +384,13 @@ async function validate() {
   try {
     const result = await api("/system/validate", state.doc);
     state.findings = result.findings;
+    state.groups = result.groups;
   } catch (error) {
-    state.findings = [{ severity: "ERROR", code: "document", subject: "-",
-                        message: String(error.message) }];
+    const finding = { severity: "ERROR", code: "document", subject: "-",
+                      message: String(error.message) };
+    state.findings = [finding];
+    state.groups = [{ severity: "ERROR", code: "document", count: 1,
+                      shared_message: finding.message, findings: [finding] }];
   }
   renderTabs();
   renderFindings();
@@ -444,18 +452,53 @@ function renderFindings() {
       errors ? "generation is blocked until the errors are gone"
              : "warnings do not block generation"),
   );
-  $("findings").replaceChildren(...state.findings.map((finding) =>
-    h("div", {
-      class: "finding " + finding.severity,
+  /* Grouped by code, from the server, so this and `mbsys validate` show the
+     same shape. A twenty-state machine reports thirty-three copies of the
+     same advice about guarded rows, and flat they bury the nine unreachable
+     states -- the findings that are actually bugs. A panel nobody finishes
+     reading is a panel nobody reads. */
+  const groups = state.groups || [];
+  $("findings").replaceChildren(...groups.map((group) => {
+    const open = state.openFindings.has(group.code);
+    const first = group.findings[0];
+    const rows = open || group.count === 1 ? group.findings : [];
+
+    const head = h("div", {
+      class: "finding " + group.severity,
       onclick: () => {
-        const section = sectionOf(finding);
+        if (group.count > 1) {
+          if (open) state.openFindings.delete(group.code);
+          else state.openFindings.add(group.code);
+          renderFindings();
+          return;
+        }
+        const section = sectionOf(first);
         if (section) { state.tab = section; render(); }
       },
     },
-      h("span", { class: "sev" }, finding.severity),
-      h("span", { class: "subject" }, `${finding.code} · ${finding.subject}`),
-      h("span", {}, finding.message),
-    )));
+      h("span", { class: "sev" }, group.severity),
+      h("span", { class: "subject" },
+        group.count > 1 ? `${group.code} · ${group.count}` : `${group.code} · ${first.subject}`,
+        group.count > 1
+          ? h("span", { class: "muted" }, open ? "  hide" : "  show") : null),
+      h("span", {}, group.shared_message !== null
+        ? group.shared_message
+        : `${group.count} place${group.count === 1 ? "" : "s"}, each with its own detail`),
+    );
+
+    return h("div", {}, head, ...rows.map((finding) =>
+      h("div", {
+        class: "finding sub " + group.severity,
+        onclick: () => {
+          const section = sectionOf(finding);
+          if (section) { state.tab = section; render(); }
+        },
+      },
+        h("span", { class: "sev" }, ""),
+        h("span", { class: "subject" }, finding.subject),
+        h("span", {}, group.shared_message !== null ? "" : finding.message),
+      )));
+  }));
 }
 
 /* ---------- shared little pieces ---------- */

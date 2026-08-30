@@ -803,3 +803,50 @@ fixed point, and a one-gain edit is a two-line diff, both asserted.
   wrong for a safety audience.
 - The editor now needs the server to save. That is fine for a hosted tool and
   wrong for a local one, and which this is remains an open question.
+
+---
+
+## Iteration 15 — the other half, at the size that matters
+
+**Same method as the last two, applied to the half I had not measured.**
+Iteration 13 took the block diagram to seventy blocks and found it unusable.
+The state machine has a (state × event) matrix and every model here is four
+states by four events. So: twenty states, ten events, sixty-seven transitions
+— the size a real supervisor reaches.
+
+The backend was fine again: validated in 1.4 ms, generated in 2.2 ms. **The
+report was not.** Fifty-two findings, of which thirty-three were the same
+sentence about guarded rows repeated per cell — and underneath them, nine
+unreachable states, which are real bugs and the only reason to have looked.
+`mbsys validate` printed fifty-four lines; the editor printed fifty-two rows.
+
+**This is the same failure as iteration 14's diff noise, in a different
+place.** Nobody files a bug saying "your warnings are too repetitive". They
+just stop reading the panel, and then the tool's best feature — that it tells
+you what is wrong before you build — is switched off in the reader's head. It
+compounds: the more real the model, the less the report is read.
+
+**The data was right; the presentation was not.** One finding per subject is
+correct — you need to know which cells — and a machine-readable list should
+stay one line per place. So `group_findings` groups by code for reading only,
+and both front ends render the server's grouping rather than each having its
+own. Fifty-two findings, nineteen lines, three rows. A code whose message
+differs per subject is not collapsed, because which event is ignored where is
+the part worth reading.
+
+**What I deliberately did not do.** Rank the groups. Ordering by rarity would
+put the interesting ones on top and is a heuristic that would sometimes lie;
+once each code is one row instead of thirty-three, nothing is buried and no
+ranking is needed. Severity order was already there and is enough.
+
+**What I want falsified by a real user.**
+- Nine unreachable states in my generated machine may be an artifact of how I
+  generated it rather than something a real model has. If real supervisors
+  are mostly reachable, `unreachable-state` matters less than I assumed and
+  something else is the finding that should surface first.
+- Is `no-default-row` worth reporting at all at this scale? Thirty-three
+  guarded cells might be a deliberate style rather than thirty-three
+  oversights, in which case the warning is wrong rather than merely noisy.
+- Three iterations in a row have found the tool degrading at real size. That
+  is a pattern, and the next thing I would want is a real model from someone
+  else to point it at rather than another one of mine.

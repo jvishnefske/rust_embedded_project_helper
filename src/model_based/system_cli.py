@@ -35,9 +35,37 @@ def _load(path: Path):
     return document_from_dict(json.loads(path.read_text(encoding="utf-8")))
 
 
+#: Subjects listed in full before the rest are summarised. Enough to see the
+#: shape of a problem without printing a screen of it.
+SUBJECTS_SHOWN = 6
+
+
 def _report(findings) -> tuple[int, int]:
-    for finding in findings:
-        print(finding)
+    """Grouped by code, because a flat list does not survive a real model.
+
+    A twenty-state machine emits thirty-three copies of the same advice about
+    guarded rows, and printed flat they bury nine unreachable states -- the
+    findings that are actually bugs. Grouping is presentation only: the list
+    itself, and the exit code, are unchanged.
+    """
+    from model_based.findings import group_findings
+
+    for group in group_findings(findings):
+        shared = group.shared_message
+        head = f"{group.severity}: {group.code}"
+        if group.count > 1:
+            head += f" ({group.count})"
+        print(head)
+        if shared is not None:
+            print(f"    {shared}")
+            shown = list(group.subjects[:SUBJECTS_SHOWN])
+            rest = group.count - len(shown)
+            print(f"    {', '.join(shown)}"
+                  + (f", and {rest} more" if rest else ""))
+        else:
+            for finding in group.findings:
+                print(f"    {finding.subject}: {finding.message}")
+
     errors = sum(1 for f in findings if f.severity == "ERROR")
     return errors, len(findings) - errors
 

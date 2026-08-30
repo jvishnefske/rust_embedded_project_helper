@@ -46,3 +46,64 @@ def sort_findings(findings: Iterable[Finding]) -> list[Finding]:
     report you cannot diff is one nobody notices a regression in.
     """
     return sorted(findings, key=lambda f: (_ORDER[f.severity], f.code, f.subject))
+
+
+@dataclass(frozen=True, slots=True)
+class FindingGroup:
+    """Every finding sharing a severity and a code, as one thing to read.
+
+    A validator reports one finding per subject, which is right: you need to
+    know *which* cells drop an event, and a machine-readable list should stay
+    one line per place. But a twenty-state machine produces thirty-three
+    copies of the same advice, and printed flat they bury the nine unreachable
+    states underneath -- which are real bugs, and the reason to look at all.
+
+    So the list is grouped for reading and left alone for everything else. A
+    report nobody finishes reading is a report nobody reads.
+    """
+
+    severity: Severity
+    code: str
+    findings: tuple[Finding, ...]
+
+    @property
+    def count(self) -> int:
+        return len(self.findings)
+
+    @property
+    def subjects(self) -> tuple[str, ...]:
+        return tuple(f.subject for f in self.findings)
+
+    @property
+    def shared_message(self) -> str | None:
+        """The message, when every finding in the group has the same one.
+
+        Some codes say something different per subject -- which event is
+        ignored where -- and collapsing those would throw away the part that
+        was worth reading.
+        """
+        first = self.findings[0].message
+        return first if all(f.message == first for f in self.findings) else None
+
+    def as_dict(self) -> dict:
+        return {
+            "severity": self.severity,
+            "code": self.code,
+            "count": self.count,
+            "shared_message": self.shared_message,
+            "findings": [f.as_dict() for f in self.findings],
+        }
+
+
+def group_findings(findings: Iterable[Finding]) -> list[FindingGroup]:
+    """Grouped by code, in the order `sort_findings` already puts them."""
+    ordered = sort_findings(findings)
+    groups: list[FindingGroup] = []
+    for finding in ordered:
+        if groups and groups[-1].code == finding.code \
+                and groups[-1].severity == finding.severity:
+            groups[-1] = FindingGroup(finding.severity, finding.code,
+                                      groups[-1].findings + (finding,))
+        else:
+            groups.append(FindingGroup(finding.severity, finding.code, (finding,)))
+    return groups
