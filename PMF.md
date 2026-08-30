@@ -162,3 +162,55 @@ rather than as a full disk, the confusing way round.
 it built the new README text and never saved the file, and the commit went
 through with the code alone. Restored here. Worth recording because the failure
 was silent -- the tests passed, because no test reads the README.
+
+---
+
+## Iteration 4 — the control law was dead code
+
+**What I checked before choosing.** My two candidates were a block canvas and a
+prebuilt-image path. Before picking, I asked what happens today to a user who
+models a control law: it is generated into the firmware crate as `blocks.rs`
+and **never called**. `app.rs` does not mention it. The state machine runs on
+the device; the dataflow does not.
+
+For the audience that switches from Simulink -- controls engineers -- that is
+disqualifying, and it beats the canvas outright: a canvas would only let them
+draw something that still would not run.
+
+**What blocked fixing it.** Not the wiring. The oracle. Every other generated
+thing in this project is checked against a Python interpretation of the same
+model, and block bodies were opaque Rust strings, so a block graph could be
+compiled but never predicted. Wiring blocks into the device without that would
+have shipped the one part of the system nothing verifies.
+
+**What was built.** The block catalogue now states each kind's arithmetic as an
+expression in the model's own language. The same expression is rendered into
+Rust and evaluated in Python, and they agree **bit-for-bit on f32 patterns**
+across 30 steps of a graph with feedback, an integrator, saturation and two
+divided rates. Raw Rust remains an escape hatch, and a graph using one refuses
+to be evaluated rather than guessing.
+
+A document with both a block graph and a device now says plainly that nothing
+runs the graph, instead of quietly generating dead code.
+
+**Why this over the canvas, restated.** A canvas is worth building the moment
+the thing you draw does something. Until then it is a nicer way to author dead
+code.
+
+**Second-order win.** A block can now be contributed by somebody who does not
+write Rust. For a catalogue meant to be extended by control engineers, that is
+the difference between "a project adds a row" and "a project adds a row of
+Rust" -- and it was a side effect of needing predictability, not the goal.
+
+**What I want falsified by a real user.**
+- Is the expression language rich enough for the blocks they actually need? It
+  has no matrices, no lookup tables, no integer types. My guess is lookup
+  tables are the first wall.
+- Does "your control law is checked against the model" register as valuable, or
+  do they assume every tool does it?
+
+**Next.** Wire the graph into the device app so the control law runs on the
+board, now that its behaviour can be predicted. That needs one design decision
+-- how a graph gets its inputs and where its outputs go -- and I intend to
+propose the minimal answer that reuses the existing device vocabulary rather
+than inventing scheduling concepts.

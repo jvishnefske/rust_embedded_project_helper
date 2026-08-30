@@ -33,6 +33,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from model_based import expr
+
 
 class BlockError(ValueError):
     """Raised for a malformed block kind or an unknown reference to one."""
@@ -61,6 +63,24 @@ class BlockKind:
     outputs: tuple[Port, ...] = ()
     params: tuple[Port, ...] = ()
     state_fields: tuple[str, ...] = ()
+    #: The block's arithmetic, in the model's own expression language, over its
+    #: inputs, parameters and state fields by name.
+    #:
+    #: This is the single source of truth: the same expression is RENDERED into
+    #: Rust for the device and EVALUATED in Python to predict what the device
+    #: will do. A body written as raw Rust can only be rendered, which is why
+    #: nothing could say in advance what a block graph would compute -- and why
+    #: a control law generated into firmware could not be checked against the
+    #: model the way a state machine can.
+    #:
+    #: It also means a block can be contributed by somebody who does not write
+    #: Rust, which for a catalogue meant to be extended by control engineers is
+    #: the difference between "a project adds a row" and "a project adds a row
+    #: of Rust".
+    step_expr: str | None = None
+    output_expr: str | None = None
+    #: ``(state field, expression)`` pairs, applied after the outputs are read.
+    updates: tuple[tuple[str, str], ...] = ()
     #: True for a block that is ALLOWED to have a different rate on each side.
     #: Every other block runs in one time domain, and wiring two rates into one
     #: is an error; this is the sanctioned way across, and it is a block rather
@@ -76,26 +96,56 @@ class BlockKind:
             raise BlockError(f"block kind {self.name!r} is not a Rust identifier")
         if not self.outputs:
             raise BlockError(f"block kind {self.name!r} has no outputs")
-        if self.stateful:
-            if self.step_body is not None:
+        for source in self.expressions():
+            try:
+                expr.parse(source)
+            except expr.ExprError as error:
                 raise BlockError(
-                    f"block kind {self.name!r} is stateful; it supplies "
-                    "output_body/update_body, not step_body"
+                    f"block kind {self.name!r}: {source!r} is not an expression: "
+                    f"{error}"
+                ) from None
+        if self.stateful:
+            if self.step_body is not None or self.step_expr is not None:
+                raise BlockError(
+                    f"block kind {self.name!r} is stateful; it supplies an "
+                    "output and updates, not a step"
                 )
             if len(self.outputs) != 1:
                 raise BlockError(
                     f"stateful block kind {self.name!r} must have exactly one output"
                 )
-        elif self.step_body is None:
+        elif self.step_body is None and self.step_expr is None:
             raise BlockError(
-                f"block kind {self.name!r} must supply step_body (combinational) "
-                "or output_body + update_body (stateful)"
+                f"block kind {self.name!r} must say what it computes: step_expr "
+                "(combinational) or output_expr + updates (stateful). The raw "
+                "Rust forms step_body/output_body/update_body remain as an "
+                "escape hatch for arithmetic the expression language cannot say."
             )
 
     @property
     def stateful(self) -> bool:
         """True when the kind has no direct feedthrough, so it can close a loop."""
-        return self.output_body is not None or self.update_body is not None
+        return (
+            self.output_body is not None
+            or self.update_body is not None
+            or self.output_expr is not None
+        )
+
+    def expressions(self) -> tuple[str, ...]:
+        return tuple(
+            source for source in
+            (self.step_expr, self.output_expr, *(e for _, e in self.updates))
+            if source
+        )
+
+    @property
+    def symbolic(self) -> bool:
+        """True when the arithmetic is an expression rather than raw Rust.
+
+        A symbolic kind can be evaluated as well as generated, which is what
+        lets a block graph be predicted rather than only compiled.
+        """
+        return bool(self.expressions())
 
     @property
     def rust_type(self) -> str:
@@ -117,28 +167,28 @@ BUILTIN: dict[str, BlockKind] = {
             inputs=(Port("u"),),
             outputs=(Port("y"),),
             params=(Port("k"),),
-            step_body="u * self.k",
+            step_expr="u * k",
         ),
         _kind(
             name="Sum",
             doc="y = a + b",
             inputs=(Port("a"), Port("b")),
             outputs=(Port("y"),),
-            step_body="a + b",
+            step_expr="a + b",
         ),
         _kind(
             name="Sub",
             doc="y = a - b",
             inputs=(Port("a"), Port("b")),
             outputs=(Port("y"),),
-            step_body="a - b",
+            step_expr="a - b",
         ),
         _kind(
             name="Product",
             doc="y = a * b",
             inputs=(Port("a"), Port("b")),
             outputs=(Port("y"),),
-            step_body="a * b",
+            step_expr="a * b",
         ),
         _kind(
             name="Saturate",
@@ -146,14 +196,14 @@ BUILTIN: dict[str, BlockKind] = {
             inputs=(Port("u"),),
             outputs=(Port("y"),),
             params=(Port("lo"), Port("hi")),
-            step_body="if u < self.lo { self.lo } else if u > self.hi { self.hi } else { u }",
+            step_expr="u < lo ? lo : (u > hi ? hi : u)",
         ),
         _kind(
             name="Constant",
             doc="y = value",
             outputs=(Port("y"),),
             params=(Port("value"),),
-            step_body="self.value",
+            step_expr="value",
         ),
         _kind(
             name="UnitDelay",
@@ -162,8 +212,8 @@ BUILTIN: dict[str, BlockKind] = {
             outputs=(Port("y"),),
             params=(Port("initial"),),
             state_fields=("prev: f32",),
-            output_body="self.prev",
-            update_body="self.prev = u;",
+            output_expr="prev",
+            updates=(("prev", "u"),),
         ),
         _kind(
             name="ZeroOrderHold",
@@ -173,8 +223,8 @@ BUILTIN: dict[str, BlockKind] = {
             params=(Port("initial"),),
             state_fields=("held: f32",),
             rate_transition=True,
-            output_body="self.held",
-            update_body="self.held = u;",
+            output_expr="held",
+            updates=(("held", "u"),),
         ),
         _kind(
             name="Integrator",
@@ -183,8 +233,8 @@ BUILTIN: dict[str, BlockKind] = {
             outputs=(Port("y"),),
             params=(Port("dt"), Port("initial")),
             state_fields=("acc: f32",),
-            output_body="self.acc",
-            update_body="self.acc += u * self.dt;",
+            output_expr="acc",
+            updates=(("acc", "acc + u * dt"),),
         ),
     )
 }

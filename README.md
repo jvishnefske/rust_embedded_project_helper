@@ -196,8 +196,20 @@ crates. That buys three things a distributed slice cannot:
   optimiser sees the whole graph. No `dyn`, no registry, no allocation. A test
   asserts the generated source contains neither `dyn ` nor `distributed_slice`.
 
-The cost is real: a block body is a Rust string Python cannot type-check. It is
-paid back by the compile oracle — a malformed body fails with a genuine rustc
+That cost used to be real: a block body was a Rust string Python could not
+type-check, so nothing could say in advance what a graph would compute. A
+block now states its arithmetic as an **expression in the model's own
+language**, and the same expression is rendered into Rust and evaluated by the
+interpreter — checked bit-for-bit on `f32` patterns across a graph with
+feedback, an integrator, saturation and two divided rates. Raw Rust bodies
+remain as an escape hatch, and a graph that uses one refuses to be evaluated
+rather than guessing.
+
+It also means a block can be contributed by somebody who does not write Rust,
+which for a catalogue meant to be extended by control engineers is the
+difference between "a project adds a row" and "a project adds a row of Rust".
+
+The escape hatch is still backed by the compile oracle — a malformed body fails with a genuine rustc
 diagnostic attached to the model that caused it, which is verified by a test
 that feeds in a deliberately broken block and asserts `E0425`.
 

@@ -313,3 +313,118 @@ def decimation(
         else:
             factors[block.id] = int(round(ratio))
     return factors, base, sort_findings(findings)
+
+
+class BlockRun:
+    """A block graph, executed in Python.
+
+    The point is not simulation for its own sake -- it is that a control law
+    generated into firmware can now be PREDICTED, and therefore checked, the
+    way a state machine already could. That was impossible while a block's
+    arithmetic was a Rust string; it is possible because the catalogue now
+    states its arithmetic as expressions in the model's own language, and the
+    same expression is what gets rendered.
+
+    The order below mirrors the generated `step()` exactly, and it has to:
+    stateful outputs are read first because they are last step's values,
+    combinational blocks run in Kahn order, updates happen last, and a block
+    running at a divided rate holds its output in between. Any divergence here
+    is a wrong prediction, which is worse than no prediction.
+    """
+
+    def __init__(self, graph: BlockGraph, kinds: dict[str, BlockKind]) -> None:
+        from model_based import expr
+
+        self.graph = graph
+        self.kinds = kinds
+        self.order = schedule(graph, kinds)
+        self.factors, self.base_rate, _ = decimation(graph, kinds)
+        self.blocks = graph.by_id()
+        self.tick = 0
+
+        opaque = [b for b in self.order if not kinds[b].symbolic]
+        if opaque:
+            raise GraphError(
+                "cannot evaluate a graph whose blocks are written as raw Rust: "
+                f"{', '.join(opaque)}. Give the kind a step_expr or output_expr "
+                "so the same arithmetic can be both generated and predicted."
+            )
+
+        self.state: dict[str, dict[str, float]] = {}
+        for block_id in self.order:
+            kind = kinds[block_id]
+            fields = {}
+            for field_name in kind.state_fields:
+                name = field_name.split(":")[0].strip()
+                # Seeded from a like-named parameter when there is one, exactly
+                # as the generated constructor does.
+                fields[name] = expr.single(float(
+                    self.blocks[block_id].params.get("initial", 0.0)
+                    if any(p.name == "initial" for p in kind.params) else 0.0
+                ))
+            self.state[block_id] = fields
+        self.held: dict[str, float] = {b: 0.0 for b in self.order}
+
+    def _env(self, block_id: str, inputs: dict[str, float]) -> dict[str, float]:
+        return {
+            **{p.name: float(v) for p, v in
+               ((p, self.blocks[block_id].params[p.name])
+                for p in self.kinds[block_id].params)},
+            **self.state[block_id],
+            **inputs,
+        }
+
+    def step(self, **model_inputs: float) -> dict[str, float]:
+        """One tick of the base clock. Returns the model's output ports."""
+        from model_based import expr
+
+        signals: dict[str, float] = {
+            str(Endpoint(None, name)): expr.single(float(value))
+            for name, value in model_inputs.items()
+        }
+        driven = {str(c.target): c.source for c in self.graph.connections}
+
+        def read(block_id: str, port: str) -> float:
+            source = driven[str(Endpoint(block_id, port))]
+            return signals[str(source)]
+
+        for block_id in self.order:
+            kind = self.kinds[block_id]
+            if not kind.stateful:
+                continue
+            value = expr.evaluate_source(
+                kind.output_expr, self._env(block_id, {}), precision="single")
+            signals[str(Endpoint(block_id, kind.outputs[0].name))] = float(value)
+
+        for block_id in self.order:
+            kind = self.kinds[block_id]
+            if kind.stateful:
+                continue
+            port = Endpoint(block_id, kind.outputs[0].name)
+            if self.factors[block_id] > 1 and self.tick % self.factors[block_id] != 0:
+                signals[str(port)] = self.held[block_id]
+                continue
+            inputs = {p.name: read(block_id, p.name) for p in kind.inputs}
+            value = float(expr.evaluate_source(
+                kind.step_expr, self._env(block_id, inputs), precision="single"))
+            self.held[block_id] = value
+            signals[str(port)] = value
+
+        for block_id in self.order:
+            kind = self.kinds[block_id]
+            if not kind.stateful:
+                continue
+            if self.factors[block_id] > 1 and self.tick % self.factors[block_id] != 0:
+                continue
+            inputs = {p.name: read(block_id, p.name) for p in kind.inputs}
+            environment = self._env(block_id, inputs)
+            updated = {
+                field: float(expr.evaluate_source(
+                    source, environment, precision="single"))
+                for field, source in kind.updates
+            }
+            self.state[block_id].update(updated)
+
+        self.tick += 1
+        return {name: signals[str(driven[str(Endpoint(None, name))])]
+                for name in self.graph.outputs}

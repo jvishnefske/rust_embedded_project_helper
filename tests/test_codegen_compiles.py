@@ -8,6 +8,7 @@ one is not on PATH so the suite still runs anywhere.
 
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -194,3 +195,104 @@ fn the_fast_branch_runs_every_tick() {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def mixed_graph() -> BlockGraph:
+    """Feedback, state, saturation and two divided rates in one graph."""
+    return BlockGraph(
+        name="mixed", inputs=["sp", "meas"], outputs=["cmd"],
+        blocks=[
+            BlockInstance("err", "Sub"),
+            BlockInstance("kp", "Gain", {"k": 0.3}),
+            BlockInstance("integ", "Integrator", {"dt": 0.1, "initial": 0.0}),
+            BlockInstance("ki", "Gain", {"k": 0.05}),
+            BlockInstance("slow", "Gain", {"k": 1.0}, rate_hz=10),
+            BlockInstance("hold", "ZeroOrderHold", {"initial": 0.0}, rate_hz=50),
+            BlockInstance("sum", "Sum"),
+            BlockInstance("sat", "Saturate", {"lo": -2.0, "hi": 2.0}),
+        ],
+        connections=[
+            conn(None, "sp", "err", "a"), conn(None, "meas", "err", "b"),
+            conn("err", "y", "kp", "u"), conn("err", "y", "integ", "u"),
+            conn("integ", "y", "ki", "u"), conn("ki", "y", "slow", "u"),
+            conn("slow", "y", "hold", "u"), conn("kp", "y", "sum", "a"),
+            conn("hold", "y", "sum", "b"), conn("sum", "y", "sat", "u"),
+            conn("sat", "y", None, "cmd"),
+        ],
+    )
+
+
+class TestBlocksArePredictable(unittest.TestCase):
+    """A control law can now be predicted, not only compiled.
+
+    While a block's arithmetic was a Rust string, nothing could say in advance
+    what a graph would compute -- so a control law generated into firmware
+    could not be checked against the model the way a state machine could. The
+    catalogue now states its arithmetic as expressions, and the SAME expression
+    is rendered into Rust and evaluated here.
+    """
+
+    def test_every_builtin_states_its_arithmetic_symbolically(self):
+        for name, kind in catalogue().items():
+            with self.subTest(name):
+                self.assertTrue(kind.symbolic,
+                                f"{name} is raw Rust and cannot be predicted")
+
+    def test_a_graph_of_raw_rust_blocks_refuses_to_be_evaluated(self):
+        """The escape hatch still exists, and says what it costs."""
+        from model_based.blocks import BlockKind, Port
+        from model_based.graph import BlockRun, GraphError, resolve
+
+        opaque = BlockKind(name="Opaque", inputs=(Port("u"),), outputs=(Port("y"),),
+                           step_body="u * 2.0")
+        graph = BlockGraph(name="o", inputs=["x"], outputs=["y"],
+                           blocks=[BlockInstance("b", "Opaque")],
+                           connections=[conn(None, "x", "b", "u"),
+                                        conn("b", "y", None, "y")])
+        kinds = resolve(graph, {"Opaque": opaque})
+        with self.assertRaises(GraphError) as caught:
+            BlockRun(graph, kinds)
+        self.assertIn("raw Rust", str(caught.exception))
+
+    @unittest.skipIf(CARGO is None, "cargo not on PATH")
+    def test_the_interpreter_and_the_generated_rust_agree_bit_for_bit(self):
+        """Compared on f32 bit patterns, not on printed decimals.
+
+        A prediction that is nearly right is worse than none: it would let a
+        real divergence hide inside a rounding difference.
+        """
+        from model_based.graph import BlockRun, resolve
+
+        graph = mixed_graph()
+        harness = '''
+use mixed::Model;
+#[test]
+fn print_trace() {
+    let mut m = Model::new();
+    for i in 0..30 {
+        let sp = if i < 15 { 1.0 } else { -0.5 };
+        println!("BITS {:08x}", m.step(sp, 0.0).to_bits());
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_project(graph, catalogue(), tmp)
+            (root / "tests").mkdir()
+            (root / "tests" / "trace.rs").write_text(harness, encoding="utf-8")
+            proc = subprocess.run([CARGO, "test", "--offline", "--", "--nocapture"],
+                                  cwd=root, capture_output=True, text=True, timeout=600)
+            self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        rust = [line.split()[1] for line in proc.stdout.splitlines()
+                if line.startswith("BITS ")]
+        self.assertEqual(len(rust), 30, proc.stdout[-500:])
+
+        run = BlockRun(graph, resolve(graph, catalogue()))
+
+        def f32_bits(value: float) -> str:
+            return f"{struct.unpack('<I', struct.pack('<f', value))[0]:08x}"
+
+        predicted = [
+            f32_bits(run.step(sp=(1.0 if i < 15 else -0.5), meas=0.0)["cmd"])
+            for i in range(30)
+        ]
+        self.assertEqual(predicted, rust)

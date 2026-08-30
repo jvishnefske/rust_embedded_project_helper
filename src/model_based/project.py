@@ -190,6 +190,14 @@ def validate_document(
             findings += _prefixed("blocks", rates(document.blocks, kinds)[1])
         except (BlockError, GraphError) as exc:
             findings.append(Finding("ERROR", "bad-graph", "blocks", str(exc)))
+    if (document.blocks is not None and document.blocks.blocks
+            and document.device is not None):
+        findings.append(Finding(
+            "WARNING", "blocks-not-executed", "blocks",
+            "the document has both a block graph and a device, and nothing on "
+            "the device runs the graph: it is generated into the firmware and "
+            "never called. The machine runs; the control law does not.",
+        ))
     if document.device is not None:
         findings += _prefixed(
             "device",
