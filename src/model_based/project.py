@@ -152,6 +152,7 @@ def _prefixed(domain: str, findings: list[Finding]) -> list[Finding]:
 def validate_document(
     document: SystemDocument,
     transport_catalogue: dict[str, Transport] | None = None,
+    blocks: dict[str, BlockKind] | None = None,
 ) -> list[Finding]:
     """Every finding from every half, in one deterministically sorted list.
 
@@ -248,7 +249,10 @@ def generate_sources(
     blocks: dict[str, BlockKind] | None = None,
 ) -> dict[str, str]:
     """The whole crate, as path -> contents. Deterministic for one document."""
-    errors = [f for f in validate_document(document, transport_catalogue) if f.severity == "ERROR"]
+    errors = [
+        f for f in validate_document(document, transport_catalogue, blocks)
+        if f.severity == "ERROR"
+    ]
     if errors:
         raise ValueError(
             "cannot generate from a document with errors:\n"

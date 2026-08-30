@@ -61,6 +61,11 @@ class BlockKind:
     outputs: tuple[Port, ...] = ()
     params: tuple[Port, ...] = ()
     state_fields: tuple[str, ...] = ()
+    #: True for a block that is ALLOWED to have a different rate on each side.
+    #: Every other block runs in one time domain, and wiring two rates into one
+    #: is an error; this is the sanctioned way across, and it is a block rather
+    #: than an implicit conversion so that the crossing appears in the diagram.
+    rate_transition: bool = False
     step_body: str | None = None
     output_body: str | None = None
     update_body: str | None = None
@@ -159,6 +164,17 @@ BUILTIN: dict[str, BlockKind] = {
             state_fields=("prev: f32",),
             output_body="self.prev",
             update_body="self.prev = u;",
+        ),
+        _kind(
+            name="ZeroOrderHold",
+            doc="crosses time domains: holds its input until its own rate ticks",
+            inputs=(Port("u"),),
+            outputs=(Port("y"),),
+            params=(Port("initial"),),
+            state_fields=("held: f32",),
+            rate_transition=True,
+            output_body="self.held",
+            update_body="self.held = u;",
         ),
         _kind(
             name="Integrator",

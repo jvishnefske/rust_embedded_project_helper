@@ -888,9 +888,59 @@ Refused at generation rather than reported, on the same reasoning as an
 algebraic loop: the alternative is a plausible wrong answer. A model that
 declares no rates is unaffected — silence is not a contradiction.
 
-Still absent, and honestly so: there is no rate-transition block, no task
-partitioning, and no multi-rate schedule. The check tells you the model needs
-splitting; it does not split it.
+### Time-triggered, event-triggered, and the boundary between them
+
+**Both paradigms are here, and until now neither could reach the other.**
+
+A block diagram is *time-triggered*: `step()` runs the whole schedule, and
+nothing in it responds to an event. A state machine is *event-triggered*:
+`dispatch(event)` is the only entry point, and nothing is evaluated between
+events. They generate as separate modules of one crate — `blocks.rs` and
+`hatch.rs` — and neither mentions the other.
+
+**Between time domains: an explicit crossing, and a divided clock.**
+
+The schedule now keeps one clock, the fastest rate in the model, and a block
+declared slower runs on every Nth tick of it. Blocks are still one ordered
+straight-line schedule, so the optimiser still sees the whole graph; what
+changes is that a slow block's output is *held* in a field between its runs
+rather than recomputed:
+
+```rust
+pub struct Model {
+    b_setpoint: Gain,
+    /// Ticks of the base clock, for the divided rates below.
+    tick: u32,
+    /// `setpoint` runs every 10 ticks; between them its output is held.
+    h_setpoint: f32,
+}
+
+/// One tick of the base clock (100 Hz).
+pub fn step(&mut self, in_fast: f32, in_slow: f32) -> f32 {
+    if self.tick % 10 == 0 {
+        self.h_setpoint = self.b_setpoint.step(in_slow);
+    }
+    let s_setpoint_y = self.h_setpoint;
+    ...
+```
+
+Crossing a domain needs a `ZeroOrderHold`, which is the only block permitted a
+different rate on each side. It is a block rather than an implicit conversion
+so that the crossing is visible in the diagram — wiring two rates straight into
+a `Sub` is still the error from the previous section. Rates must divide the
+base evenly: 100 Hz and 30 Hz cannot share a tick, and nothing here will round
+one of them for you.
+
+A model that declares no rates generates exactly as before, with no clock and
+no held fields. There is a test asserting that, because a feature that changes
+the output of models that do not use it is not a feature.
+
+**Between time and event: not built.** A block diagram cannot raise an event
+into a machine, and a machine cannot enable a subsystem or supply a signal to
+one. That is the significant remaining gap, and it is a metamodel decision with
+several defensible answers — an event-emitting block kind, a machine that
+exposes its state as a signal, a machine that gates a subsystem — so it is
+written down here rather than guessed at.
 
 ## Status (MBSE core)
 

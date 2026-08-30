@@ -145,3 +145,38 @@ class TestGeneration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDocumentWithBlocks(unittest.TestCase):
+    """A document carrying a block diagram as well as the rest.
+
+    This class exists because it did not, and a reference to an undefined name
+    in the block branch of `validate_document` therefore shipped: every test
+    document had no `blocks` section, so the branch was never taken.
+    """
+
+    def document(self):
+        path = Path(__file__).resolve().parents[1] / "example-model.json"
+        document = example()
+        document.blocks = document_from_dict(
+            {"blocks": json.loads(path.read_text(encoding="utf-8"))}
+        ).blocks
+        return document
+
+    def test_a_document_with_blocks_validates(self):
+        findings = validate_document(self.document())
+        self.assertEqual([f for f in findings if f.severity == "ERROR"], [])
+
+    def test_the_block_diagram_becomes_its_own_module(self):
+        sources = generate_sources(self.document())
+        self.assertIn("src/blocks.rs", sources)
+        self.assertIn("pub mod blocks;", sources["src/lib.rs"])
+
+    def test_a_rate_contradiction_in_the_blocks_is_reported(self):
+        document = self.document()
+        from model_based.graph import BlockInstance
+
+        document.blocks.blocks[1] = BlockInstance("kp", "Gain", {"k": 2.5}, rate_hz=100)
+        document.blocks.blocks[3] = BlockInstance("ki", "Gain", {"k": 0.4}, rate_hz=10)
+        codes = [f.code for f in validate_document(document)]
+        self.assertIn("rate-mismatch", codes)

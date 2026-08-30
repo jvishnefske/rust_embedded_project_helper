@@ -226,6 +226,19 @@ def rates(
 
     resolved: dict[str, float | None] = {}
     for block_id in schedule(graph, kinds):
+        if kinds[block_id].rate_transition:
+            # The one block permitted two rates. It does not inherit: crossing
+            # is its whole purpose, and a crossing that guessed its output rate
+            # from its input would not be a crossing.
+            own = declared.get(block_id)
+            if own is None:
+                findings.append(Finding(
+                    "ERROR", "undeclared-transition", block_id,
+                    f"{kinds[block_id].name} crosses time domains, so it has to "
+                    "say which one it runs in; give it a rate_hz",
+                ))
+            resolved[block_id] = own
+            continue
         upstream: dict[float, list[str]] = {}
         for source_id, port in sources[block_id]:
             rate = resolved.get(source_id)
@@ -255,12 +268,48 @@ def rates(
             ))
         resolved[block_id] = own if own is not None else inherited
 
-    stated = {rate for rate in resolved.values() if rate is not None}
-    if len(stated) > 1 and not any(f.code == "rate-mismatch" for f in findings):
-        findings.append(Finding(
-            "WARNING", "multi-rate-model", graph.name,
-            f"blocks run at {', '.join(f'{r:g}' for r in sorted(stated))} Hz, but "
-            "the generated schedule has one rate; nothing here resamples between "
-            "them",
-        ))
     return resolved, sort_findings(findings)
+
+
+def decimation(
+    graph: BlockGraph, kinds: dict[str, BlockKind]
+) -> tuple[dict[str, int], float | None, list["Finding"]]:
+    """How many base steps pass between runs of each block.
+
+    The generated schedule keeps one clock -- the fastest rate in the model --
+    and a block declared slower than that runs on every Nth tick of it. So a
+    model is multi-rate in its execution while staying a single ordered
+    schedule, which is what keeps the generated code straight-line and the
+    whole graph visible to the optimiser.
+
+    Every rate must divide the base evenly. 100 Hz and 30 Hz cannot share a
+    clock without one of them drifting, and a generator that rounded would be
+    choosing which signal to corrupt.
+    """
+    from model_based.findings import Finding, sort_findings
+
+    resolved, findings = rates(graph, kinds)
+    stated = [r for r in resolved.values() if r is not None]
+    if not stated:
+        return {b.id: 1 for b in graph.blocks}, None, findings
+
+    base = max(stated)
+    factors: dict[str, int] = {}
+    for block in graph.blocks:
+        rate = resolved.get(block.id)
+        if rate is None:
+            factors[block.id] = 1
+            continue
+        ratio = base / rate
+        if abs(ratio - round(ratio)) > 1e-9:
+            findings.append(Finding(
+                "ERROR", "rate-not-divisible", block.id,
+                f"{rate:g} Hz does not divide the model's {base:g} Hz base rate "
+                f"evenly ({ratio:.4f} steps). Two clocks that do not share a "
+                "tick cannot share a schedule; nothing here will round one of "
+                "them for you.",
+            ))
+            factors[block.id] = 1
+        else:
+            factors[block.id] = int(round(ratio))
+    return factors, base, sort_findings(findings)
