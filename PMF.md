@@ -596,3 +596,62 @@ dispatch, assert the state changed.
 - Is `f32` everywhere the next real blocker? A relay is a bool and a counter is
   an integer, and channels are already typed while blocks are not. I left this
   because the seam mattered more, not because it is fine.
+
+---
+
+## Iteration 11 — became the user, and the tool broke in the first hour
+
+**I stopped guessing and built a second model.** I had flagged `f32`-everywhere
+as the next blocker, so I measured it first: a `u32` past 2^24 does lose
+precision at the device boundary, but the Python oracle rounds bare variables
+to `f32` too, so the model and the device still agree. Silent truncation, not a
+divergence — narrower than I had assumed, and not obviously the biggest thing.
+
+So instead of picking a feature I did the honest test: wrote a thermostat from
+scratch, using only the vocabulary the editor offers, as an outsider would.
+Every worked example, generated crate and end-to-end run in ten iterations had
+been the same hatch document, and a tool fitted to one model fails in a way
+where every test still passes.
+
+**It broke in about ten minutes**, and on something I shipped three iterations
+ago. A machine input names the graph's declared output (`filtered`). A check
+watching the same signal had to name `err` — the block that happened to feed
+it — because the model's declared outputs did not appear in a trace **at all**.
+Two names for one thing, and the one the author wrote down was the one that
+did not work.
+
+The confusion is not the cost. The cost is that a requirement written against a
+block id keeps passing after the output is rewired to come from somewhere else:
+still watching the old block, still green. I rewired the hatch's `command` to
+come from the unsaturated sum instead of the limiter — precisely the mistake an
+actuator-range requirement exists to catch — and confirmed the old naming could
+not see it and the new one does. A block sharing a name with an output is now
+refused outright, because every mention of it would be ambiguous.
+
+The scope defaults to the model's interface now too, rather than to whichever
+blocks happen to terminate it.
+
+**What the exercise found that I have not fixed.**
+- **Checks cannot say anything about states.** "The heater never chatters" is a
+  statement about a state machine, and checks run only over block-graph traces.
+  The thermostat's requirements are written about its conditioned error
+  instead: honest, and not the requirement anyone would have wanted. This is
+  now the most obvious hole in the verification story.
+- **No units.** My first thermostat compared an error signal near zero against
+  an absolute 20 °C. It validated with zero findings and latched on
+  permanently. Nothing in the tool could have caught it, and a units-carrying
+  signal type would have.
+- The `f32` boundary still truncates a large `u32` silently. Consistent between
+  model and device, so nothing is *wrong* — but nothing says so either.
+
+**Kept.** `examples/thermostat.json` ships, with a test asserting it is not a
+copy of the hatch and that its hysteresis is actually reachable — a supervisor
+that never switched state would have passed everything else.
+
+**What I want falsified by a real user.**
+- Would they reach for a state check first, or a signal check? I have built
+  only the second, and my own second model wanted the first.
+- Does "a check names the interface, blocks are for reaching inside" match how
+  they think about requirements, or do they expect to point at anything?
+- Two models is still two models I wrote. The next real evidence has to come
+  from someone modelling a system I have not seen.

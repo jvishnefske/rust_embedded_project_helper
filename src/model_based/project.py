@@ -240,6 +240,17 @@ def validate_document(
     # An input has to come from somewhere. A machine reading a name no graph
     # produces would compile, read zero forever, and take whichever branch
     # zero happens to select.
+    if document.blocks is not None:
+        from model_based.graph import name_clashes
+
+        for clash in name_clashes(document.blocks):
+            findings.append(Finding(
+                "ERROR", "output-shadows-block", f"blocks:{clash}",
+                "a block and a model output share this name, so a check or a "
+                "machine reading it could mean either -- and they are only the "
+                "same value until somebody rewires the output",
+            ))
+
     graph_outputs = set(document.blocks.outputs) if document.blocks else set()
     for machine in document.machines:
         for name in machine.inputs:

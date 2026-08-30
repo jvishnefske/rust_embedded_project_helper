@@ -1822,10 +1822,10 @@ function stimulusOf(scenario) {
    response without a legend full of intermediate signals nobody asked
    about; everything else is one click away in the legend. */
 function defaultShow(graph) {
-  const producers = graph.connections
-    .filter((conn) => !conn.target.block && conn.source.block)
-    .map((conn) => conn.source.block);
-  return [...graph.inputs.map((name) => `in:${name}`), ...producers];
+  // The model's own interface: what it is given and what it produces, under
+  // the names it declared. The blocks between are implementation, one click
+  // away in the legend.
+  return [...graph.inputs.map((name) => `in:${name}`), ...(graph.outputs || [])];
 }
 
 let traceKey = null;

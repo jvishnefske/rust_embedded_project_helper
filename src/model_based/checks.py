@@ -326,8 +326,11 @@ def validate_checks(
 
     if graph is not None:
         for check in checks:
+            # A check may watch the model's own outputs -- which is what a
+            # requirement is usually about -- or reach inside for a block.
             reachable = ({f"in:{name}" for name in graph.inputs}
-                         | {b.id for b in graph.blocks})
+                         | {b.id for b in graph.blocks}
+                         | set(graph.outputs))
             if reachable and check.signal not in reachable:
                 findings.append(Finding(
                     "ERROR", "unknown-signal", check.id,

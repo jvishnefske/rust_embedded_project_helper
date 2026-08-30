@@ -82,6 +82,18 @@ class BlockGraph:
         return seen
 
 
+def name_clashes(graph: BlockGraph) -> list[str]:
+    """Names that would mean two things in a trace.
+
+    A block and a model output sharing a name makes every mention of it
+    ambiguous: a check, a machine input or a legend entry could be either the
+    block's value or the model's, and they are only the same until somebody
+    rewires the output.
+    """
+    ids = {b.id for b in graph.blocks}
+    return sorted(ids & set(graph.outputs))
+
+
 def resolve(graph: BlockGraph, catalogue: dict[str, BlockKind]) -> dict[str, BlockKind]:
     """Checks every reference and arity up front, so codegen cannot fail late."""
     blocks = graph.by_id()
@@ -467,6 +479,15 @@ class BlockRun:
             **{block_id: signals[str(Endpoint(
                 block_id, self.kinds[block_id].outputs[0].name))]
                for block_id in self.order},
+            # The model's own outputs, under the names it declared. Without
+            # these the only way to watch what a graph produces is to name the
+            # block that currently happens to feed it -- so a requirement
+            # would be written against an implementation detail, and rewiring
+            # the output would leave the check quietly watching the old block
+            # and reporting that the requirement still holds.
+            **{name: signals[str(driven[str(Endpoint(None, name))])]
+               for name in self.graph.outputs
+               if str(Endpoint(None, name)) in driven},
         }
         return {name: signals[str(driven[str(Endpoint(None, name))])]
                 for name in self.graph.outputs}

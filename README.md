@@ -492,6 +492,25 @@ mbsys check doc.json                     # 0 if every requirement is met
 mbsys check doc.json --scenario step-up  # just one of them
 ```
 
+#### A check watches the interface, not the wiring
+
+`signal` names one of the model's **declared outputs** — or, if you want to
+reach inside, a block id. The distinction matters more than it sounds:
+
+```json
+{ "signal": "command", "expect": "fabs(x) <= 1.0" }   // the model's output
+{ "signal": "sat",     "expect": "fabs(x) <= 1.0" }   // the block feeding it
+```
+
+Today those are the same signal. Rewire `command` to come from the unsaturated
+sum instead of the limiter — a plausible mistake, and exactly the one an
+actuator-range requirement exists to catch — and the second check is still
+watching the limiter, still passing, still reporting the requirement holds.
+
+A block and a model output sharing a name is refused for the same reason: every
+mention of it would be ambiguous, and they are only the same value until
+somebody rewires the output.
+
 #### Why one scenario is not verification
 
 A requirement is almost never a claim about one run. "The commanded value
@@ -1234,6 +1253,29 @@ one. That is the significant remaining gap, and it is a metamodel decision with
 several defensible answers — an event-emitting block kind, a machine that
 exposes its state as a signal, a machine that gates a subsystem — so it is
 written down here rather than guessed at.
+
+## A second model
+
+`examples/thermostat.json` is deliberately not the hatch: a different chip
+(`esp32c3`), a graph whose output feeds the supervisor's guards directly
+rather than a telemetry field, hysteresis instead of travel, and ramps instead
+of steps.
+
+```sh
+mbsys validate examples/thermostat.json   # 0 errors, 0 warnings
+mbsys check    examples/thermostat.json   # 3/3 across 2 scenarios
+```
+
+It exists because a tool that only works on the model it was developed against
+is a demo, and the way that failure hides is that every test passes. Writing
+it as an outsider found a real defect in the first hour: a check could not
+name a declared output at all — the section above is the fix.
+
+It also found something the tool still cannot do. "The heater never chatters"
+is a statement about **states**, and checks only run over block-graph traces,
+so a requirement about a state machine has nothing to attach to. The
+thermostat's requirements are written about its conditioned error instead,
+which is honest but is not the requirement anyone would have wanted to write.
 
 ## Deploying it as a web service
 

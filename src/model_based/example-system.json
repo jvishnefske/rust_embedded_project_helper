@@ -14,13 +14,13 @@
     {
       "id": "within-actuator-range",
       "verifies": "REQ-COMMAND-LIMIT",
-      "signal": "sat",
+      "signal": "command",
       "expect": "fabs(x) <= 1.0"
     },
     {
       "id": "responds-to-a-step",
       "verifies": "REQ-STEP-RESPONSE",
-      "signal": "sat",
+      "signal": "command",
       "start": 0.07,
       "expect": "x > 0.0",
       "scenarios": [

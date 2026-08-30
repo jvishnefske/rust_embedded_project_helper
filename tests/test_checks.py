@@ -328,3 +328,74 @@ class TestOneBadScenarioDoesNotHideTheRest(unittest.TestCase):
         self.assertEqual(result.by_scenario["broken"], [])
         self.assertTrue(all(r.ok for r in result.by_scenario["step-up"]),
                         "the good scenario still produced its verdicts")
+
+
+class TestACheckWatchesTheInterfaceNotTheWiring(unittest.TestCase):
+    """Found by building a second model and hitting it.
+
+    A trace used to name a block's output by the block's id and not offer the
+    model's declared outputs at all. So a machine input said `command` -- the
+    output -- while a check watching the same signal had to say `sat`, the
+    block that happened to feed it. Two names for one thing, and the one the
+    author declared was the one that did not work.
+
+    The cost is not the confusion. It is that a requirement written against a
+    block id keeps passing after the output is rewired to come from somewhere
+    else, still watching the old block, still reporting that the requirement
+    holds.
+    """
+
+    def document(self):
+        return document_from_dict(json.loads(EXAMPLE.read_text()))
+
+    def test_a_declared_output_is_addressable(self):
+        from model_based.simulate import run_scenario
+
+        document = self.document()
+        trace = run_scenario(document.blocks, document.scenarios[0])
+        self.assertIn("command", trace.series)
+        self.assertIn("sat", trace.series, "the blocks stay reachable too")
+        self.assertEqual(trace.series["command"], trace.series["sat"],
+                         "today they are the same signal")
+
+    def test_rewiring_the_output_moves_the_check_with_it(self):
+        """The case the old naming could not see.
+
+        Point `command` at the unsaturated sum instead of the limiter -- a
+        plausible mistake, and exactly the one the actuator-range requirement
+        exists to catch. A check watching `sat` would still be watching the
+        limiter and would still pass.
+        """
+        from model_based.checks import verify
+        from model_based.simulate import run_scenario
+
+        raw = json.loads(EXAMPLE.read_text())
+        for connection in raw["blocks"]["connections"]:
+            if connection["target"]["block"] is None:
+                connection["source"]["block"] = "sum"
+        rewired = document_from_dict(raw)
+
+        trace = run_scenario(rewired.blocks, rewired.scenarios[0])
+        self.assertNotEqual(trace.series["command"], trace.series["sat"],
+                            "the premise: the output no longer comes from sat")
+        self.assertTrue(all(abs(v) <= 1.0 for v in trace.series["sat"]),
+                        "the limiter itself is still within range...")
+        self.assertGreater(max(trace.series["command"]), 1.0,
+                           "...while the model's output is not")
+
+        result = verify(rewired.blocks, rewired.scenarios, rewired.checks)
+        self.assertFalse(result.ok, "the requirement is broken and was not caught")
+        self.assertIn("within-actuator-range",
+                      [r.id for _, r in result.failures])
+
+    def test_a_block_sharing_a_name_with_an_output_is_refused(self):
+        """Otherwise every mention of it means two things."""
+        from model_based.project import validate_document
+
+        raw = json.loads(EXAMPLE.read_text())
+        raw["blocks"]["outputs"] = ["sat"]
+        for connection in raw["blocks"]["connections"]:
+            if connection["target"]["block"] is None:
+                connection["target"]["port"] = "sat"
+        findings = validate_document(document_from_dict(raw))
+        self.assertIn("output-shadows-block", [f.code for f in findings])

@@ -1,0 +1,276 @@
+{
+  "name": "thermostat",
+  "requirements": [
+    {
+      "id": "REQ-TRACKS",
+      "text": "The conditioned error reaches zero within 0.6 s of the reading crossing the setpoint, so the supervisor is never acting on a stale difference."
+    },
+    {
+      "id": "REQ-BOUNDED",
+      "text": "The conditioned error never leaves the range the supervisor's guards are written for, plus or minus ten degrees."
+    }
+  ],
+  "checks": [
+    {
+      "id": "error-reaches-zero",
+      "verifies": "REQ-TRACKS",
+      "signal": "filtered",
+      "start": 0.55,
+      "expect": "x >= 0.0",
+      "scenarios": [
+        "warming"
+      ]
+    },
+    {
+      "id": "error-stays-bounded",
+      "verifies": "REQ-BOUNDED",
+      "signal": "filtered",
+      "expect": "fabs(x) <= 10.0"
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "warming",
+      "stimulus": {
+        "reading": "18.0 + 4.0 * t",
+        "setpoint": "20.0"
+      },
+      "steps": 50,
+      "dt": 0.05
+    },
+    {
+      "id": "cooling",
+      "doc": "the same ramp downwards: the guards have two sides",
+      "stimulus": {
+        "reading": "22.0 - 4.0 * t",
+        "setpoint": "20.0"
+      },
+      "steps": 50,
+      "dt": 0.05
+    }
+  ],
+  "equations": [],
+  "machines": [
+    {
+      "name": "thermostat",
+      "initial": "idle",
+      "states": [
+        {
+          "name": "idle"
+        },
+        {
+          "name": "heating"
+        }
+      ],
+      "events": [
+        {
+          "name": "sample"
+        }
+      ],
+      "variables": [
+        {
+          "name": "deadband",
+          "initial": 1.0,
+          "doc": "degrees either side of the setpoint before switching"
+        }
+      ],
+      "inputs": [
+        "filtered"
+      ],
+      "transitions": [
+        {
+          "state": "idle",
+          "event": "sample",
+          "target": "heating",
+          "guard": "filtered < 0.0 - deadband"
+        },
+        {
+          "state": "heating",
+          "event": "sample",
+          "target": "idle",
+          "guard": "filtered > deadband"
+        },
+        {
+          "state": "idle",
+          "event": "sample",
+          "target": "idle",
+          "internal": true,
+          "doc": "a sample that changes nothing still arrived"
+        },
+        {
+          "state": "heating",
+          "event": "sample",
+          "target": "heating",
+          "internal": true,
+          "doc": "a sample that changes nothing still arrived"
+        }
+      ]
+    }
+  ],
+  "channels": {
+    "name": "bus",
+    "types": [
+      {
+        "name": "Sample",
+        "fields": [
+          {
+            "name": "reading",
+            "ty": "f32",
+            "count": 1
+          },
+          {
+            "name": "setpoint",
+            "ty": "f32",
+            "count": 1
+          }
+        ]
+      },
+      {
+        "name": "Status",
+        "fields": [
+          {
+            "name": "state",
+            "ty": "u8",
+            "count": 1
+          },
+          {
+            "name": "heating",
+            "ty": "bool",
+            "count": 1
+          }
+        ]
+      }
+    ],
+    "channels": [
+      {
+        "name": "room.sample",
+        "type": "Sample",
+        "transport": "uart",
+        "config": {
+          "baud": 115200
+        },
+        "rate_hz": 20
+      },
+      {
+        "name": "room.status",
+        "type": "Status",
+        "transport": "uart",
+        "config": {
+          "baud": 115200
+        },
+        "rate_hz": 20
+      }
+    ],
+    "nodes": [
+      {
+        "name": "board",
+        "publishes": [
+          "room.status"
+        ],
+        "subscribes": [
+          "room.sample"
+        ]
+      },
+      {
+        "name": "room",
+        "publishes": [
+          "room.sample"
+        ],
+        "subscribes": [
+          "room.status"
+        ]
+      }
+    ]
+  },
+  "blocks": {
+    "name": "conditioning",
+    "inputs": [
+      "reading",
+      "setpoint"
+    ],
+    "outputs": [
+      "filtered"
+    ],
+    "blocks": [
+      {
+        "id": "lag",
+        "kind": "Gain",
+        "params": {
+          "k": 1.0
+        }
+      },
+      {
+        "id": "err",
+        "kind": "Sub"
+      }
+    ],
+    "connections": [
+      {
+        "source": {
+          "block": null,
+          "port": "reading"
+        },
+        "target": {
+          "block": "lag",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "lag",
+          "port": "y"
+        },
+        "target": {
+          "block": "err",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": null,
+          "port": "setpoint"
+        },
+        "target": {
+          "block": "err",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "err",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "filtered"
+        }
+      }
+    ]
+  },
+  "device": {
+    "machine": "thermostat",
+    "chip": "esp32c3",
+    "inputs": [
+      {
+        "channel": "room.sample",
+        "event": "sample",
+        "when": "reading > -273.15",
+        "doc": "every sample ticks the loop"
+      }
+    ],
+    "compute": {
+      "on": "sample",
+      "inputs": {
+        "reading": "reading",
+        "setpoint": "setpoint"
+      }
+    },
+    "telemetry": {
+      "channel": "room.status",
+      "fields": {
+        "state": "state",
+        "heating": "state"
+      }
+    }
+  }
+}

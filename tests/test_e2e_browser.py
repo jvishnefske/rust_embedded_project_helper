@@ -475,9 +475,11 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         meant flashing a part -- a long way round for "is the sign right".
         """
         page = self.open_blocks()
+        # The model's interface, under the names it declared -- not the block
+        # that currently happens to feed the output.
         self.assertEqual(sorted(self.scope(page)),
-                         ["in:measured", "in:setpoint", "sat"])
-        trace = page.evaluate("() => state.trace.series.sat")
+                         ["command", "in:measured", "in:setpoint"])
+        trace = page.evaluate("() => state.trace.series.command")
         self.assertEqual(trace[0], 0.0)
         self.assertGreater(trace[-1], trace[10], "the integrator never accumulated")
         self.assertEqual(self.errors, [])
@@ -506,17 +508,17 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         # and a saturated response is not linear, so it would not double.
         row.locator("input").fill("t < 0.05 ? 0.0 : 0.02")
         page.wait_for_function(
-            "() => state.trace && Math.max(...state.trace.series.sat) < 0.5",
+            "() => state.trace && Math.max(...state.trace.series.command) < 0.5",
             timeout=15_000)
-        before = page.evaluate("() => Math.max(...state.trace.series.sat)")
+        before = page.evaluate("() => Math.max(...state.trace.series.command)")
         before_labels = self.axis_labels(page)
 
         row.locator("input").fill("t < 0.05 ? 0.0 : 0.04")
         page.wait_for_function(
-            "() => Math.max(...state.trace.series.sat) > %r" % (before * 1.5),
+            "() => Math.max(...state.trace.series.command) > %r" % (before * 1.5),
             timeout=15_000)
 
-        after = page.evaluate("() => Math.max(...state.trace.series.sat)")
+        after = page.evaluate("() => Math.max(...state.trace.series.command)")
         self.assertAlmostEqual(after, before * 2, places=3,
                                msg="doubling the step should double the response")
         self.assertNotEqual(self.axis_labels(page), before_labels,
