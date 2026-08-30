@@ -703,3 +703,151 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         self.assertIn("nonesuch", warning)
         self.assertIn("read zero forever", warning)
         page.close()
+
+    BIG_CHAINS, BIG_LINKS = 12, 5
+
+    def big_document(self):
+        """A plausible mid-size model: parallel conditioning chains into a mixer.
+
+        Every model in this project is eight blocks or fewer. A tool that
+        becomes unusable at real size is a demo, and the way that failure
+        hides is that every test on the small models passes.
+        """
+        blocks, connections = [], []
+        for chain in range(self.BIG_CHAINS):
+            previous = None
+            for link in range(self.BIG_LINKS):
+                bid = f"c{chain}_b{link}"
+                stateful = link == 2
+                blocks.append({
+                    "id": bid,
+                    "kind": "Integrator" if stateful else "Gain",
+                    "params": ({"dt": 0.01, "initial": 0.0} if stateful
+                               else {"k": 1.0 + chain * 0.1}),
+                })
+                connections.append({
+                    "source": ({"block": None, "port": f"u{chain}"} if previous is None
+                               else {"block": previous, "port": "y"}),
+                    "target": {"block": bid, "port": "u"},
+                })
+                previous = bid
+            connections.append({
+                "source": {"block": previous, "port": "y"},
+                "target": ({"block": "mix", "port": "a" if chain == 0 else "b"}
+                           if chain < 2 else {"block": f"sum{chain}", "port": "b"}),
+            })
+        blocks.append({"id": "mix", "kind": "Sum"})
+        previous = "mix"
+        for chain in range(2, self.BIG_CHAINS):
+            blocks.append({"id": f"sum{chain}", "kind": "Sum"})
+            connections.append({"source": {"block": previous, "port": "y"},
+                                "target": {"block": f"sum{chain}", "port": "a"}})
+            previous = f"sum{chain}"
+        connections.append({"source": {"block": previous, "port": "y"},
+                            "target": {"block": None, "port": "total"}})
+        return {
+            "name": "big", "equations": [], "machines": [],
+            "blocks": {"name": "big",
+                       "inputs": [f"u{c}" for c in range(self.BIG_CHAINS)],
+                       "outputs": ["total"], "blocks": blocks,
+                       "connections": connections},
+            "scenarios": [{"id": "all-on", "steps": 60, "dt": 0.01,
+                           "stimulus": {f"u{c}": "1.0"
+                                        for c in range(self.BIG_CHAINS)}}],
+        }
+
+    def open_big(self):
+        page = self.browser.new_page(viewport={"width": 1400, "height": 1100})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.on("console",
+                lambda m: self.errors.append(m.text) if m.type == "error" else None)
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.evaluate("(d) => { state.doc = d; state.tab = 'blocks'; render(); }",
+                      self.big_document())
+        page.wait_for_selector(".diagram svg", timeout=30_000)
+        page.wait_for_selector("ol.schedule li", timeout=30_000)
+        return page
+
+    def test_a_seventy_block_model_draws_without_an_error(self):
+        page = self.open_big()
+        graph = self.big_document()["blocks"]
+        expected = len(graph["blocks"]) + len(graph["inputs"]) + len(graph["outputs"])
+        self.assertGreater(len(graph["blocks"]), 60, "the premise: this is big")
+        drawn = page.eval_on_selector_all(".diagram text.gid", "n => n.length")
+        self.assertEqual(drawn, expected, "every block and boundary port is drawn")
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_a_big_diagram_does_not_push_the_page_off_the_bottom(self):
+        """It is a view of the model, not the whole pane."""
+        page = self.open_big()
+        box = page.evaluate("""() => {
+            const d = document.querySelector('.diagram');
+            const svg = d.querySelector('svg');
+            return { shown: d.clientHeight, drawn: +svg.getAttribute('height'),
+                     scrolls: d.scrollHeight > d.clientHeight };
+        }""")
+        self.assertGreater(box["drawn"], box["shown"], "the premise: it is tall")
+        self.assertTrue(box["scrolls"], "it should scroll rather than expand")
+        self.assertLess(box["shown"], 900, box)
+        page.close()
+
+    def test_a_block_holding_state_sits_where_it_is_in_the_chain(self):
+        """Pinning them to the left edge is what made this unusable.
+
+        Every integrator here is the third of five in its chain. Dragged to
+        column 0 -- on the true but useless grounds that its output depends on
+        nothing -- twelve of them ended up stacked against the inputs with
+        every one of their feeds routed backwards across the whole diagram.
+        """
+        page = self.open_big()
+        columns = page.evaluate("""() => {
+            const out = {};
+            for (const g of document.querySelectorAll('.diagram svg g')) {
+                const id = g.querySelector('text.gid');
+                const rect = g.querySelector('rect');
+                if (id && rect) out[id.textContent] = +rect.getAttribute('x');
+            }
+            return out;
+        }""")
+        leftmost = min(columns.values())
+        integrators = [columns[f"c{c}_b2"] for c in range(self.BIG_CHAINS)]
+        self.assertTrue(all(x > leftmost for x in integrators),
+                        "a stateful block is pinned to the left edge")
+        for chain in range(self.BIG_CHAINS):
+            self.assertLess(columns[f"c{chain}_b1"], columns[f"c{chain}_b2"])
+            self.assertLess(columns[f"c{chain}_b2"], columns[f"c{chain}_b3"])
+        page.close()
+
+    def test_no_wire_crosses_a_block_at_this_size_either(self):
+        """The property held at eight blocks. Seventy is where it would break."""
+        page = self.open_big()
+        crossings = page.evaluate("""() => {
+            const svg = document.querySelector('.diagram svg');
+            const boxes = [...svg.querySelectorAll('rect')].map(r => ({
+                id: r.parentNode.querySelector('text.gid').textContent,
+                x: +r.getAttribute('x'), y: +r.getAttribute('y'),
+                w: +r.getAttribute('width'), h: +r.getAttribute('height'),
+            }));
+            const bad = [];
+            for (const path of svg.querySelectorAll('path.wire')) {
+                const label = path.querySelector('title').textContent;
+                const ends = label.split(' \\u2192 ').map(
+                    s => s.split('.')[0].replace('(model)', ''));
+                const total = path.getTotalLength();
+                for (let i = 1; i < total; i += 3) {
+                    const p = path.getPointAtLength(i);
+                    for (const b of boxes) {
+                        if (ends.includes(b.id)) continue;
+                        if (p.x > b.x + 3 && p.x < b.x + b.w - 3 &&
+                            p.y > b.y + 3 && p.y < b.y + b.h - 3) {
+                            bad.push(`${label} crosses ${b.id}`);
+                        }
+                    }
+                }
+            }
+            return [...new Set(bad)].slice(0, 5);
+        }""")
+        self.assertEqual(crossings, [])
+        page.close()

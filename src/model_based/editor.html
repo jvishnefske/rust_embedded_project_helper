@@ -205,8 +205,10 @@ footer .findings { overflow: auto; padding: 0 16px 12px; }
 .stage.pending .mark { color: var(--muted); }
 
 /* ---------- block diagram ---------- */
-.diagram { overflow-x: auto; background: var(--sunken); border: 1px solid var(--line);
-           border-radius: 8px; padding: 10px 12px; }
+/* Capped, because a diagram is a view of the model and a big model must not
+   push everything below it off the page. It scrolls in both directions. */
+.diagram { overflow: auto; max-height: 60vh; background: var(--sunken);
+           border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
 .diagram svg { display: block; }
 .diagram .node { fill: var(--panel); stroke: var(--line); stroke-width: 1; }
 .diagram .node.stateful { stroke: var(--accent); stroke-width: 1.6; }
@@ -1394,15 +1396,23 @@ function graphLayout(graph) {
       .push(conn.source.block || null);
   }
 
-  /* A stateful block's output is last tick's value, so it depends on
-     nothing and sits at the left edge -- which is exactly why it can
-     close a loop. `busy` stops an algebraic loop from recursing; the
-     validator is what names it. */
+  /* Column is how far a block sits down the chain that feeds it. A cycle
+     can only close through a block that holds state, and `busy` is what
+     breaks it: the back edge contributes nothing to depth and is drawn as
+     the wire that runs backwards.
+
+     Stateful blocks used to be pinned to column 0 on the grounds that
+     their output is last tick's value and so depends on nothing. True,
+     and unusable: a model with a dozen integrators half way down a dozen
+     chains dragged all twelve to the left edge and routed every one of
+     their inputs backwards across the whole diagram. What their output
+     means is carried by the dashed wires, which is the right place for
+     it -- position should say where a block sits in the model. */
   const depth = {}, busy = new Set();
   const depthOf = (id) => {
     if (id in depth) return depth[id];
-    if (!byId[id] || busy.has(id)) return 1;
-    if ((kindOf(byId[id]) || {}).stateful) return (depth[id] = 0);
+    if (!byId[id]) return 1;
+    if (busy.has(id)) return 0;          // a back edge: it adds no depth
     busy.add(id);
     let deep = 1;
     for (const source of incoming[id] || []) {

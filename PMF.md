@@ -704,3 +704,55 @@ than resolved by iteration order.
 - One machine per document is still assumed: a scenario runs the machine the
   device binds, or the only one there is. A document with several supervisors
   and no device gets nothing rather than a guess, which is right but unhelpful.
+
+---
+
+## Iteration 13 — the differentiator did not survive a real-sized model
+
+**Measured instead of continuing the thread.** Twelve iterations had gone deep
+on verification and I could feel the pull to keep going — timing requirements
+were the obvious next thing. Instead I asked what I had never tested: **does
+any of this work on a model of realistic size?** Every model in the project is
+eight blocks or fewer, and a tool that falls over at fifty is a demo whose
+small tests all pass.
+
+**The backend was fine** — 71 blocks scheduled in 0.1 ms, generated in 0.5 ms,
+200 simulated steps in 96 ms. So the answer was not performance.
+
+**The diagram was not.** The thing I built in iteration 6 as *the*
+differentiator produced a 2678 × 1636 canvas that shoved the rest of the page
+off the bottom, with a dense unreadable bundle of long dashed wires down the
+middle. Not slow. Unusable.
+
+The cause was a rule I had been pleased with. Stateful blocks were pinned to
+column 0, on the true and elegant grounds that their output is last tick's
+value and therefore depends on nothing. On an eight-block PI controller with
+one integrator that reads as insight. On twelve parallel chains with an
+integrator half way down each, it drags all twelve against the left edge and
+routes every one of their feeds backwards across the entire diagram.
+
+Column now means how far down the chain a block sits; the ordinals and the
+dashed wires carry the timing, which is where that information belongs. A wire
+running backwards now means what it should — a loop closing — and on this
+model there are none. Canvas height 1636 → 844, and the container is capped
+and scrolls.
+
+**The lesson is about the shape of the mistake, not the fix.** It was not a bug
+and no test could have caught it, because every test was written against a
+model small enough for the rule to look good. Elegance that only holds at
+demo scale is the most expensive kind, since it survives review.
+
+**Kept.** A seventy-block model is now in the suite, checked for the same
+properties as the small one: nothing drawn outside the canvas, no wire crossing
+a block it does not touch, stateful blocks in their place, and a bounded
+on-page height. Reverting the layout rule fails it, which I checked.
+
+**What I want falsified by a real user.**
+- What is a real model? Seventy blocks is my guess at "mid-size". If teams
+  arrive with five hundred, none of this layout survives and the answer is
+  subsystems — hierarchy in the graph, which does not exist.
+- Twelve chains into one mixer still produces a fan of wires on the right that
+  no layout rule will fix. Do they expect bus/mux blocks for that, the way
+  Simulink has them?
+- Eighty-five legend entries in the scope is a lot. It defaults to the model
+  interface, which is right, but discovery of the internals is now a scroll.

@@ -328,11 +328,19 @@ implementation.
 Two things are on it that a hand-drawn block diagram cannot carry:
 
 **The ordinal in each block is the line it occupies in the generated `step`.**
-Column position is depth in the feedthrough chain, so left-to-right reading
-order is execution order. A block that holds state carries two ordinals —
-`1·7` on the example's integrator — because it occupies two lines: its
-`output()` is read before anything else runs, and its `update()` is written
-after every signal it consumes exists.
+A block that holds state carries two — `1·7` on the example's integrator —
+because it occupies two lines: its `output()` is read before anything else
+runs, and its `update()` is written after every signal it consumes exists.
+
+**Column is how far down the chain a block sits.** Not where it runs: those
+differ precisely at a block that holds state, whose output is last tick's
+value and so depends on nothing. Position follows the model, and the ordinals
+and the dashed wires carry the timing. Pinning stateful blocks to column 0
+instead — true, and what this did at first — was fine on an eight-block
+example and unusable on a real one: a model with a dozen integrators half way
+down a dozen chains dragged all twelve against the left edge and routed every
+one of their feeds backwards across the whole diagram. A wire that runs
+backwards now means what it should: a loop closing.
 
 **A wire that touches a block holding state is dashed**, and says which
 direction it crosses in: `integ.y → ki.u` carries *last tick's value*, while
@@ -347,6 +355,13 @@ topological one, so the same listing is available without a browser:
 curl -s localhost:8000/schedule -H 'content-type: application/json' \
   -d @graph.json | python3 -m json.tool
 ```
+
+A seventy-block model is part of the test suite for this reason — twelve
+parallel chains into a mixer, checked for the same properties as the small
+one. Every model in this project is otherwise eight blocks or fewer, and a
+tool that becomes unusable at real size fails in a way where all the small
+tests still pass. The diagram is height-capped and scrolls: it is a view of
+the model, not the whole pane.
 
 Wires that would run through a block they do not touch are routed under the
 diagram instead. A line entering one side of a box and leaving the other reads
