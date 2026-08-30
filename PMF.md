@@ -403,3 +403,71 @@ wrong — 40 GB free.
 - Would they want the trace to become an assertion — "sat must settle within
   2% by t=1.0" — so CI fails on a regression rather than printing numbers at
   it? That is the obvious next step and I would rather hear them ask for it.
+
+---
+
+## Iteration 8 — the half of the pitch that was missing
+
+**What I found by looking instead of guessing.** I had floated "turn traces
+into assertions" at the end of iteration 7, and rather than build my own
+suggestion I went looking at what the repo already had. The requirements core
+-- `model.py`, `requirements.py`, `validate.py`, a `VERIFIES` trace kind, the
+thing the project is named after -- is **completely disconnected** from the
+half that gets built and flashed. Two worlds, joined by nothing. Nothing has
+ever verified anything.
+
+That reframed the pick. An assertion over a trace *is* a verification case, so
+one change closes both gaps at once.
+
+**Why this is the highest-value thing left.** Every claim this project makes
+is of the form "the code matches the model": generated Rust matches, the image
+matches, the device's frames match. That is a strong and unusual claim and it
+is only half a pitch, because it says nothing about whether the model is right.
+The team that pays for Simulink *and* Simulink Test *and* Design Verifier is
+buying requirement-to-evidence, not code generation. Until now this tool could
+not compete for that budget at all -- and the gap was not a missing feature so
+much as a missing question.
+
+**The design is deliberately small.** A check is an expression in the language
+that already exists, over one signal, with `x` and `t` in scope, holding at
+every sample in a window. No new notation, no temporal logic, no scenario
+format. It reads the same in a document as in the browser, and its whole
+output is an exit code.
+
+**The finding that mattered most.** I built the gate, then broke the model the
+way a person would -- raised the `Saturate` bound while "tuning" -- and **the
+gate did not catch it**. The check was correct; the example's stimulus only
+drove the command to 0.065, so a limit of 1 was never approached. A requirement
+verified by a run that never exercises it is theatre, and users will write
+exactly this. Two responses: the example's stimulus now genuinely reaches the
+limit, and *every passing check reports the range its signal covered*, so the
+useless case is visible rather than implicit. That second part is the bit I
+would not have thought of without breaking it first.
+
+**Two more lies refused**, both found by writing the tests: a window catching
+no samples now fails rather than passing vacuously, and window membership has
+half a step of grace because `0.3` is not the float the run produced at that
+step.
+
+**And one about the UI itself.** The card marked failures with a class that had
+no stylesheet rule behind it. "NOT MET" rendered in the body colour, and every
+test passed, because they all asserted the element *existed*. Asserting an
+element exists is not asserting a person can see it -- there is now a test that
+compares computed colours.
+
+**What I want falsified by a real user.**
+- Is "must hold at every sample" enough, or is the first real requirement they
+  write something this cannot say -- "settles within 200 ms of the step", "no
+  more than 5% overshoot", "monotonic while rising"? Those need a notion of
+  events and windows relative to them, and I would rather see which one they
+  reach for than guess.
+- Does reporting the exercised range actually stop the theatre, or do they need
+  the tool to refuse a check the stimulus never approaches?
+- Is one stimulus per model the limit? Requirements usually need several
+  scenarios, and today there is one. This is the most likely thing to break
+  first in real use.
+- **Open, and a decision I should not make alone:** the standalone MBSE
+  requirement format (`mbse`, `io.py`, `RequirementSet`, with REFINES and
+  SATISFIES traces) and these in-document requirements are now two ways to say
+  the same word. They should probably become one, and which direction that goes
+  is an architecture decision with a real migration cost.

@@ -51,6 +51,64 @@ def cmd_validate(args) -> int:
     return 1 if (args.strict and warnings) else 0
 
 
+def cmd_check(args) -> int:
+    """Run the model and verify what it must do. The CI gate.
+
+    Everything else `mbsys` does answers "does the code match the model". This
+    is the one that answers "is the model right", and it is the one that
+    belongs in a pipeline, because its whole output is an exit code.
+    """
+    from model_based.checks import run_checks, validate_checks
+    from model_based.expr import ExprError
+    from model_based.graph import GraphError
+    from model_based.simulate import run as run_trace
+
+    document = _load(args.path)
+    if not document.checks:
+        print("error: this document has no checks, so there is nothing to "
+              "verify. A build that verifies nothing should say so rather "
+              "than pass.", file=sys.stderr)
+        return 1
+    if document.blocks is None or not document.blocks.blocks:
+        print("error: checks run over a trace, and this document has no block "
+              "diagram to trace", file=sys.stderr)
+        return 1
+
+    structural = [f for f in validate_checks(document.requirements,
+                                             document.checks, document.blocks)
+                  if f.severity == "ERROR"]
+    if structural:
+        for finding in structural:
+            print(f"error: {finding.subject}: {finding.message}", file=sys.stderr)
+        return 1
+
+    try:
+        trace = run_trace(document.blocks, dict(document.blocks.stimulus),
+                          steps=args.steps, dt=args.dt)
+    except (ExprError, GraphError, BlockError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    text = {r.id: r.text for r in document.requirements}
+    results = run_checks(trace, document.checks)
+    for result in results:
+        mark = "PASS" if result.ok else "FAIL"
+        print(f"{mark}  {result.id}")
+        if result.verifies:
+            print(f"      verifies {result.verifies}: "
+                  f"{text.get(result.verifies, '?')}")
+        print(f"      {result.message}")
+
+    failed = [r for r in results if not r.ok]
+    unverified = [r.id for r in document.requirements
+                  if r.id not in {c.verifies for c in document.checks}]
+    for requirement in unverified:
+        print(f"      note: {requirement} is not verified by any check")
+    print(f"\n{len(results) - len(failed)}/{len(results)} check(s) passed"
+          f"{f', {len(unverified)} requirement(s) unverified' if unverified else ''}")
+    return 1 if failed else 0
+
+
 def cmd_simulate(args) -> int:
     """Run the model and print the trace, as CSV.
 
@@ -495,6 +553,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--out", type=Path, default=Path("target-model"),
                    help="where to write the crate (default: ./target-model)")
     p.set_defaults(func=cmd_build)
+
+    p = sub.add_parser(
+        "check", help="run the model and verify its requirements (the CI gate)")
+    p.add_argument("path", type=Path)
+    p.add_argument("--steps", type=int, default=200)
+    p.add_argument("--dt", type=float, default=None)
+    p.set_defaults(func=cmd_check)
 
     p = sub.add_parser(
         "simulate", help="run the block diagram and print the trace as CSV")

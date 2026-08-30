@@ -1,5 +1,30 @@
 {
   "name": "hatch",
+  "requirements": [
+    {
+      "id": "REQ-COMMAND-LIMIT",
+      "text": "The commanded value never leaves the actuator's range of plus or minus one."
+    },
+    {
+      "id": "REQ-STEP-RESPONSE",
+      "text": "A step in the setpoint produces a command within 20 ms."
+    }
+  ],
+  "checks": [
+    {
+      "id": "within-actuator-range",
+      "verifies": "REQ-COMMAND-LIMIT",
+      "signal": "sat",
+      "expect": "fabs(x) <= 1.0"
+    },
+    {
+      "id": "responds-to-a-step",
+      "verifies": "REQ-STEP-RESPONSE",
+      "signal": "sat",
+      "start": 0.07,
+      "expect": "x > 0.0"
+    }
+  ],
   "equations": [
     {
       "name": "disc_area",
@@ -248,47 +273,6 @@
       }
     ]
   },
-  "device": {
-    "chip": "esp32s3",
-    "machine": "hatch",
-    "interface": "usb-serial-jtag",
-    "baud": 115200,
-    "inputs": [
-      {
-        "channel": "hatch.command",
-        "event": "cmd_open",
-        "when": "open > 0.5 && rate == 0",
-        "doc": "a command with the open bit set and no rate is a plain open"
-      },
-      {
-        "channel": "hatch.command",
-        "event": "tick",
-        "when": "rate > 0",
-        "doc": "a non-zero rate is the control period elapsing"
-      },
-      {
-        "channel": "hatch.command",
-        "event": "cmd_close",
-        "when": "open < 0.5 && rate == 0"
-      }
-    ],
-    "telemetry": {
-      "channel": "hatch.telemetry",
-      "fields": {
-        "pos": "pos",
-        "current_ma": "command * 1000",
-        "state": "state",
-        "seq": "seq"
-      }
-    },
-    "compute": {
-      "on": "tick",
-      "inputs": {
-        "setpoint": "open",
-        "measured": "rate"
-      }
-    }
-  },
   "blocks": {
     "name": "pi_controller",
     "inputs": [
@@ -431,8 +415,49 @@
       }
     ],
     "stimulus": {
-      "setpoint": "t < 0.05 ? 0.0 : 0.02",
+      "setpoint": "t < 0.05 ? 0.0 : 0.35",
       "measured": "0.0"
+    }
+  },
+  "device": {
+    "chip": "esp32s3",
+    "machine": "hatch",
+    "interface": "usb-serial-jtag",
+    "baud": 115200,
+    "inputs": [
+      {
+        "channel": "hatch.command",
+        "event": "cmd_open",
+        "when": "open > 0.5 && rate == 0",
+        "doc": "a command with the open bit set and no rate is a plain open"
+      },
+      {
+        "channel": "hatch.command",
+        "event": "tick",
+        "when": "rate > 0",
+        "doc": "a non-zero rate is the control period elapsing"
+      },
+      {
+        "channel": "hatch.command",
+        "event": "cmd_close",
+        "when": "open < 0.5 && rate == 0"
+      }
+    ],
+    "telemetry": {
+      "channel": "hatch.telemetry",
+      "fields": {
+        "pos": "pos",
+        "current_ma": "command * 1000",
+        "state": "state",
+        "seq": "seq"
+      }
+    },
+    "compute": {
+      "on": "tick",
+      "inputs": {
+        "setpoint": "open",
+        "measured": "rate"
+      }
     }
   }
 }

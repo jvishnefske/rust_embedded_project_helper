@@ -47,6 +47,12 @@ input:focus, select:focus, textarea:focus {
 }
 input.mono, textarea.mono { font-family: var(--mono); }
 input.bad { border-color: var(--error); }
+/* Text that reports a verdict. Without these, "NOT MET" and a parse error
+   render in the body colour and read as ordinary prose -- and a test that
+   only asserts the element exists passes while a person sees nothing. */
+.bad { color: var(--error); }
+.ok { color: var(--ok); }
+p.warn { color: var(--warn); }
 ::placeholder { color: var(--muted); opacity: 0.65; }
 input[type=checkbox] { width: auto; }
 
@@ -230,6 +236,8 @@ ol.schedule li { padding: 2px 0; }
 .plot .axis-line { stroke: var(--line); stroke-width: 1.2; }
 .plot text.axis { font-family: var(--mono); font-size: 10px; fill: var(--muted); }
 .plot .series { fill: none; stroke-width: 1.6; }
+.plot .violation { stroke: var(--error); stroke-width: 1; stroke-dasharray: 3 3; }
+.plot .violation-dot { fill: var(--error); }
 .chip { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line);
         border-radius: 999px; padding: 2px 9px; background: var(--panel);
         cursor: pointer; color: var(--ink); }
@@ -1756,7 +1764,8 @@ function ensureTrace(graph) {
   for (const [name, source] of Object.entries(stimulusOf(graph))) {
     if (String(source).trim()) stimulus[name] = source;
   }
-  const request = { graph, stimulus, steps: state.sim.steps, dt: state.sim.dt };
+  const request = { graph, stimulus, steps: state.sim.steps, dt: state.sim.dt,
+                    checks: state.doc.checks || [] };
   const key = JSON.stringify(request);
   if (key === traceKey) return;
   traceKey = key;
@@ -1841,7 +1850,16 @@ function renderPlot(graph) {
         svg("text", { class: "axis", x: PLOT_L, y: PLOT_H - 8 }, "0 s"),
         svg("text", { class: "axis", x: PLOT_W - PLOT_R, y: PLOT_H - 8,
                       "text-anchor": "end" }, `${axisLabel(span)} s`),
-        ...lines)),
+        ...lines,
+        ...(trace.checks || []).filter((check) => check.failed_at !== null
+                                              && shown.includes(check.signal))
+          .map((check) => svg("g", {},
+            svg("line", { class: "violation", x1: x(check.failed_at),
+                          x2: x(check.failed_at), y1: PLOT_T,
+                          y2: PLOT_H - PLOT_B }),
+            svg("circle", { class: "violation-dot", r: 3.5,
+                            cx: x(check.failed_at), cy: y(check.failed_value) },
+                svg("title", {}, `${check.id}: ${check.message}`)))))),
     h("div", { class: "legend" }, ...names.map((name) => {
       const on = shown.includes(name);
       return h("button", {
@@ -1858,6 +1876,57 @@ function renderPlot(graph) {
     ...(trace.findings || []).map((finding) =>
       h("p", { class: "warn" },
         h("span", { class: "mono" }, finding.subject), " ", finding.message)),
+  );
+}
+
+function renderChecks() {
+  const checks = state.doc.checks || [];
+  const requirements = state.doc.requirements || [];
+  if (!checks.length && !requirements.length) return null;
+  const results = Object.fromEntries(
+    ((state.trace || {}).checks || []).map((result) => [result.id, result]));
+  const text = Object.fromEntries(requirements.map((r) => [r.id, r.text]));
+  const verified = new Set(checks.map((check) => check.verifies));
+  const failed = checks.filter((check) => results[check.id]
+                                       && !results[check.id].ok).length;
+
+  return h("div", { class: "card" },
+    cardHeader("Requirements",
+      h("span", { class: failed ? "bad" : "ok" },
+        failed ? `${failed} of ${checks.length} not met`
+               : `${checks.length} check${checks.length === 1 ? "" : "s"} met`)),
+    h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Check"), h("th", {}, "Verifies"), h("th", {}, "Result"))),
+      h("tbody", {}, ...checks.map((check) => {
+        const result = results[check.id];
+        return h("tr", {},
+          h("td", {},
+            h("div", { class: "mono" }, check.id),
+            h("div", { class: "sub" }, `${check.signal}: ${check.expect}`)),
+          h("td", {},
+            h("div", { class: "mono" }, check.verifies || "—"),
+            h("div", { class: "sub" }, text[check.verifies] || "")),
+          h("td", {}, result
+            ? h("div", {},
+                h("span", { class: result.ok ? "ok" : "bad" },
+                  result.ok ? "met" : "NOT MET"),
+                h("div", { class: "sub" }, result.message))
+            : h("span", { class: "muted" }, "…")));
+      }))),
+    ...requirements.filter((r) => !verified.has(r.id)).map((r) =>
+      h("p", { class: "warn" },
+        h("span", { class: "mono" }, r.id),
+        " is not verified by any check, so nothing in the build would notice " +
+        "if the system stopped meeting it.")),
+    h("p", { class: "hint" },
+      "Everything else here checks that the code matches the model. These are " +
+      "the only part that checks the model is right, which is a different " +
+      "question. A condition is an expression over one signal with `x` for the " +
+      "sample and `t` for its time, and it must hold at every sample in its " +
+      "window — a window that catches no samples fails, because a requirement " +
+      "nothing ran against is not a requirement that was met. `mbsys check` " +
+      "runs these and exits non-zero, which is the whole of what CI needs."),
   );
 }
 
@@ -1880,6 +1949,7 @@ function renderScope(graph) {
                "blank uses the model's base clock"),
     ),
     h("div", { id: "plot" }, renderPlot(graph)),
+    h("div", { id: "checks" }, renderChecks()),
     h("p", { class: "hint" },
       "A stimulus is an expression in the same language as the equations, " +
       "with `t` in seconds: `t < 0.05 ? 0.0 : 1.0` is a step, " +
@@ -1893,6 +1963,8 @@ function paintScope(graph) {
   ensureTrace(graph);
   const plot = $("plot");
   if (plot) plot.replaceChildren(renderPlot(graph));
+  const checks = $("checks");
+  if (checks) checks.replaceChildren(...[renderChecks()].filter(Boolean));
 }
 
 function renderRust() {

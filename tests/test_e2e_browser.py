@@ -490,22 +490,30 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
     def test_editing_the_stimulus_changes_the_plot(self):
         """Typing in the box has to move the plot, or it is a decoration.
 
-        Note where the change shows. The controller is linear and this
-        stimulus does not saturate it, so doubling the input doubles every
-        signal -- and against an auto-scaled axis the curve is pixel for pixel
-        the same. What moves is the scale. Asserting on the path would have
-        been asserting the wrong thing, and passing it by accident on a model
-        that happened to be non-linear.
+        Note where the change shows. Below saturation the controller is
+        linear, so doubling the input doubles every signal -- and against an
+        auto-scaled axis the curve is pixel for pixel the same. What moves is
+        the scale. Asserting on the path would have been asserting the wrong
+        thing, and passing it by accident on a model that happened to be
+        non-linear.
         """
         page = self.open_blocks()
+        row = page.locator(".card:has-text('SCOPE') tbody tr").first
+        self.assertEqual(row.locator("td").first.inner_text(), "setpoint")
+
+        # Both amplitudes are set here rather than inherited from the example,
+        # whose stimulus drives the controller into saturation on purpose --
+        # and a saturated response is not linear, so it would not double.
+        row.locator("input").fill("t < 0.05 ? 0.0 : 0.02")
+        page.wait_for_function(
+            "() => state.trace && Math.max(...state.trace.series.sat) < 0.5",
+            timeout=15_000)
         before = page.evaluate("() => Math.max(...state.trace.series.sat)")
         before_labels = self.axis_labels(page)
 
-        row = page.locator(".card:has-text(\'SCOPE\') tbody tr").first
-        self.assertEqual(row.locator("td").first.inner_text(), "setpoint")
         row.locator("input").fill("t < 0.05 ? 0.0 : 0.04")
         page.wait_for_function(
-            "() => Math.max(...state.trace.series.sat) > %r" % before,
+            "() => Math.max(...state.trace.series.sat) > %r" % (before * 1.5),
             timeout=15_000)
 
         after = page.evaluate("() => Math.max(...state.trace.series.sat)")
@@ -519,7 +527,7 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         """A shape change, not an amplitude change, must reach the curve."""
         page = self.open_blocks()
         before = page.get_attribute(".plot path.series", "d")
-        page.locator(".card:has-text(\'SCOPE\') tbody tr").first.locator(
+        page.locator(".card:has-text('SCOPE') tbody tr").first.locator(
             "input").fill("sin(6.28318 * t)")
         page.wait_for_function(
             "() => Math.min(...state.trace.series['in:setpoint']) < -0.5",
@@ -567,4 +575,88 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         page.click(".card:has-text('SCOPE') button.chip:has-text('integ')")
         page.wait_for_timeout(400)
         self.assertNotIn("integ", self.scope(page))
+        page.close()
+
+    def test_the_requirements_card_shows_both_as_met(self):
+        page = self.open_blocks()
+        page.wait_for_selector(".card:has-text('REQUIREMENTS') td:has-text('met')",
+                               timeout=15_000)
+        # The card heading is upper-cased by the stylesheet.
+        card = page.inner_text(".card:has-text('REQUIREMENTS')").lower()
+        self.assertIn("req-command-limit", card)
+        self.assertIn("2 checks met", card)
+        self.assertNotIn("not met", card)
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_widening_the_saturation_limit_breaks_a_requirement_in_the_ui(self):
+        """The regression a person actually causes, caused the way they cause it.
+
+        Raising a saturation bound while tuning is an ordinary edit that
+        silently breaks a safety requirement about actuator range. Typing it
+        into the table has to turn the requirement red and mark the sample
+        that broke it, or the card is decoration.
+        """
+        page = self.open_blocks()
+        page.wait_for_selector(".card:has-text('REQUIREMENTS')", timeout=15_000)
+
+        row = page.locator(".card:has-text('BLOCKS') tbody tr").filter(
+            has=page.locator("select")).nth(5)
+        self.assertEqual(row.locator("input.mono").first.input_value(), "sat")
+        # `hi`, the second of the Saturate block's two parameters.
+        row.locator("input[type=number]").nth(1).fill("100")
+
+        page.wait_for_selector(".card:has-text('REQUIREMENTS') span:has-text('NOT MET')",
+                               timeout=15_000)
+        card = page.inner_text(".card:has-text('REQUIREMENTS')").lower()
+        self.assertIn("1 of 2 not met", card)
+        self.assertIn("is false", card, "it should name the sample that broke it")
+
+        marked = page.eval_on_selector_all(
+            ".plot circle.violation-dot title", "n => n.map(t => t.textContent)")
+        self.assertEqual(len(marked), 1, marked)
+        self.assertIn("within-actuator-range", marked[0])
+        page.close()
+
+    def test_a_requirement_no_check_verifies_is_called_out(self):
+        """Silence about an unverified requirement is how it stays that way."""
+        page = self.open_blocks()
+        page.wait_for_selector(".card:has-text('REQUIREMENTS')", timeout=15_000)
+        page.evaluate("""() => {
+            state.doc.requirements.push({id: "REQ-ORPHAN", text: "Nobody checks."});
+            touch({rerender: true});
+        }""")
+        page.wait_for_selector(".card:has-text('REQUIREMENTS') p.warn", timeout=15_000)
+        self.assertIn("REQ-ORPHAN",
+                      page.inner_text(".card:has-text('REQUIREMENTS') p.warn"))
+        page.close()
+
+    def test_a_failed_requirement_is_visibly_red_not_merely_present(self):
+        """Asserting an element exists is not asserting a person can see it.
+
+        An earlier version of the card marked failures with a class that had
+        no stylesheet rule behind it, so "NOT MET" rendered in the body colour
+        and the tests -- which checked for the element -- all passed.
+        """
+        page = self.open_blocks()
+        page.wait_for_selector(".card:has-text('REQUIREMENTS')", timeout=15_000)
+        row = page.locator(".card:has-text('BLOCKS') tbody tr").filter(
+            has=page.locator("select")).nth(5)
+        row.locator("input[type=number]").nth(1).fill("100")
+        page.wait_for_selector(".card:has-text('REQUIREMENTS') span:has-text('NOT MET')",
+                               timeout=15_000)
+
+        colours = page.evaluate("""() => {
+            const body = getComputedStyle(document.body).color;
+            const of = (sel) => getComputedStyle(document.querySelector(sel)).color;
+            return {
+                body,
+                failed: of("#checks span.bad"),
+                passed: of("#checks span.ok"),
+            };
+        }""")
+        self.assertNotEqual(colours["failed"], colours["body"],
+                            "a failed requirement is the body colour")
+        self.assertNotEqual(colours["failed"], colours["passed"],
+                            "met and not-met render identically")
         page.close()

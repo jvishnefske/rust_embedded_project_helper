@@ -172,3 +172,73 @@ class TestDemo(unittest.TestCase):
             verify_module.CARGO = original
         self.assertEqual(code, 0)
         self.assertIn("cargo is not on PATH", out)
+
+
+class TestCheck(unittest.TestCase):
+    """`mbsys check` is the CI gate: its whole output is an exit code."""
+
+    def widened(self, tmp):
+        """The example with its saturation bounds raised, as tuning would."""
+        raw = json.loads(EXAMPLE.read_text())
+        for block in raw["blocks"]["blocks"]:
+            if block["id"] == "sat":
+                block["params"] = {"lo": -100.0, "hi": 100.0}
+        path = Path(tmp) / "widened.json"
+        path.write_text(json.dumps(raw))
+        return path
+
+    def test_the_example_meets_its_requirements(self):
+        code, out, _ = run("check", str(EXAMPLE))
+        self.assertEqual(code, 0, out)
+        self.assertIn("2/2 check(s) passed", out)
+        self.assertIn("REQ-COMMAND-LIMIT", out)
+
+    def test_a_broken_requirement_exits_non_zero_and_names_the_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, out, _ = run("check", str(self.widened(tmp)))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  within-actuator-range", out)
+        self.assertIn("is false", out)
+        self.assertIn("1/2 check(s) passed", out)
+
+    def test_a_passing_check_says_what_the_run_exercised(self):
+        """So a check that passes only because nothing approached it shows."""
+        _, out, _ = run("check", str(EXAMPLE))
+        self.assertIn("ranged [", out)
+
+    def test_a_document_with_no_checks_fails_rather_than_passes(self):
+        """A build that verifies nothing must not report success.
+
+        Exit zero here would mean "no requirements were broken", which is true
+        of a document with no requirements and is not what anyone reads it as.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = json.loads(EXAMPLE.read_text())
+            raw.pop("checks")
+            path = Path(tmp) / "unchecked.json"
+            path.write_text(json.dumps(raw))
+            code, _, err = run("check", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("nothing to verify", err)
+
+    def test_a_check_naming_an_unknown_requirement_stops_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = json.loads(EXAMPLE.read_text())
+            raw["checks"][0]["verifies"] = "REQ-NOPE"
+            path = Path(tmp) / "bad.json"
+            path.write_text(json.dumps(raw))
+            code, _, err = run("check", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("REQ-NOPE", err)
+
+    def test_an_unverified_requirement_is_noted_but_does_not_fail(self):
+        """An unverified requirement is the normal state of a design."""
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = json.loads(EXAMPLE.read_text())
+            raw["requirements"].append({"id": "REQ-LATER", "text": "Someday."})
+            path = Path(tmp) / "extra.json"
+            path.write_text(json.dumps(raw))
+            code, out, _ = run("check", str(path))
+        self.assertEqual(code, 0)
+        self.assertIn("REQ-LATER is not verified", out)
+        self.assertIn("1 requirement(s) unverified", out)

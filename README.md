@@ -255,7 +255,7 @@ PYTHONPATH=src python3 -m model_based.system_cli serve
 |---|---|
 | Equations | named arithmetic, rendered live in Rust, C and Python |
 | State machines | a dense (state × event) transition table |
-| Blocks | the block diagram, the schedule it becomes, and a scope over it |
+| Blocks | the block diagram, its schedule, a scope, and the requirements it must meet |
 | Channels | message types, pubsub topics, and the transports under them |
 | Device | the model on a part: build, flash, and verify it against the model |
 | Rust | the generated crate, and `cargo build` over it |
@@ -397,6 +397,73 @@ One thing the plot deliberately does not do is rescale silently. On a linear
 model an amplitude change moves the axis labels and leaves the curve pixel for
 pixel identical, which a test in `test_e2e_browser.py` pins so nobody later
 "fixes" the axis into hiding it.
+
+### Requirements: the only part that asks whether the model is right
+
+Everything else in this project answers *does the code match the model*. The
+generated Rust matches, the image on the part matches, the frames coming back
+match. None of that answers *is the model right*, and the two are different
+questions: a control law can be generated faithfully, flashed bit-exactly and
+confirmed frame-by-frame against a device, and still overshoot by forty
+percent.
+
+A requirement says what the system must do. A check verifies it against a run:
+
+```json
+"requirements": [
+  { "id": "REQ-COMMAND-LIMIT",
+    "text": "The commanded value never leaves the actuator's range of ±1." }
+],
+"checks": [
+  { "id": "within-actuator-range", "verifies": "REQ-COMMAND-LIMIT",
+    "signal": "sat", "expect": "fabs(x) <= 1.0" }
+]
+```
+
+A condition is an expression in the model's own language over one signal, with
+`x` for the sample and `t` for its time, and it must hold at **every** sample
+in its window. `mbsys check` runs them and exits non-zero, which is the whole
+of what a pipeline needs:
+
+```sh
+mbsys check doc.json          # 0 if every requirement is met
+```
+
+Raise the `Saturate` block's bound from 1 to 100 — an ordinary edit while
+tuning — and the gate names the sample that broke it:
+
+```
+FAIL  within-actuator-range
+      verifies REQ-COMMAND-LIMIT: The commanded value never leaves ...
+      sat = 1.001000165939331 at t=0.95, where `fabs(x) <= 1.0` is false
+```
+
+The editor shows the same verdicts beside the trace and marks the failing
+sample on the plot.
+
+#### Three ways a verification tool lies, refused by construction
+
+**A window with no samples fails.** "For every sample in an empty set" is
+true, and in any summary that counts passes it is indistinguishable from a
+requirement that was actually verified. A check whose window falls past the
+end of the run reports that it verified nothing.
+
+**A window boundary is a float.** Sample times come out of `index * dt`, so
+the step a person calls `0.3` seconds is `0.30000000000000004`, and a naive
+`t <= 0.3` silently drops it. Membership is decided with half a step of grace.
+
+**A pass reports what the run exercised.** This one shipped here for about an
+hour. The example's limit check passed on a run whose command never went past
+`0.066` of a limit of `1` — nothing was wrong with the check, the *stimulus*
+never exercised it, and no verdict can show that. So a passing check reports
+the range its signal covered, and the worked example's stimulus was changed to
+one that genuinely reaches the limit.
+
+An unverified requirement is a warning, not an error — it is the normal state
+of a system under design. But a document with no checks at all fails
+`mbsys check`, because exit zero would mean "no requirements were broken",
+which is true of a document with no requirements and is not what anyone reads
+it as.
 
 ### Channels: a transport is a set of capabilities, not a name
 

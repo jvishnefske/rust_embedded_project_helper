@@ -25,6 +25,13 @@ from typing import Any
 
 from model_based import expr
 from model_based.blocks import BlockKind, catalogue as block_catalogue
+from model_based.checks import (
+    Check,
+    Requirement,
+    check_from_dict,
+    check_to_dict,
+    validate_checks,
+)
 from model_based.channels import (
     ChannelSystem,
     Transport,
@@ -74,6 +81,12 @@ class SystemDocument:
     #: message raises which event, and what comes back. Absent until someone
     #: intends to flash something.
     device: DeviceBinding | None = None
+    #: What the system must do, and the checks that verify it against a run.
+    #: Everything else here answers "does the code match the model"; these
+    #: are the only part that answers "is the model right", which is a
+    #: different question and the one a requirement is written to ask.
+    requirements: list[Requirement] = field(default_factory=list)
+    checks: list[Check] = field(default_factory=list)
 
     @property
     def crate_name(self) -> str:
@@ -109,6 +122,9 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         channels=system_from_dict(doc["channels"]) if doc.get("channels") else None,
         blocks=graph,
         device=device_from_dict(doc["device"]) if doc.get("device") else None,
+        requirements=[Requirement(r["id"], r.get("text", ""))
+                      for r in doc.get("requirements", [])],
+        checks=[check_from_dict(c) for c in doc.get("checks", [])],
     )
 
 
@@ -118,6 +134,11 @@ def document_to_dict(document: SystemDocument) -> dict[str, Any]:
         "equations": [equation_to_dict(e) for e in document.equations],
         "machines": [machine_to_dict(m) for m in document.machines],
     }
+    if document.requirements:
+        out["requirements"] = [{"id": r.id, "text": r.text}
+                               for r in document.requirements]
+    if document.checks:
+        out["checks"] = [check_to_dict(c) for c in document.checks]
     if document.channels is not None:
         out["channels"] = system_to_dict(document.channels)
     if document.device is not None:
@@ -192,6 +213,10 @@ def validate_document(
             findings += _prefixed("blocks", rates(document.blocks, kinds)[1])
         except (BlockError, GraphError) as exc:
             findings.append(Finding("ERROR", "bad-graph", "blocks", str(exc)))
+    if document.requirements or document.checks:
+        findings += _prefixed(
+            "checks", validate_checks(document.requirements, document.checks,
+                                      document.blocks))
     if (document.blocks is not None and document.blocks.blocks
             and document.device is not None and document.device.compute is None):
         findings.append(Finding(
