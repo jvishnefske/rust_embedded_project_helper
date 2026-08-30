@@ -2539,9 +2539,20 @@ function stageUpdate(name, title, ok, detail, evidence, started) {
 
 async function runVerification(kind) {
   state.ledger = { stages: [], running: true, error: null };
-  render();
   let port = null;
   try {
+    /* The board is chosen first, while the click that started this is still
+       counted as user activation. Building takes about a minute and spends
+       it, so asking afterwards asks nobody: the browser rejects the request
+       without opening a chooser at all. */
+    if (kind === "serial") {
+      port = new WebSerialPort(115200);
+      await port.choose();
+      stageUpdate("choose", "Board chosen", true,
+                  "picked in the browser's port chooser, before the build so " +
+                  "that the click still counts as permission");
+    }
+    render();
     stageUpdate("plan", "Building the firmware", null,
       "validating, generating, compiling and building the image — the first " +
       "build of an esp-hal project is a minute or so");
@@ -2557,7 +2568,8 @@ async function runVerification(kind) {
     const offset = plan.chip.flash_offset;
 
     let started = Date.now();
-    port = kind === "serial" ? new WebSerialPort(plan.baud) : new BridgePort(plan.bridge);
+    if (port === null) port = new BridgePort(plan.bridge);
+    else port.baud = plan.baud;      // known only once the model has been read
     await port.open();
     stageUpdate("connect", "Port open", true, port.name, {}, started);
 
@@ -2791,7 +2803,13 @@ class BridgePort {
 class WebSerialPort {
   constructor(baud) { this.baud = baud; this.incoming = []; }
   get name() { return "Web Serial port"; }
-  async open() {
+
+  /* Asking for a port needs transient user activation, and that is spent by
+     the first `await`. This has to be called straight out of the click, before
+     anything is built -- which it was not, so the chooser never appeared: the
+     build took a minute, the activation was long gone, and the person was told
+     to pick a port in a dialog nobody had shown them. */
+  async choose() {
     const why = serialUnavailable();
     if (why) throw new Error(why);
     try {
@@ -2804,6 +2822,10 @@ class WebSerialPort {
       }
       throw error;
     }
+  }
+
+  async open() {
+    if (!this.port) await this.choose();
     await this.port.open({ baudRate: this.baud });
     this.writer = this.port.writable.getWriter();
     this.reader = this.port.readable.getReader();

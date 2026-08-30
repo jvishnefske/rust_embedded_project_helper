@@ -959,6 +959,24 @@ a table of every frame the device sent against the frame the model says it
 should have sent. In the browser the flashing is done by the page itself, over
 Web Serial to a real board or over a WebSocket bridge to a virtual one.
 
+### Asking for the board before building it
+
+`navigator.serial.requestPort()` needs transient user activation, and the
+first `await` spends it. The flow asked the server to build the firmware
+first -- "a minute or so", says its own progress line -- and only then asked
+for a port. By then the activation was long gone: Chromium rejected the
+request without opening a chooser, and the person was told to *pick a port in
+the browser's dialog*, about a dialog nobody had shown them.
+
+So the board is chosen first, straight out of the click, and the build
+follows. That is better to use as well as correct -- you pick the board, then
+wait, rather than waiting and then being asked.
+
+No automation here can answer a port chooser, so this is not covered by a test
+that watches one appear. It is covered by asserting the property that was
+violated: `requestPort` is called while `navigator.userActivation.isActive`,
+and nothing is fetched before it. Putting the old order back fails that test.
+
 ### What "end to end" is being claimed
 
 Each stage records a digest of what it produced and the next checks it, so the

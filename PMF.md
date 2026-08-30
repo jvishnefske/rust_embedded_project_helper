@@ -1230,3 +1230,54 @@ place the model is driven anywhere interesting.
   matches Rust and is almost certainly not what anyone means; I have now
   written it down twice without fixing it, which usually means it is either
   unimportant or the next thing.
+
+---
+
+## Iteration 24 — the headline path could never have worked
+
+**Went looking for whether the browser flash could be automated, and found
+why it had never worked at all.**
+
+For twenty iterations I had recorded "the Web Serial path to a real board is
+the one untested link" and attributed it to automation: headless Chromium
+cannot answer a port chooser. That was true and it was not the whole story.
+
+Trying to drive the chooser through Chromium's `DeviceAccess` protocol, the
+request was rejected before any chooser opened. The reason is not automation:
+`navigator.serial.requestPort()` needs transient user activation, and the flow
+called it *after* `await api("/device/plan")` -- a build the code's own
+progress line describes as "a minute or so". The activation was long gone. A
+real person clicking **Flash a real board** would wait a minute and then be
+told to pick a port in a dialog that was never shown.
+
+The headline path of the product, the one the whole pitch is built around,
+could not have worked for anyone. I had been calling it untested. It was
+broken.
+
+**The fix is also the better order:** the board is chosen straight out of the
+click, then the firmware is built. You pick a board and then wait, rather than
+waiting and then being asked.
+
+**What to do when the thing cannot be tested directly.** No automation here
+can answer a chooser -- I confirmed that properly rather than assuming, and
+`DeviceAccess.enable` succeeds while no prompt event ever arrives. So the test
+asserts the property that was violated instead: `requestPort` runs while
+`navigator.userActivation.isActive`, and nothing is fetched before it. I put
+the old order back and watched the test fail, which is the only reason I
+believe it.
+
+**And I nearly fooled myself.** The first time I ran that guard the tests
+passed with the fix reverted -- because I had appended them to the end of the
+file and they landed in a different class from the one I was running. The
+class had also long outgrown its name, having accumulated the scope, the
+findings panel and the landing tab; it is now `TestTheEditorInABrowser`.
+
+**What I want falsified by a real user.**
+- This still needs a human to pick the board once. I would want to watch
+  somebody do it, because everything after the chooser has only ever run
+  against a virtual device or through the CLI.
+- Chromium remembers a granted port per origin, so a second flash may not
+  prompt at all. That path is untested and would take a different shape.
+- The board is now chosen before the model is known to build. Somebody with a
+  broken model picks a port and then watches a build fail, which is a worse
+  order for that case and I have not weighed the two.

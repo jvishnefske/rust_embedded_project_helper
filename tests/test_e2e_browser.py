@@ -214,17 +214,22 @@ if __name__ == "__main__":
 
 
 @unittest.skipIf(sync_playwright is None, "playwright not installed")
-class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
-    """The diagram has to be a picture of the code, not a picture of a graph.
+class TestTheEditorInABrowser(unittest.TestCase):
+    """The editor, driven the way a person drives it.
 
-    Anyone can draw boxes and wires. The claim being made here is narrower and
-    checkable: the layout carries the emitted schedule, and a wire that crosses
+    Named for the diagram once, and it has long since outgrown that: the
+    schedule, the scope, the requirements, the findings panel, what a first
+    visit lands on, and asking for a board. Needs no cargo -- nothing here is
+    compiled -- so it runs on more machines than the flashing test above.
+
+    On the diagram, which is where it started: anyone can draw boxes and
+    wires. The claim being made is narrower and checkable.
+
+    The layout carries the emitted schedule, and a wire that crosses
     a tick boundary is drawn differently from one that does not. Both come from
     the server calling the same `schedule` the generator calls, so this also
     catches the two drifting apart.
 
-    Needs no cargo -- nothing is compiled -- so it runs on more machines than
-    the flashing test above.
     """
 
     @classmethod
@@ -1006,4 +1011,86 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         self.assertEqual(
             page.eval_on_selector_all("#findings .finding.sub", "n => n.length"), 0,
             "nothing should be expanded before anyone clicks")
+        page.close()
+
+    def test_the_board_is_asked_for_while_the_click_still_counts(self):
+        """The bug that made flashing from a browser impossible for anyone.
+
+        `navigator.serial.requestPort()` needs transient user activation, and
+        the first `await` spends it. The flow asked the server to build the
+        firmware first -- "a minute or so", says its own progress line -- and
+        only then asked for a port. By then the activation was long gone, so
+        Chromium rejected the request without opening a chooser, and the
+        person was told to pick a port in a dialog nobody had shown them.
+
+        This cannot be caught by a test that checks a chooser appears, because
+        no automation here can answer one. It can be caught by asserting the
+        property that was violated: the request happens inside the gesture,
+        before anything is fetched.
+        """
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        page.click("nav button:has-text('Device')")
+        page.wait_for_timeout(400)
+
+        page.evaluate("""() => {
+            window.__probe = [];
+            const realFetch = window.fetch;
+            window.fetch = (...args) => {
+                window.__probe.push({ what: "fetch", url: String(args[0]) });
+                return realFetch(...args);
+            };
+            navigator.serial = navigator.serial || {};
+            navigator.serial.requestPort = async () => {
+                window.__probe.push({
+                    what: "requestPort",
+                    activation: navigator.userActivation
+                               ? navigator.userActivation.isActive : null,
+                });
+                const error = new Error("stubbed");
+                error.name = "NotFoundError";
+                throw error;
+            };
+        }""")
+
+        page.click("button:has-text('Flash a real board')")
+        page.wait_for_function("() => (window.__probe || []).length > 0",
+                               timeout=15_000)
+        page.wait_for_timeout(500)
+        probe = page.evaluate("() => window.__probe")
+
+        asked = [e for e in probe if e["what"] == "requestPort"]
+        self.assertEqual(len(asked), 1, probe)
+        self.assertIs(asked[0]["activation"], True,
+                      "the port was asked for after the activation expired")
+
+        first = probe[0]
+        self.assertEqual(first["what"], "requestPort",
+                         f"something ran before the board was asked for: {probe[:3]}")
+        plans = [e for e in probe
+                 if e["what"] == "fetch" and "device/plan" in e["url"]]
+        self.assertEqual(plans, [], "the build was started before asking")
+        page.close()
+
+    def test_cancelling_the_chooser_reads_as_a_choice_not_a_fault(self):
+        """Somebody closing the dialog changed their mind. Telling them the
+        build failed sends them looking for a problem that is not there."""
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        page.click("nav button:has-text('Device')")
+        page.wait_for_timeout(400)
+        page.evaluate("""() => {
+            navigator.serial = navigator.serial || {};
+            navigator.serial.requestPort = async () => {
+                const error = new Error("stubbed");
+                error.name = "NotFoundError";
+                throw error;
+            };
+        }""")
+        page.click("button:has-text('Flash a real board')")
+        page.wait_for_function("() => state.ledger && !state.ledger.running",
+                               timeout=15_000)
+        self.assertIn("no port chosen", page.evaluate("() => state.ledger.error"))
         page.close()
