@@ -1328,3 +1328,47 @@ comment.
   interface and I have one part.
 - Nothing checks that the *flash* protocol above the reset matches between the
   two either. Reset was the obvious divergence; it may not be the only one.
+
+---
+
+## Iteration 26 — proving the absence of the bug I went looking for
+
+**Followed my own note and found nothing, which took the same work.** After
+iteration 25 I wrote that reset might not be the only place the browser's
+serial code had drifted from the command line's. The layer above it is the ROM
+protocol, and the command-line half is the one that was beaten into shape
+against real hardware through seven bugs.
+
+Reading them side by side, they agree: `FLASH_BEGIN` carries five words on
+both, `SPI_ATTACH` two, the block loop and the deliberately-unchecked
+`FLASH_END` match. So there was no bug to fix.
+
+**A negative result I only read is worth very little.** It says nothing about
+tomorrow, and I have been wrong about this code twice in two iterations. So
+the iteration became the test: drive both hosts over the same image at the
+same offset, with a last block that needs padding, and compare every request
+in order -- command, payload, value. They match. Sending four words instead of
+five fails it, which is one of the seven bugs the hardware taught.
+
+**Why they had not drifted, and reset had.** The browser's protocol runs
+against the virtual device on every test run; its reset does not, because the
+bridge answers reset as a message rather than as signals. The uncovered half
+is the half that rotted. That is worth knowing as a rule, not as a story about
+one bug: whatever is not executed is what will be wrong.
+
+It also matters that the virtual device is *mine*. Agreement between the
+browser and my own stub is not evidence the browser agrees with the tool that
+has met hardware. Comparing the two hosts directly is a different claim, and
+the one worth having.
+
+**What I want falsified by a real user.**
+- Both halves being identical is not the same as both being right. They agree
+  with each other and one of them has met hardware, which is the strongest
+  thing available without a human clicking the chooser.
+- The comparison covers attach, begin, the data blocks, end and the digest. It
+  does not cover sync, or the error paths, or what either does when a part
+  answers something unexpected -- and the hardware bugs I hit were mostly in
+  exactly those corners.
+- Three iterations in a row on the browser serial path. It is the least
+  evidenced part of the project and I have now spent a third of a day there
+  without once seeing it drive the board.

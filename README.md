@@ -996,6 +996,19 @@ states in between. A test runs the command-line reset against a recording
 stand-in, runs the browser's through a stubbed port, and compares the two
 signal sequences write for write. Putting the single dance back fails it.
 
+The layer above it is pinned the same way. Both hosts implement the ROM
+protocol, and the browser's runs only against the virtual device -- which is
+also mine, so agreement there is not evidence the two hosts agree with each
+other. A test drives both over the same image at the same offset, with a last
+block that needs padding, and compares every request in order: command,
+payload, value. Sending `FLASH_BEGIN` with four words instead of five fails
+it, which is one of the seven bugs the hardware taught.
+
+That comparison found nothing, which is the useful part: reset had diverged
+because the bridge answers it as a message rather than as signals, so the
+browser's half never ran. The protocol above it does run, and had not drifted.
+The difference between believing that and knowing it is the test.
+
 ### What "end to end" is being claimed
 
 Each stage records a digest of what it produced and the next checks it, so the

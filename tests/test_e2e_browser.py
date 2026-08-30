@@ -1200,3 +1200,84 @@ class TestTheEditorInABrowser(unittest.TestCase):
         plan = page.evaluate("async () => await api('/device/plan', state.doc)")
         self.assertEqual(plan["interface"], "usb-serial-jtag")
         page.close()
+
+    def cli_requests(self, image, offset):
+        """Every request the hardware-validated flasher issues, in order.
+
+        Recorded from the implementation itself rather than transcribed, so
+        the comparison below is between two implementations and not between
+        one and my reading of it.
+        """
+        from model_based import esp_rom
+
+        seen = []
+
+        class Recorder(esp_rom.Flasher):
+            def __init__(self):
+                pass
+
+            def command(self, command, payload=b"", value=0, timeout=3.0, check=True):
+                seen.append([command, list(payload), int(value)])
+                return esp_rom.Response(command=command, value=0, body=b"",
+                                        status=0, error=0)
+
+        flasher = Recorder()
+        flasher.attach_spi()
+        flasher.write_image(image, offset)
+        flasher.flash_md5(offset, len(image))
+        return seen
+
+    def browser_requests(self, page, image, offset):
+        return page.evaluate("""async ([bytes, offset]) => {
+            const requests = [];
+            const real = window.packRequest;
+            window.packRequest = (c, p, v) => {
+                requests.push([c, Array.from(p || []), (v | 0) >>> 0]);
+                return real(c, p, v);
+            };
+            const loader = new EspLoader(null);
+            // No port and no waiting: what is being compared is which
+            // requests get issued, not how a reply is recognised.
+            loader.command = async function (command, payload, value = 0) {
+                window.packRequest(command, payload, value);
+                return { command, status: 0, error: 0, body: new Uint8Array() };
+            };
+            const image = Uint8Array.from(bytes);
+            await loader.flashImage(image, offset);
+            await loader.flashMd5(offset, image.length);
+            window.packRequest = real;
+            return requests;
+        }""", [list(image), offset])
+
+    def test_the_browser_flashes_with_the_same_requests_as_the_command_line(self):
+        """The layer above the reset, checked the same way.
+
+        Reset had diverged because the bridge answers it as a message rather
+        than as signals, so the browser's half never ran. The protocol above it
+        does run against the virtual device -- but the virtual device is also
+        mine, so agreement there is not proof the two hosts agree with each
+        other. This compares them directly: same image, same offset, every
+        request in order, payload for payload.
+        """
+        import os
+
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        # Deliberately not a whole number of blocks, so the last one is padded.
+        image = bytes(os.urandom(0x400 * 2 + 137))
+        offset = 0x10000
+        self.assertEqual(self.browser_requests(page, image, offset),
+                         self.cli_requests(image, offset),
+                         "the two hosts do not send the same thing")
+        page.close()
+
+    def test_the_flash_begin_payload_carries_the_fifth_word(self):
+        """The word people forget: every part from the S2 on refuses four."""
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        requests = self.browser_requests(page, bytes(64), 0x10000)
+        begin = next(r for r in requests if r[0] == 0x02)
+        self.assertEqual(len(begin[1]), 20, "FLASH_BEGIN is five words")
+        page.close()
