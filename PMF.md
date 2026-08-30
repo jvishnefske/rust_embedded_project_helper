@@ -1416,3 +1416,46 @@ safe to use, and it is checked on hardware rather than argued.
 - Nothing warns that an equation is unreferenced. Now that referring to one is
   possible, an unused one is more likely to be an oversight than an export --
   and telling those apart needs somebody's intent, not a rule.
+
+---
+
+## Iteration 28 — two capabilities nobody could find
+
+**Looked at a pane with fresh eyes, which has now found something three times.**
+The Device pane is where the whole pitch lands -- plug in a board, flash it --
+and I had not examined it since fixing that path. It is well built: chip,
+machine, interface with a real explanation, the event bindings, telemetry, and
+the two verification buttons.
+
+And it describes a device that receives messages and publishes telemetry. Not
+one that **computes**, or **ticks**.
+
+`compute` -- which event runs the block graph and where its inputs come from,
+built in iteration 5 -- and `timers` -- which events the passage of time
+raises, built in iteration 19 -- were both readable by the editor and editable
+only by opening the document in another program. Twenty-two iterations and
+eight iterations respectively. Both fully modelled, validated, generated,
+oracle-supported and tested; neither reachable by the person the tool is for.
+
+**That is a distinct kind of failure from the ones before it.** Iterations 13
+to 15 found things that broke at real scale. Iterations 22 to 26 found things
+that were wrong in fact. This is a third kind: correct, tested, and
+unreachable. No test can fail for it, because every test drives the model
+directly. The only instrument is opening the thing and asking what a stranger
+could do.
+
+**Kept honest where it is typed.** A timer on an event an arriving message also
+raises now says so on the spot -- the model then runs at that period plus
+whatever arrives -- and the worked example's `tick` is exactly that mistake,
+one click away.
+
+**What I want falsified by a real user.**
+- I have now added UI for two features I built earlier without UI. The pattern
+  suggests checking, for every capability in the document schema, whether the
+  editor can reach it. I have not done that sweep, and it is the obvious next
+  thing.
+- The graph-input mapping offers the fields of whichever channel raises the
+  chosen event. When a timer raises it there is no such channel, and the list
+  falls back to what is already set -- correct, and probably confusing.
+- Nothing in the pane says a timer is what makes the scope's time axis real.
+  Those two facts live in different panes and only the document connects them.

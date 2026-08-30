@@ -1281,3 +1281,100 @@ class TestTheEditorInABrowser(unittest.TestCase):
         begin = next(r for r in requests if r[0] == 0x02)
         self.assertEqual(len(begin[1]), 20, "FLASH_BEGIN is five words")
         page.close()
+
+    def open_device(self):
+        page = self.browser.new_page(viewport={"width": 1400, "height": 1000})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.on("console",
+                lambda m: self.errors.append(m.text) if m.type == "error" else None)
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(900)
+        page.click("nav button:has-text('Device')")
+        page.wait_for_selector(".card:has-text('RAISED BY TIME')", timeout=15_000)
+        return page
+
+    def test_a_timer_can_be_declared_without_leaving_the_editor(self):
+        """It could not be, for eight iterations after it was built.
+
+        A control law that runs on a period is the ordinary shape of embedded
+        control. The model could say so, the generator produced an entry point
+        and a constant for it, the oracle ran it -- and the only way to add one
+        was to edit the document in another program.
+        """
+        page = self.open_device()
+        page.click(".card:has-text('RAISED BY TIME') button:has-text('+ Add')")
+        page.wait_for_timeout(400)
+
+        timers = page.evaluate("() => state.doc.device.timers")
+        self.assertEqual(len(timers), 1, timers)
+        self.assertIn(timers[0]["event"],
+                      page.evaluate("() => state.doc.machines[0].events.map(e => e.name)"))
+        self.assertGreater(timers[0]["hz"], 0)
+        self.assertIn("ms", page.inner_text(".card:has-text('RAISED BY TIME')"),
+                      "the period a caller must honour should be shown")
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_a_declared_timer_reaches_the_generated_application(self):
+        page = self.open_device()
+        page.click(".card:has-text('RAISED BY TIME') button:has-text('+ Add')")
+        page.wait_for_timeout(400)
+        page.evaluate("""() => {
+            state.doc.device.timers[0].event = "tick";
+            state.doc.device.timers[0].hz = 50;
+            touch({ rerender: true });
+        }""")
+        page.wait_for_timeout(400)
+        document = page.evaluate("() => state.doc")
+
+        from model_based.project import document_from_dict, generate_sources
+
+        app = generate_sources(document_from_dict(document))["src/app.rs"]
+        self.assertIn("pub fn on_tick<S: Sink>", app)
+        self.assertIn("pub const TICK_HZ: f32 = 50.0;", app)
+        page.close()
+
+    def test_a_timer_sharing_an_event_with_a_message_is_called_out(self):
+        """It then runs at the period plus whatever arrives, which is rarely
+        what anyone means -- and the example's `tick` already comes from a
+        message, so this is the mistake nearest to hand."""
+        page = self.open_device()
+        page.click(".card:has-text('RAISED BY TIME') button:has-text('+ Add')")
+        page.evaluate("""() => {
+            state.doc.device.timers[0].event = "tick";
+            touch({ rerender: true });
+        }""")
+        page.wait_for_selector(".card:has-text('RAISED BY TIME') p.warn", timeout=10_000)
+        self.assertIn("plus whatever arrives",
+                      page.inner_text(".card:has-text('RAISED BY TIME') p.warn"))
+        page.close()
+
+    def test_the_graph_binding_is_editable(self):
+        """Which event runs the control law, and what feeds it, were also only
+        reachable by editing the document elsewhere."""
+        page = self.open_device()
+        card = page.locator(".card:has-text('RUNS THE BLOCK DIAGRAM')")
+        self.assertEqual(card.count(), 1)
+        rows = card.locator("tbody tr")
+        self.assertEqual(rows.count(), 2, "one row per graph input")
+        self.assertEqual(rows.nth(0).locator("td").first.inner_text(), "setpoint")
+
+        # Swap what feeds the setpoint and watch it reach the model.
+        rows.nth(0).locator("select").select_option("rate")
+        page.wait_for_timeout(400)
+        self.assertEqual(
+            page.evaluate("() => state.doc.device.compute.inputs.setpoint"), "rate")
+        page.close()
+
+    def test_removing_the_binding_says_the_graph_would_never_run(self):
+        page = self.open_device()
+        page.click(".card:has-text('RUNS THE BLOCK DIAGRAM') button.icon")
+        page.wait_for_timeout(900)
+        self.assertIsNone(page.evaluate("() => state.doc.device.compute"))
+        self.assertIn("never called",
+                      page.inner_text(".card:has-text('RUNS THE BLOCK DIAGRAM')"))
+        page.wait_for_function(
+            "() => (state.findings || []).some(f => f.code === 'blocks-not-executed')",
+            timeout=15_000)
+        page.close()

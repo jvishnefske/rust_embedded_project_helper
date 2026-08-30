@@ -257,7 +257,7 @@ PYTHONPATH=src python3 -m model_based.system_cli serve
 | State machines | a dense (state × event) transition table |
 | Blocks | the block diagram, its schedule, a scope, and the requirements it must meet — **where a first visit lands** |
 | Channels | message types, pubsub topics, and the transports under them |
-| Device | the model on a part: build, flash, and verify it against the model |
+| Device | the model on a part: what runs the graph, what time raises, and build, flash and verify |
 | Rust | the generated crate, and `cargo build` over it |
 
 Everything the editor does, `mbsys` also does, over the same file:
@@ -943,6 +943,26 @@ Adding sixty blocks to the worked example's control law grew the flashed image
 by **320 bytes** -- 77,872 to 78,192. Essentially all of a 76 KB image is
 esp-hal and the bootloader; the model itself is a few bytes per block, because
 what is generated is arithmetic and a jump table rather than a framework.
+
+### What makes it a controller
+
+The Device pane described a device that receives messages and publishes
+telemetry. Two things that make it a controller rather than a relay were
+reachable only by editing the document in another program:
+
+* **Runs the block diagram** -- which event runs the control law, and which
+  field of the message feeds each graph input.
+* **Raised by time** -- which events the passage of time raises, and how
+  often, with the period shown in milliseconds beside the rate.
+
+Both were modelled, validated, generated and tested. Neither could be reached
+by the person the tool is for, for twenty-two and eight iterations
+respectively. A capability nobody can find is not a capability.
+
+Declaring a timer on an event that an arriving message also raises is called
+out where it is typed: the model then runs at that period *plus* whatever
+arrives, which is rarely what anyone means -- and the worked example's `tick`
+already comes from a message, so it is the mistake nearest to hand.
 
 ## Flashing a part, and verifying the chain
 

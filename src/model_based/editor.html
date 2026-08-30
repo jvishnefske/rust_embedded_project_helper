@@ -2279,6 +2279,8 @@ function renderDevice() {
   $("pane").replaceChildren(
     h("div", { class: "split" }, renderDeviceSummary(device), h("div", {},
       renderDeviceInputs(device),
+      renderDeviceTimers(device),
+      renderDeviceCompute(device),
       renderDeviceTelemetry(device),
     )),
     renderLedger(),
@@ -2367,6 +2369,129 @@ function renderDeviceInputs(device) {
     h("p", { class: "hint" },
       "The condition is an ordinary expression over the message's own fields, " +
       "so it is checked the same way every other expression in the model is."),
+  );
+}
+
+/* What makes it a controller rather than a message relay.
+
+   The pane described a device that receives messages and publishes telemetry.
+   Which event runs the block graph, and which events the passage of time
+   raises, were reachable only by editing the document outside the editor --
+   both of them modelled, validated, generated and tested, and neither of them
+   reachable by the person the tool is for. */
+function eventNames(device) {
+  const machine = (state.doc.machines || []).find((m) => m.name === device.machine);
+  return machine ? machine.events.map((e) => e.name) : [];
+}
+
+/* The fields a graph input can be fed from: those of the message on whichever
+   channel raises the event the graph runs on. A timer raises no message, so a
+   timed graph reads the last one that arrived on the same channel. */
+function computeSources(device, event) {
+  const bound = (device.inputs || []).filter((i) => i.event === event);
+  const channels = state.doc.channels || { channels: [], types: [] };
+  const fields = [];
+  for (const item of bound) {
+    const channel = (channels.channels || []).find((c) => c.name === item.channel);
+    const type = channel && (channels.types || []).find((t) => t.name === channel.type);
+    for (const field of (type ? type.fields : [])) {
+      if (!fields.includes(field.name)) fields.push(field.name);
+    }
+  }
+  return fields;
+}
+
+function renderDeviceCompute(device) {
+  const graph = state.doc.blocks;
+  if (!graph || !(graph.blocks || []).length) return null;
+  const events = eventNames(device);
+
+  if (!device.compute) {
+    return h("div", { class: "card" },
+      cardHeader("Runs the block diagram"),
+      h("p", { class: "hint" },
+        "The document has a block diagram and nothing on the device runs it: " +
+        "it is generated into the firmware and never called."),
+      h("button", {
+        onclick: () => {
+          device.compute = { on: events[0] || "", inputs: {} };
+          touch({ rerender: true });
+        },
+      }, "Run the graph"));
+  }
+
+  const sources = computeSources(device, device.compute.on);
+  device.compute.inputs = device.compute.inputs || {};
+
+  return h("div", { class: "card" },
+    cardHeader("Runs the block diagram",
+      deleteButton("stop running the graph", () => { device.compute = null; })),
+    h("div", { class: "grid2", style: "margin-bottom:10px" },
+      ...field("On event", selectInput(device.compute, "on",
+                                       events.length ? events : [device.compute.on],
+                                       { rerender: true }),
+               "the graph runs, then the machine reacts, then telemetry is sent"),
+    ),
+    (graph.inputs || []).length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Graph input"), h("th", {}, "From message field"))),
+      h("tbody", {}, ...(graph.inputs || []).map((name) => h("tr", {},
+        h("td", { class: "mono", style: "width:180px" }, name),
+        h("td", {}, sources.length
+          ? selectInput(device.compute.inputs, name,
+                        sources.includes(device.compute.inputs[name])
+                          ? sources
+                          : [device.compute.inputs[name] || "", ...sources])
+          : h("span", { class: "muted" },
+              "nothing on this event carries fields")))))) : null,
+    h("p", { class: "hint" },
+      "A control law is a thing that runs when something arrives, so it is " +
+      "said with an event and the fields of the message that raised it. If a " +
+      "timer raises the event instead, the graph runs on the last message " +
+      "that did arrive."),
+  );
+}
+
+function renderDeviceTimers(device) {
+  device.timers = device.timers || [];
+  const events = eventNames(device);
+  const fromMessages = new Set((device.inputs || []).map((i) => i.event));
+
+  return h("div", { class: "card" },
+    cardHeader("Raised by time", h("button", {
+      class: "icon",
+      onclick: () => {
+        device.timers.push({ event: events[0] || "", hz: 100 });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    device.timers.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Event"), h("th", {}, "Rate (Hz)"), h("th", {}, "Period"),
+        h("th", {}, "Doc"), h("th", {}))),
+      h("tbody", {}, ...device.timers.map((timer, index) => h("tr", {},
+        h("td", { style: "width:150px" },
+          selectInput(timer, "event", events.length ? events : [timer.event],
+                      { rerender: true })),
+        h("td", { style: "width:110px" }, numberInput(timer, "hz", { blank: 0 })),
+        h("td", { class: "mono muted", style: "width:90px" },
+          timer.hz ? `${(1000 / timer.hz).toFixed(1)} ms` : "—"),
+        h("td", {}, textInput(timer, "doc", { mono: false })),
+        h("td", { class: "shrink" },
+          removeButton(device.timers, index)))))) : null,
+    ...device.timers.filter((t) => fromMessages.has(t.event)).map((t) =>
+      h("p", { class: "warn" },
+        h("span", { class: "mono" }, t.event),
+        " is raised by an arriving message as well, so the model runs at this " +
+        "period plus whatever arrives.")),
+    h("p", { class: "hint" },
+      device.timers.length
+        ? "The generated application gets an entry point per timer and a " +
+          "constant saying how often to call it, so the period a caller must " +
+          "honour comes from the model rather than from a comment."
+        : "A control law runs on a period whether or not anything arrived. " +
+          "Without a timer the only way into the application is an arriving " +
+          "byte, and the period has to be invented by whoever calls it."),
   );
 }
 
