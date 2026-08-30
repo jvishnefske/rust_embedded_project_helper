@@ -214,3 +214,54 @@ board, now that its behaviour can be predicted. That needs one design decision
 -- how a graph gets its inputs and where its outputs go -- and I intend to
 propose the minimal answer that reuses the existing device vocabulary rather
 than inventing scheduling concepts.
+
+---
+
+## Iteration 5 — the control law now runs on the board
+
+**Continuation, not a new pick.** Iteration 4 built the enabler; the value only
+exists once the graph executes. A control engineer evaluating this needs to see
+their control law run on the part, not compiled next to it.
+
+**The binding.** `compute` says which event runs the graph and where its inputs
+come from:
+
+```json
+"compute": {"on": "tick", "inputs": {"u": "rate"}}
+```
+
+Built from vocabulary the binding already had -- an event, and fields of the
+message that raised it -- rather than a new scheduling concept. A control law
+is a thing that runs when something arrives, and the binding already knew how
+to say that. It is also narrower than the blocks-to-machine coupling question
+still open with the user: nothing here lets a graph raise an event or a machine
+gate a subsystem, so those designs stay available.
+
+**Order is fixed and stated:** the graph computes from the message, then the
+machine reacts, then telemetry is published. That is the only order in which a
+published sample is consistent with itself, and both the generated device and
+the Python oracle follow it.
+
+**What made the test honest.** Wiring it into the worked example produced ten
+matching frames with the control law's contribution reading zero throughout --
+because the PI controller's error happens to be zero for that exchange. A zero
+matches whether or not the graph ran, so that proves nothing. The real test
+uses a gain of 2.5 where the value could not arise any other way, plus a second
+test asserting it reads zero when the binding is removed. Guarding the guard,
+because the first version of this test would have passed on dead code.
+
+**Model errors reported by three call sites that each knew less.** Wiring this
+up surfaced `validate_device` being called from three places without the graph,
+each then reporting a missing graph or an unresolvable telemetry field that was
+right there. Fixed at all three.
+
+**What I want falsified by a real user.**
+- Is one graph per device the right granularity? Real systems have several
+  control laws at different rates. The single-rate-per-graph answer exists
+  (blocks carry rates) but one `compute` binding does not.
+- Does binding graph inputs to *message fields* match how they think? The
+  alternative is binding to channels, or to machine variables, and I picked the
+  one that reuses existing vocabulary rather than the one they might expect.
+- Is "your control law is checked against the model, frame by frame" the thing
+  that makes them trust generated code, or do they want a coverage or MISRA
+  story first?

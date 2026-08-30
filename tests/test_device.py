@@ -41,7 +41,8 @@ class TestValidation(unittest.TestCase):
         binding = document.device
         for key, value in overrides.items():
             setattr(binding, key, value)
-        return codes(validate_device(binding, document.machines, document.channels))
+        return codes(validate_device(binding, document.machines, document.channels,
+                                     document.blocks))
 
     def test_the_example_binding_is_clean(self):
         self.assertEqual([f for f in self.check() if f != "no-telemetry"], [])
@@ -146,7 +147,8 @@ class TestOracle(unittest.TestCase):
     def test_telemetry_is_coerced_to_what_the_wire_carries(self):
         """Comparing against un-truncated values reports a difference every time."""
         document = example()
-        run = DeviceRun(document.device, document.machines, document.channels)
+        run = DeviceRun(document.device, document.machines, document.channels,
+                        document.blocks)
         out = run.deliver("hatch.command", {"open": 1.0, "rate": 0.0})
         self.assertEqual(len(out), 1)
         self.assertIsInstance(out[0]["state"], int)
@@ -154,7 +156,8 @@ class TestOracle(unittest.TestCase):
 
     def test_a_message_raises_only_the_events_whose_condition_holds(self):
         document = example()
-        run = DeviceRun(document.device, document.machines, document.channels)
+        run = DeviceRun(document.device, document.machines, document.channels,
+                        document.blocks)
         self.assertEqual(run.events_for("hatch.command", {"open": 1.0, "rate": 0.0}),
                          ["cmd_open"])
         self.assertEqual(run.events_for("hatch.command", {"open": 1.0, "rate": 1.0}),
@@ -170,3 +173,89 @@ class TestRoundTrip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestComputeBinding(unittest.TestCase):
+    """A control law that actually runs on the device.
+
+    Until now a block graph was generated into the firmware and never called:
+    the machine ran, the dataflow did not. `compute` says which event runs the
+    graph and where its inputs come from, reusing the vocabulary the binding
+    already had rather than inventing a scheduling concept.
+    """
+
+    def document(self):
+        """A graph whose contribution is unmistakable: y = u * 2.5."""
+        import json as _json
+        from pathlib import Path as _Path
+
+        from model_based.project import document_from_dict
+
+        base = _json.loads(
+            (_Path(__file__).resolve().parents[1] / "src" / "model_based"
+             / "example-system.json").read_text(encoding="utf-8")
+        )
+        base["blocks"] = {
+            "name": "law", "inputs": ["u"], "outputs": ["y"],
+            "blocks": [{"id": "k", "kind": "Gain", "params": {"k": 2.5}}],
+            "connections": [
+                {"source": {"block": None, "port": "u"},
+                 "target": {"block": "k", "port": "u"}},
+                {"source": {"block": "k", "port": "y"},
+                 "target": {"block": None, "port": "y"}},
+            ],
+        }
+        base["device"]["compute"] = {"on": "tick", "inputs": {"u": "rate"}}
+        base["device"]["telemetry"]["fields"]["current_ma"] = "y * 100"
+        return document_from_dict(base)
+
+    def test_it_validates(self):
+        document = self.document()
+        errors = [f for f in validate_device(
+            document.device, document.machines, document.channels, document.blocks
+        ) if f.severity == "ERROR"]
+        self.assertEqual(errors, [])
+
+    def test_an_unbound_graph_input_is_refused(self):
+        """A control law with an unbound input computes from a zero nobody
+        chose, which is the kind of wrong that looks like data."""
+        document = self.document()
+        document.device.compute.inputs.clear()
+        codes = [f.code for f in validate_device(
+            document.device, document.machines, document.channels, document.blocks)]
+        self.assertIn("unbound-input", codes)
+
+    def test_an_event_nothing_raises_would_never_run_the_graph(self):
+        from model_based.device import Compute
+
+        document = self.document()
+        document.device.compute = Compute(on="overcurrent", inputs={"u": "rate"})
+        codes = [f.code for f in validate_device(
+            document.device, document.machines, document.channels, document.blocks)]
+        self.assertIn("uncaused-compute", codes)
+
+    def test_the_oracle_runs_the_graph_and_the_telemetry_shows_it(self):
+        """The discriminating check: the value could not arise without the
+        graph having run. A control law that outputs zero would pass a test
+        that only asked whether the frames matched."""
+        document = self.document()
+        run = DeviceRun(document.device, document.machines, document.channels,
+                        document.blocks)
+        # `tick` is only handled once the hatch is opening, so open it first.
+        run.deliver("hatch.command", {"open": 1.0, "rate": 0.0})
+        frames = run.deliver("hatch.command", {"open": 1.0, "rate": 1.0})
+        self.assertTrue(frames)
+        self.assertEqual(frames[0]["current_ma"], 250,
+                         "u=1 through a gain of 2.5, scaled by 100")
+
+    def test_without_the_binding_the_graph_contributes_nothing(self):
+        """Guards the guard: if this stopped being true, the test above would
+        pass whether or not the graph ran."""
+        document = self.document()
+        document.device.compute = None
+        document.device.telemetry.fields["current_ma"] = "0"
+        run = DeviceRun(document.device, document.machines, document.channels,
+                        document.blocks)
+        run.deliver("hatch.command", {"open": 1.0, "rate": 0.0})
+        frames = run.deliver("hatch.command", {"open": 1.0, "rate": 1.0})
+        self.assertEqual(frames[0]["current_ma"], 0)

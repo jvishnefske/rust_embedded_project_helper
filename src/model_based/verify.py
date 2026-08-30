@@ -387,7 +387,8 @@ def default_script(
     order = {c.name: i for i, c in enumerate(document.channels.channels)}
 
     steps: list[Step] = []
-    oracle = DeviceRun(binding, document.machines, document.channels)
+    oracle = DeviceRun(binding, document.machines, document.channels,
+                       document.blocks)
     for item in binding.inputs:
         channel = topics.get(item.channel)
         if channel is None:
@@ -502,9 +503,14 @@ def build_pipeline(
         return report, None, steps
 
     finish = _timed(report, "model", "The model validates")
-    findings = validate_document(document) + validate_device(
-        binding, document.machines, document.channels
-    )
+    # `validate_document` already validates the device when the document
+    # carries one; the extra call is only for a binding passed in explicitly,
+    # and it needs the graph or it reports a missing one that is right there.
+    findings = list(validate_document(document))
+    if binding is not document.device:
+        findings += validate_device(
+            binding, document.machines, document.channels, document.blocks
+        )
     errors = [f for f in findings if f.severity == "ERROR"]
     finish(
         not errors,

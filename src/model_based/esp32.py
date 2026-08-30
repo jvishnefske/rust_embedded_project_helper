@@ -216,10 +216,64 @@ impl Default for Decoder {{
     )
 
 
+def _compute_parts(document: SystemDocument, binding: DeviceBinding) -> dict[str, str]:
+    """The pieces app.rs needs to run a block graph, or empty strings.
+
+    A model with no `compute` binding generates exactly what it generated
+    before: no field, no call, no outputs. A feature that rewrites the output
+    of models which do not use it is not a feature.
+    """
+    graph = document.blocks
+    if binding.compute is None or graph is None or not graph.blocks:
+        return {"field": "", "init": "", "call": "", "outputs": "", "state": ""}
+
+    ports = list(graph.outputs)
+    fields = "".join(
+        f"    /// Latest value of the graph's `{name}` output.\n"
+        f"    pub {name}: f32,\n" for name in ports
+    )
+    arguments = ", ".join(
+        _field_as_float(binding.compute.inputs[port],
+                        _message_field_type(document, binding, port))
+        for port in graph.inputs
+    )
+    if len(ports) == 1:
+        capture = f"self.{ports[0]} = self.blocks.step({arguments});"
+    else:
+        names = ", ".join(f"self.{name}" for name in ports)
+        capture = f"let ({names}) = self.blocks.step({arguments});"
+    return {
+        "field": "    blocks: blocks::Model,\n" + fields,
+        "init": "            blocks: blocks::Model::new(),\n"
+                + "".join(f"            {name}: 0.0,\n" for name in ports),
+        "call": (
+            "                    // The graph computes from the message, then the\n"
+            "                    // machine reacts, then telemetry is published --\n"
+            "                    // the only order in which a published sample is\n"
+            "                    // consistent with itself.\n"
+            f"                    {capture}\n"
+        ),
+        "outputs": ", ".join(ports),
+        "state": "",
+    }
+
+
+def _message_field_type(
+    document: SystemDocument, binding: DeviceBinding, port: str
+) -> str:
+    assert document.channels is not None and binding.compute is not None
+    raiser = next(i for i in binding.inputs if i.event == binding.compute.on)
+    channel = document.channels.channels_by_name()[raiser.channel]
+    message = document.channels.types_by_name()[channel.type]
+    wanted = binding.compute.inputs[port]
+    return next(f.ty for f in message.fields if f.name == wanted)
+
+
 def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
     """The device's whole behaviour: bytes in, events dispatched, bytes out."""
     channels = document.channels
     assert channels is not None
+    compute = _compute_parts(document, binding)
     machine = next(m for m in document.machines if m.name == binding.machine)
     struct = camel(machine.name)
     module = machine.name
@@ -242,9 +296,14 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
                        lambda name: _field_as_float(name, types[name]))
                 if item.when else "true"
             )
+            runs_graph = (
+                binding.compute is not None and item.event == binding.compute.on
+                and compute["call"]
+            )
             checks.append(
                 f"                    if {condition} {{\n"
-                f"                        self.dispatch({module}::Event::{camel(item.event)}, sink);\n"
+                + (compute["call"] if runs_graph else "")
+                + f"                        self.dispatch({module}::Event::{camel(item.event)}, sink);\n"
                 f"                    }}"
             )
         arms.append(
@@ -260,11 +319,16 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
         symbol = by_topic[binding.telemetry.channel].symbol
         known = {v.name for v in machine.variables}
 
+        outputs = set(document.blocks.outputs) if (
+            document.blocks and binding.compute) else set()
+
         def resolve(name: str) -> str:
             if name == "state":
                 return "(self.machine.state() as u8 as f32)"
             if name == "seq":
                 return "(self.seq as f32)"
+            if name in outputs:
+                return f"self.{name}"
             if name in known:
                 return f"self.machine.{name}"
             raise DeviceError(
@@ -295,6 +359,9 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
             "            sink.write(&encoded[..n]);\n        }\n    }\n"
         )
 
+    compute_field = compute["field"]
+    compute_init = compute["init"]
+    compute_use = "\nuse crate::blocks;" if compute["field"] else ""
     return (
         _HEADER
         + f'''//! The device: framed bytes in, modelled events out.
@@ -304,7 +371,7 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
 //! against, which is why the simulator is not a separate implementation.
 
 use crate::framing::{{self, Decoder, MAX_ENCODED, MAX_FRAME}};
-use crate::{{channels, {module}}};
+use crate::{{channels, {module}}};{compute_use}
 
 /// Somewhere to put bytes. One implementation per binary: a UART on the
 /// device, stdout in the simulator. Nothing above it knows which.
@@ -314,7 +381,7 @@ pub trait Sink {{
 
 pub struct App {{
     machine: {module}::{struct},
-    decoder: Decoder,
+{compute_field}    decoder: Decoder,
     seq: u32,
 }}
 
@@ -322,7 +389,7 @@ impl App {{
     pub const fn new() -> Self {{
         Self {{
             machine: {module}::{struct}::new(),
-            decoder: Decoder::new(),
+{compute_init}            decoder: Decoder::new(),
             seq: 0,
         }}
     }}
@@ -618,7 +685,9 @@ def firmware_sources(
     """
     if document.channels is None:
         raise DeviceError("a device needs channels; the document declares none")
-    findings = validate_device(binding, document.machines, document.channels)
+    findings = validate_device(
+        binding, document.machines, document.channels, document.blocks
+    )
     errors = [f for f in findings if f.severity == "ERROR"]
     if errors:
         raise DeviceError(

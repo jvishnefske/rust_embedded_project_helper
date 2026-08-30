@@ -26,6 +26,7 @@ from typing import Any
 
 from model_based import expr
 from model_based.channels import SCALARS, ChannelSystem, MessageType
+from model_based.graph import BlockGraph
 from model_based.findings import Finding, sort_findings
 from model_based.statemachine import StateMachine, parse_action
 
@@ -135,6 +136,26 @@ class InputBinding:
 
 
 @dataclass(frozen=True, slots=True)
+class Compute:
+    """When the block graph runs, and where its inputs come from.
+
+    Deliberately built from vocabulary the binding already has -- an event, and
+    fields of the message that raised it -- rather than a new scheduling
+    concept. A control law is a thing that runs when something arrives, and the
+    binding already knows how to say that.
+
+    Order on the device is: the graph computes from the message, then the
+    machine reacts, then telemetry is published. So telemetry can read the
+    graph's fresh outputs and the machine's new state in the same frame, which
+    is the only ordering where a published sample is self-consistent.
+    """
+
+    on: str
+    #: graph input port -> field of the message that raised the event
+    inputs: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class Telemetry:
     """What the device sends back, and where each field comes from.
 
@@ -169,6 +190,7 @@ class DeviceBinding:
     baud: int = 115200
     interface: str = "uart0"
     inputs: list[InputBinding] = field(default_factory=list)
+    compute: Compute | None = None
     telemetry: Telemetry | None = None
 
     @property
@@ -194,6 +216,7 @@ def validate_device(
     binding: DeviceBinding,
     machines: list[StateMachine],
     channels: ChannelSystem | None,
+    blocks: "BlockGraph | None" = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
     if binding.interface not in INTERFACES:
@@ -248,6 +271,57 @@ def validate_device(
                 f"every message on {item.channel} raises {item.event}",
             ))
 
+    if binding.compute is not None:
+        subject = "compute"
+        if blocks is None or not blocks.blocks:
+            findings.append(Finding(
+                "ERROR", "no-graph", subject,
+                "the device is told to run a block graph and the document has "
+                "none",
+            ))
+        else:
+            if machine is not None and binding.compute.on not in machine.event_names():
+                findings.append(Finding(
+                    "ERROR", "unknown-event", subject,
+                    f"{binding.compute.on!r} is not an event of {machine.name!r}",
+                ))
+            raiser = next((i for i in binding.inputs
+                           if i.event == binding.compute.on), None)
+            if raiser is None:
+                findings.append(Finding(
+                    "ERROR", "uncaused-compute", subject,
+                    f"nothing raises {binding.compute.on!r}, so the graph would "
+                    "never run",
+                ))
+            for port in blocks.inputs:
+                if port not in binding.compute.inputs:
+                    findings.append(Finding(
+                        "ERROR", "unbound-input", f"compute.{port}",
+                        "the graph reads it and nothing supplies it; a control "
+                        "law with an unbound input computes from a zero nobody "
+                        "chose",
+                    ))
+            message_fields: set[str] = set()
+            if raiser is not None and channels is not None:
+                channel = channels.channels_by_name().get(raiser.channel)
+                if channel is not None:
+                    message_fields = {
+                        f.name for f in channels.types_by_name()[channel.type].fields
+                    }
+            for port, source in binding.compute.inputs.items():
+                if port not in blocks.inputs:
+                    findings.append(Finding(
+                        "ERROR", "unknown-graph-input", f"compute.{port}",
+                        f"the graph has no input {port!r}; it has "
+                        f"{', '.join(blocks.inputs) or 'none'}",
+                    ))
+                if message_fields and source not in message_fields:
+                    findings.append(Finding(
+                        "ERROR", "unknown-field", f"compute.{port}",
+                        f"reads {source!r}, which the triggering message does "
+                        f"not carry ({', '.join(sorted(message_fields))})",
+                    ))
+
     if binding.telemetry is None:
         findings.append(Finding(
             "WARNING", "no-telemetry", binding.machine or "device",
@@ -262,7 +336,8 @@ def validate_device(
             ))
         else:
             message = types.get(channel.type)
-            known = [*machine.variable_names(), *RUNTIME_VARIABLES]
+            known = [*machine.variable_names(), *RUNTIME_VARIABLES,
+                     *(blocks.outputs if blocks and binding.compute else [])]
             declared = set(binding.telemetry.fields)
             for f in (message.fields if message else ()):
                 if f.name not in declared:
@@ -373,12 +448,24 @@ class DeviceRun:
         binding: DeviceBinding,
         machines: list[StateMachine],
         channels: ChannelSystem,
+        blocks: BlockGraph | None = None,
     ) -> None:
         machine = next(m for m in machines if m.name == binding.machine)
         self.binding = binding
         self.channels = channels
         self.run = MachineRun(machine)
         self.seq = 0
+        # The graph runs here too, for the same reason the machine does: what
+        # the device will compute has to be predictable, or the comparison at
+        # the end of the chain has nothing to compare against.
+        self.graph = None
+        self.outputs: dict[str, float] = {}
+        if binding.compute is not None and blocks is not None and blocks.blocks:
+            from model_based.blocks import catalogue
+            from model_based.graph import BlockRun, resolve
+
+            self.graph = BlockRun(blocks, resolve(blocks, catalogue()))
+            self.outputs = {name: 0.0 for name in blocks.outputs}
 
     def events_for(self, topic: str, message: dict[str, float]) -> list[str]:
         """Which events a message raises, in the order the bindings declare."""
@@ -396,6 +483,16 @@ class DeviceRun:
         """Delivers one message and returns the telemetry it produces."""
         out = []
         for event in self.events_for(topic, message):
+            # Graph first, then the machine, then publish -- the order the
+            # generated device uses, and the only one where a published sample
+            # is consistent with itself.
+            if (self.graph is not None and self.binding.compute is not None
+                    and event == self.binding.compute.on):
+                inputs = {
+                    port: float(message.get(source, 0.0))
+                    for port, source in self.binding.compute.inputs.items()
+                }
+                self.outputs = self.graph.step(**inputs)
             if self.run.dispatch(event):
                 out.append(self.telemetry())
         return out
@@ -406,6 +503,7 @@ class DeviceRun:
         channel = self.channels.channels_by_name()[self.binding.telemetry.channel]
         message: MessageType = self.channels.types_by_name()[channel.type]
         env = dict(self.run.variables)
+        env.update({name: float(value) for name, value in self.outputs.items()})
         env["state"] = float(self.run.state_ordinal)
         env["seq"] = float(self.seq)
         self.seq += 1
@@ -437,6 +535,10 @@ def device_from_dict(doc: dict[str, Any]) -> DeviceBinding:
             )
             for i in doc.get("inputs", [])
         ],
+        compute=Compute(
+            on=doc["compute"]["on"],
+            inputs=dict(doc["compute"].get("inputs", {})),
+        ) if doc.get("compute") else None,
         telemetry=Telemetry(
             channel=telemetry["channel"], fields=dict(telemetry.get("fields", {}))
         ) if telemetry else None,
@@ -454,6 +556,9 @@ def device_to_dict(binding: DeviceBinding) -> dict[str, Any]:
             for i in binding.inputs
         ],
     }
+    if binding.compute is not None:
+        out["compute"] = {"on": binding.compute.on,
+                          "inputs": dict(binding.compute.inputs)}
     if binding.telemetry is not None:
         out["telemetry"] = {
             "channel": binding.telemetry.channel,

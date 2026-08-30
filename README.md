@@ -862,6 +862,27 @@ before anything is hashed.
 So the matrix's first find was a flaw in its own comparison rather than in the
 system. That is worth writing down as what it was.
 
+## Running a control law on the device
+
+A block graph used to be generated into the firmware and never called: the
+state machine ran, the dataflow did not. A `compute` binding says which event
+runs the graph and where its inputs come from:
+
+```json
+"compute": { "on": "tick", "inputs": { "setpoint": "open", "measured": "rate" } }
+```
+
+Nothing new was invented to say it — an event, and fields of the message that
+raised it, are vocabulary the device binding already had. The order on the
+device is fixed and worth stating: **the graph computes from the message, then
+the machine reacts, then telemetry is published**, which is the only order in
+which a published sample is consistent with itself. Telemetry expressions can
+read the graph's outputs by name alongside the machine's variables.
+
+The Python oracle runs the graph in the same order, so what the device computes
+is compared frame by frame against what the model says it should — the same
+check the state machine already got, now covering the arithmetic too.
+
 ## What the model can and cannot say
 
 Four questions worth answering precisely, because the difference between

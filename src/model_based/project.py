@@ -191,17 +191,19 @@ def validate_document(
         except (BlockError, GraphError) as exc:
             findings.append(Finding("ERROR", "bad-graph", "blocks", str(exc)))
     if (document.blocks is not None and document.blocks.blocks
-            and document.device is not None):
+            and document.device is not None and document.device.compute is None):
         findings.append(Finding(
             "WARNING", "blocks-not-executed", "blocks",
             "the document has both a block graph and a device, and nothing on "
             "the device runs the graph: it is generated into the firmware and "
-            "never called. The machine runs; the control law does not.",
+            "never called. Give the device a `compute` binding saying which "
+            "event runs the graph and where its inputs come from.",
         ))
     if document.device is not None:
         findings += _prefixed(
             "device",
-            validate_device(document.device, document.machines, document.channels),
+            validate_device(document.device, document.machines, document.channels,
+                            document.blocks),
         )
     return sort_findings(findings)
 
