@@ -1539,3 +1539,64 @@ enclosing one says which child a transition to it lands in.
 - Three of the last four iterations have been about reachability rather than
   capability. That was the right seam to work while it kept yielding, and the
   register is my attempt to stop having to find it by eye.
+
+## Iteration 31 — the verdict belongs to the thing it judges
+
+**The change.** The Blocks pane had three cards where it needed two:
+"Requirements" (verdicts, from iteration 8), "What the system must do"
+(the requirement editor, from iteration 29) and "Checks" (the check editor,
+also 29). Two of those names mean the same thing to a reader. Each requirement
+and each check is now one row that you edit *and* read the verdict from, and
+the requirements card's heading carries the one-line answer people arrive
+with: `all 2 met under step-up`, or `1 of 2 not met`.
+
+**Why this and not something new.** I did not measure the pane until this
+iteration. It was 3306 px in a 950 px window -- 3.5 screens -- and the second
+and third screens were three cards about verification, one of which was a
+read-only copy of the other two. This is not a missing capability; it is the
+cost of having added editors *beside* the card that judged them instead of
+into it, twice, without ever looking at the result end to end. A person
+evaluating this tool against Stateflow reads the pane top to bottom once.
+Two adjacent cards with near-identical names is the kind of thing that reads
+as an unfinished tool, and no feature I could have added instead would have
+undone that impression.
+
+**What the merge exposed that neither card could say.** A verdict is only
+about the run on screen. `responds-to-a-step` is scoped to two of three
+scenarios; under the third its requirement is not met and not broken, it is
+*unasked*. The old split made this unsayable -- the verdict card listed check
+results and the editor listed requirements, and nothing joined them per
+scenario. The merged row says `no check asks`, and the heading counts only
+what was asked, so it cannot show a stale green from a scenario you are not
+looking at. That is the test I added, and reverting the scenario filter fails
+it.
+
+**The thing that nearly went wrong.** `paintScope` runs when an async
+simulation returns, which can be while someone is typing into a requirement.
+Replacing the card, as the old verdict-only card was replaced, would now eat
+the caret. Verdict cells carry `data-verdict="req:<id>"` and only those are
+repainted -- the same discipline `paintBlocks` already had, extended to the
+cards that grew inputs.
+
+**A measurement I was wrong about.** I read a screenshot as showing the scope
+plotting one series with the inputs off-axis, and started to treat it as a
+bug. `state.sim.show` is `['in:setpoint', 'in:measured', 'command']` and all
+three are drawn; the screenshot was cropped above the lower gridlines. Worth
+recording because it is the second time this loop I have read a cropped
+render as a defect, and both times the check that settled it took under a
+minute.
+
+**What I want falsified by a real user.**
+- The pane is still 3.2 screens. I have assumed the order (diagram, trace,
+  verification, tables) is what someone reads top to bottom; I have never
+  watched anyone do it. If they arrive wanting to *change a gain*, the tables
+  are on screen three and the whole ordering is wrong.
+- The requirements card now shows the id in an editable field rather than as
+  text. That is better for authoring and worse for scanning, and I do not
+  know which one a first visit is doing.
+- A requirement nothing verifies anywhere says `no check asks` in amber; one
+  whose checks are scoped to other scenarios says `not asked in step-down` in
+  grey. I split these while writing this entry, having first shipped them as
+  the same sentence. The distinction is the one that matters -- a hole versus
+  a scope somebody chose -- but I am guessing that grey/amber carries it, and
+  a person skimming may read both as "fine".

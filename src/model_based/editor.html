@@ -1848,9 +1848,7 @@ function renderBlocks() {
     // evidence before they want a parameter table, and the evidence is the
     // diagram, the trace and the verdicts.
     renderScope(graph),
-    h("div", { id: "checks" }, renderChecks()),
-    renderRequirements(),
-    renderCheckEditor(),
+    h("div", { id: "checks" }, renderRequirements(), renderCheckEditor()),
     renderBlockTable(graph),
     renderConnectionTable(graph),
     h("div", { id: "schedcard" }, renderScheduleCard(graph)),
@@ -2086,34 +2084,126 @@ function optional(list, current) {
   return list.includes(current) ? list : [current || "", ...list];
 }
 
+function verdictsById() {
+  return Object.fromEntries(
+    (((state.trace || {}).checks) || []).map((result) => [result.id, result]));
+}
+
+/* The checks that apply to the scenario on screen. A check scoped to other
+   scenarios is not failing here; it is simply not being asked. */
+function checksHere() {
+  const scenario = currentScenario();
+  return (state.doc.checks || []).filter(
+    (check) => !check.scenarios || !check.scenarios.length
+            || check.scenarios.includes(scenario.id));
+}
+
+function verdictCell(result) {
+  if (!result) return h("span", { class: "muted" }, "…");
+  return h("div", {},
+    h("span", { class: result.ok ? "ok" : "bad" }, result.ok ? "met" : "NOT MET"),
+    h("div", { class: "sub" }, result.message));
+}
+
+/* One line for the whole card, because the question a person arrives with is
+   "is anything broken", not "what does each row say". */
+function requirementSummary() {
+  const results = verdictsById();
+  const here = checksHere();
+  const asked = (state.doc.requirements || []).filter(
+    (requirement) => here.some((check) => check.verifies === requirement.id));
+  if (!asked.length) return h("span", { class: "warn" }, "nothing checked");
+  const verdicts = asked.map((requirement) => here
+    .filter((check) => check.verifies === requirement.id)
+    .map((check) => results[check.id]));
+  if (verdicts.some((row) => row.some((verdict) => !verdict))) {
+    return h("span", { class: "muted" }, "…");
+  }
+  const failed = verdicts.filter((row) => row.some((verdict) => !verdict.ok)).length;
+  return failed
+    ? h("span", { class: "bad" }, `${failed} of ${asked.length} not met`)
+    : h("span", { class: "ok" },
+        `all ${asked.length} met under ${currentScenario().id}`);
+}
+
+function paintVerdicts() {
+  const results = verdictsById();
+  const applies = new Set(checksHere().map((check) => check.id));
+  const summary = $("reqsummary");
+  if (summary) summary.replaceChildren(requirementSummary());
+  for (const cell of document.querySelectorAll("[data-verdict]")) {
+    const [kind, id] = splitOnce(cell.dataset.verdict, ":");
+    cell.replaceChildren(kind === "req"
+      ? requirementVerdict(id, results)
+      : applies.has(id)
+        ? verdictCell(results[id])
+        : h("span", { class: "muted" }, "not in this scenario"));
+  }
+}
+
+function splitOnce(text, separator) {
+  const at = text.indexOf(separator);
+  return [text.slice(0, at), text.slice(at + separator.length)];
+}
+
+/* A requirement is met here when every check that asks about it passes, and
+   unasked when none does — which is not the same as met. */
+function requirementVerdict(id, results) {
+  const asking = checksHere().filter((check) => check.verifies === id);
+  if (!asking.length) {
+    /* A requirement nothing verifies anywhere is a hole. One whose checks are
+       scoped to other scenarios is not: this run simply does not exercise it,
+       and calling both the same thing hides the hole among the deliberate. */
+    return (state.doc.checks || []).some((check) => check.verifies === id)
+      ? h("span", { class: "muted" }, `not asked in ${currentScenario().id}`)
+      : h("span", { class: "warn" }, "no check asks");
+  }
+  const verdicts = asking.map((check) => results[check.id]).filter(Boolean);
+  if (verdicts.length < asking.length) return h("span", { class: "muted" }, "…");
+  const failing = verdicts.filter((verdict) => !verdict.ok);
+  if (failing.length) {
+    return h("div", {}, h("span", { class: "bad" }, "NOT MET"),
+      h("div", { class: "sub" }, failing[0].message));
+  }
+  return h("span", { class: "ok" },
+    `met by ${verdicts.length} check${verdicts.length === 1 ? "" : "s"}`);
+}
+
 function renderRequirements() {
   const doc = state.doc;
   doc.requirements = doc.requirements || [];
   doc.checks = doc.checks || [];
+  const results = verdictsById();
+  const scenario = currentScenario();
 
   return h("div", { class: "card", id: "requirements" },
-    cardHeader("What the system must do", h("button", {
-      class: "icon",
-      onclick: () => {
-        doc.requirements.push({
-          id: `REQ-${doc.requirements.length + 1}`,
-          text: "",
-        });
-        touch({ rerender: true });
-      },
-    }, "+ Add")),
+    cardHeader("Requirements",
+      h("span", { class: "sub" }, `under ${scenario.id}`),
+      h("span", { id: "reqsummary" }, requirementSummary()),
+      h("button", {
+        class: "icon",
+        onclick: () => {
+          doc.requirements.push({ id: `REQ-${doc.requirements.length + 1}`, text: "" });
+          touch({ rerender: true });
+        },
+      }, "+ Add")),
     doc.requirements.length ? h("table", {},
       h("thead", {}, h("tr", {},
-        h("th", {}, "Id"), h("th", {}, "What it must do"), h("th", {}))),
-      h("tbody", {}, ...doc.requirements.map((requirement, index) => h("tr", {},
-        h("td", { style: "width:190px" }, textInput(requirement, "id")),
-        h("td", {}, textInput(requirement, "text", { mono: false })),
-        h("td", { class: "shrink" },
-          removeButton(doc.requirements, index)))))) : null,
+        h("th", {}, "Id"), h("th", {}, "What it must do"),
+        h("th", {}, "Here"), h("th", {}))),
+      h("tbody", {}, ...doc.requirements.map((requirement, index) =>
+        h("tr", {},
+          h("td", { style: "width:190px" }, textInput(requirement, "id")),
+          h("td", {}, textInput(requirement, "text", { mono: false })),
+          h("td", { style: "width:210px", "data-verdict": `req:${requirement.id}` },
+            requirementVerdict(requirement.id, results)),
+          h("td", { class: "shrink" }, removeButton(doc.requirements, index)))))) : null,
     h("p", { class: "hint" },
       "Everything else here checks that the code matches the model. A " +
       "requirement is the only part that says what the model is supposed to " +
-      "do, and a check below is what makes it something a build can fail on."),
+      "do, and a check below is what makes it something a build can fail on. " +
+      "A requirement nothing asks about is not one the build would notice " +
+      "breaking."),
   );
 }
 
@@ -2123,6 +2213,8 @@ function renderCheckEditor() {
   const requirements = (doc.requirements || []).map((r) => r.id);
   const scenarios = (doc.scenarios || []).map((s) => s.id);
   const signals = watchableSignals();
+  const results = verdictsById();
+  const applies = new Set(checksHere().map((c) => c.id));
 
   return h("div", { class: "card", id: "checkeditor" },
     cardHeader("Checks", h("button", {
@@ -2140,21 +2232,25 @@ function renderCheckEditor() {
     doc.checks.length ? h("table", {},
       h("thead", {}, h("tr", {},
         h("th", {}, "Check"), h("th", {}, "Verifies"), h("th", {}, "Watches"),
-        h("th", {}, "Must hold"), h("th", {}))),
+        h("th", {}, "Must hold"), h("th", {}, "Here"), h("th", {}))),
       h("tbody", {}, ...doc.checks.flatMap((check, index) => [
         h("tr", {},
-          h("td", { style: "width:170px" }, textInput(check, "id")),
-          h("td", { style: "width:170px" },
+          h("td", { style: "width:160px" }, textInput(check, "id")),
+          h("td", { style: "width:160px" },
             selectInput(check, "verifies", optional(requirements, check.verifies),
                         { rerender: true })),
-          h("td", { style: "width:170px" },
+          h("td", { style: "width:160px" },
             selectInput(check, "signal", optional(signals, check.signal),
                         { rerender: true })),
           h("td", {}, textInput(check, "expect")),
+          h("td", { style: "width:210px", "data-verdict": `chk:${check.id}` },
+            applies.has(check.id)
+              ? verdictCell(results[check.id])
+              : h("span", { class: "muted" }, "not in this scenario")),
           h("td", { class: "shrink" }, removeButton(doc.checks, index))),
         h("tr", { class: "detail" },
           h("td", { class: "muted" }, "at"),
-          h("td", { colspan: 3 },
+          h("td", { colspan: 4 },
             h("div", { class: "inline" },
               h("label", {}, h("span", { class: "muted" }, "samples"),
                 selectInput(check, "mode",
@@ -2178,69 +2274,10 @@ function renderCheckEditor() {
     h("p", { class: "hint" },
       "A condition is an expression over one sample, with `x` for its value " +
       "and `t` for its time. `always` is every sample in the window and " +
-      "`eventually` is at least one — which is what \"reaches ready within " +
+      "`eventually` is at least one \u2014 which is what \"reaches ready within " +
       "200 ms\" means and a for-all check cannot say. A window that starts " +
       "`after` something happens follows the model when the stimulus is " +
       "retimed; one pinned to the clock does not, and goes wrong quietly."),
-  );
-}
-
-function renderChecks() {
-  const checks = state.doc.checks || [];
-  const requirements = state.doc.requirements || [];
-  if (!checks.length && !requirements.length) return null;
-  const scenario = currentScenario();
-  const results = Object.fromEntries(
-    ((state.trace || {}).checks || []).map((result) => [result.id, result]));
-  const here = checks.filter((check) => !check.scenarios
-                                     || !check.scenarios.length
-                                     || check.scenarios.includes(scenario.id));
-  const text = Object.fromEntries(requirements.map((r) => [r.id, r.text]));
-  const verified = new Set(checks.map((check) => check.verifies));
-  const failed = here.filter((check) => results[check.id]
-                                     && !results[check.id].ok).length;
-
-  return h("div", { class: "card" },
-    cardHeader("Requirements",
-      h("span", { class: "sub" }, `under ${scenario.id}`),
-      h("span", { class: failed ? "bad" : "ok" },
-        failed ? `${failed} of ${here.length} not met`
-               : `${here.length} check${here.length === 1 ? "" : "s"} met`)),
-    h("table", {},
-      h("thead", {}, h("tr", {},
-        h("th", {}, "Check"), h("th", {}, "Verifies"), h("th", {}, "Result"))),
-      h("tbody", {}, ...here.map((check) => {
-        const result = results[check.id];
-        return h("tr", {},
-          h("td", {},
-            h("div", { class: "mono" }, check.id),
-            h("div", { class: "sub" }, `${check.signal}: ${check.expect}`)),
-          h("td", {},
-            h("div", { class: "mono" }, check.verifies || "—"),
-            h("div", { class: "sub" }, text[check.verifies] || "")),
-          h("td", {}, result
-            ? h("div", {},
-                h("span", { class: result.ok ? "ok" : "bad" },
-                  result.ok ? "met" : "NOT MET"),
-                h("div", { class: "sub" }, result.message))
-            : h("span", { class: "muted" }, "…")));
-      }))),
-    ...requirements.filter((r) => !verified.has(r.id)).map((r) =>
-      h("p", { class: "warn" },
-        h("span", { class: "mono" }, r.id),
-        " is not verified by any check, so nothing in the build would notice " +
-        "if the system stopped meeting it.")),
-    h("p", { class: "hint" },
-      "Everything else here checks that the code matches the model. These are " +
-      "the only part that checks the model is right, which is a different " +
-      "question. A condition is an expression over one signal with `x` for the " +
-      "sample and `t` for its time, and it must hold at every sample in its " +
-      "window — a window that catches no samples fails, because a requirement " +
-      "nothing ran against is not a requirement that was met. `mbsys check` " +
-      "runs these and exits non-zero, which is the whole of what CI needs. " +
-      "Every check runs under every scenario unless it names some, so a " +
-      "requirement is judged against all the conditions you have written " +
-      "down rather than the one you happened to be looking at."),
   );
 }
 
@@ -2302,8 +2339,7 @@ function paintScope(graph) {
   ensureTrace(graph);
   const plot = $("plot");
   if (plot) plot.replaceChildren(renderPlot(graph));
-  const checks = $("checks");
-  if (checks) checks.replaceChildren(...[renderChecks()].filter(Boolean));
+  paintVerdicts();
 }
 
 function renderRust() {

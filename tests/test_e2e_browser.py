@@ -598,9 +598,15 @@ class TestTheEditorInABrowser(unittest.TestCase):
                                timeout=15_000)
         # The card heading is upper-cased by the stylesheet.
         card = page.inner_text(".card:has-text('REQUIREMENTS')").lower()
-        self.assertIn("req-command-limit", card)
-        self.assertIn("2 checks met", card)
+        self.assertIn("all 2 met", card)
         self.assertNotIn("not met", card)
+        # The id is editable now, so it is a field value rather than text.
+        ids = page.eval_on_selector_all(
+            "#requirements tbody tr td:first-child input", "n => n.map(i => i.value)")
+        self.assertIn("REQ-COMMAND-LIMIT", ids)
+        self.assertEqual(
+            "met by 1 check",
+            page.inner_text('[data-verdict="req:REQ-COMMAND-LIMIT"]'))
         self.assertEqual(self.errors, [])
         page.close()
 
@@ -633,6 +639,33 @@ class TestTheEditorInABrowser(unittest.TestCase):
         self.assertIn("within-actuator-range", marked[0])
         page.close()
 
+    def test_a_scenario_that_does_not_exercise_a_requirement_says_so(self):
+        """A verdict is only ever about the run on screen.
+
+        `responds-to-a-step` is scoped to two of the three scenarios. Under
+        the third, the requirement it verifies is neither met nor broken --
+        it is unasked, and a card that showed the last green verdict, or
+        nothing at all, would be claiming coverage this run does not have.
+        """
+        page = self.open_blocks()
+        page.wait_for_selector(".card:has-text('REQUIREMENTS') td:has-text('met')",
+                               timeout=15_000)
+        self.assertEqual("met by 1 check",
+                         page.inner_text('[data-verdict="req:REQ-STEP-RESPONSE"]'))
+
+        page.click(".card:has-text('SCOPE') button.chip:text-is('step-down')")
+        page.wait_for_function(
+            """() => document.querySelector('[data-verdict="req:REQ-STEP-RESPONSE"]')
+                       .textContent.includes("not asked")""", timeout=20_000)
+        cell = page.locator('[data-verdict="req:REQ-STEP-RESPONSE"]')
+        self.assertEqual("not asked in step-down", cell.inner_text())
+        self.assertEqual([], cell.locator("span.warn").all(),
+                         "a scope somebody chose is not a hole to warn about")
+        card = page.inner_text(".card:has-text('REQUIREMENTS')").lower()
+        self.assertIn("all 1 met", card, "the summary counts only what was asked")
+        self.assertEqual(self.errors, [])
+        page.close()
+
     def test_a_requirement_no_check_verifies_is_called_out(self):
         """Silence about an unverified requirement is how it stays that way."""
         page = self.open_blocks()
@@ -641,9 +674,13 @@ class TestTheEditorInABrowser(unittest.TestCase):
             state.doc.requirements.push({id: "REQ-ORPHAN", text: "Nobody checks."});
             touch({rerender: true});
         }""")
-        page.wait_for_selector(".card:has-text('REQUIREMENTS') p.warn", timeout=15_000)
-        self.assertIn("REQ-ORPHAN",
-                      page.inner_text(".card:has-text('REQUIREMENTS') p.warn"))
+        cell = page.locator('[data-verdict="req:REQ-ORPHAN"]')
+        cell.wait_for(timeout=15_000)
+        self.assertEqual("no check asks", cell.inner_text())
+        self.assertTrue(cell.locator("span.warn").count(),
+                        "a requirement nothing verifies anywhere is a hole")
+        self.assertEqual("REQ-ORPHAN", cell.locator("xpath=../td[1]/input").input_value(),
+                         "the callout has to sit on the row it is about")
         page.close()
 
     def test_a_failed_requirement_is_visibly_red_not_merely_present(self):
@@ -1426,7 +1463,8 @@ class TestTheEditorInABrowser(unittest.TestCase):
         verdict = page.evaluate("""() => (state.trace.checks || [])
             .find(c => c.id === 'authored')""")
         self.assertTrue(verdict["ok"], verdict)
-        self.assertIn("authored", page.inner_text("#checks"))
+        self.assertIn("met", page.inner_text('[data-verdict="chk:authored"]'),
+                      "the verdict belongs next to the check it judges")
         page.close()
 
     def test_the_windowing_controls_reach_the_document(self):

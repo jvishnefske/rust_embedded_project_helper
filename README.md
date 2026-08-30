@@ -390,8 +390,8 @@ with a function palette and a parse tree. That is the least differentiating
 thing here -- every calculator has expressions -- and everything worth
 switching for was one click away and invisible until you knew to look.
 
-It opens on Blocks: the diagram, then the trace, then the verdicts, then the
-tables. What the model *does* before what it is *made of*, at both levels.
+It opens on Blocks: the diagram, then the trace, then what the model must do
+and whether it did, then the tables it is built from. What the model *does* before what it is *made of*, at both levels.
 Somebody coming back resumes wherever they were, because only a first visit
 needs steering and having no remembered tab is exactly what a first visit
 looks like.
@@ -623,15 +623,26 @@ separate claim, and it needed a separate quantifier.
 #### Writing one
 
 Requirements and checks are edited in the Blocks pane, under the trace they
-are judged against: a requirement is an id and a sentence, a check names what
-it verifies, which signal it watches and what must hold, with the window,
-`always`/`eventually` and the anchor on the row beneath. A scenario's `Raises`
-field is what makes the supervisor run, and so what makes a check about a
-state possible.
+are judged against, and each row carries its own verdict. A requirement is an
+id, a sentence, and what the run on screen says about it; a check names what
+it verifies, which signal it watches, what must hold and how that came out,
+with the window, `always`/`eventually` and the anchor on the row beneath. A
+scenario's `Raises` field is what makes the supervisor run, and so what makes
+a check about a state possible.
 
 All of it was display-only for five iterations. The card showed verdicts and
 offered no control at all, so the strongest thing this tool does could be
-authored only by editing the document in another program.
+authored only by editing the document in another program. Then for two more
+there were *three* cards -- verdicts, requirements, checks -- because the
+editors were added beside the card that judged them rather than into it, and
+two of the three had names meaning the same thing.
+
+A verdict is always about the scenario on screen. A check can be scoped to
+particular scenarios, so under the others the requirement it verifies is
+neither met nor broken but **unasked**, and the row says `not asked in
+step-down` rather than showing a stale green. A requirement that *no* check
+verifies anywhere is a different thing -- a hole, not a scope -- and says
+`no check asks` in amber. The heading counts only what was asked.
 
 #### A requirement can be about a state
 
