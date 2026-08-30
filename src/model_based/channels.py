@@ -510,14 +510,18 @@ def system_from_dict(doc: dict[str, Any]) -> ChannelSystem:
 
 
 def system_to_dict(system: ChannelSystem) -> dict[str, Any]:
+    """Only what somebody wrote. See `_without_defaults` in `statemachine`."""
+    from model_based.statemachine import _without_defaults
+
     return {
         "name": system.name,
         "types": [
             {
                 "name": t.name,
-                "doc": t.doc,
+                **_without_defaults(doc=(t.doc, "")),
                 "fields": [
-                    {"name": f.name, "ty": f.ty, "count": f.count, "doc": f.doc}
+                    {"name": f.name, "ty": f.ty,
+                     **_without_defaults(count=(f.count, 1), doc=(f.doc, ""))}
                     for f in t.fields
                 ],
             }
@@ -526,15 +530,19 @@ def system_to_dict(system: ChannelSystem) -> dict[str, Any]:
         "channels": [
             {
                 "name": c.name, "type": c.type, "transport": c.transport,
-                "config": c.config, "rate_hz": c.rate_hz, "depth": c.depth,
-                "reliable": c.reliable, "ordered": c.ordered, "doc": c.doc,
+                "config": c.config,
+                **_without_defaults(rate_hz=(c.rate_hz, None), depth=(c.depth, 1),
+                                    reliable=(c.reliable, False),
+                                    ordered=(c.ordered, False), doc=(c.doc, "")),
             }
             for c in system.channels
         ],
         "nodes": [
             {
-                "name": n.name, "publishes": list(n.publishes),
-                "subscribes": list(n.subscribes), "doc": n.doc,
+                "name": n.name,
+                **_without_defaults(publishes=(list(n.publishes), []),
+                                    subscribes=(list(n.subscribes), []),
+                                    doc=(n.doc, "")),
             }
             for n in system.nodes
         ],

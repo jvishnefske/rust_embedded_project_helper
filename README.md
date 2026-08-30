@@ -273,6 +273,28 @@ An editor that is the only way to check a model cannot run in CI, and a CI
 check that reads a different format from the editor is one people learn to
 distrust. So there is one document format and two front ends over it.
 
+### Opening a model and saving it changes nothing
+
+The pitch for a git-native tool is that the model is text you review in a
+diff. That claim fails quietly, because nothing about a noisy diff turns a
+test red.
+
+A browser has one number type. A model that left Python holding 0.0 came back
+holding 0, so saving a document nobody had edited rewrote eight lines of it --
+and a team alternating between the editor and `mbsys` got that churn on every
+switch. The editor therefore does not serialise: **Save asks the server for
+the bytes `mbsys` would write**. One implementation, nothing to drift, and a
+model too broken to parse still saves as the browser's own JSON rather than
+not at all.
+
+The shipped documents are already in that form, so no tool rewrites a file it
+was only asked to read. Two tests hold the line: every example is a fixed
+point of read-then-write, and changing one gain is a two-line diff.
+
+A field at its default is left out rather than written as `null`, because
+`"guard": null` is a line of review for four characters of nothing -- and
+leaving it out is not lossy, since reading supplies the same default.
+
 ### Equations: the intersection IS the language
 
 `+ - * /`, comparison, `&&`/`||`/`!`, `?:`, and every function that exists in

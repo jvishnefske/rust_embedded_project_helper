@@ -105,7 +105,12 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         graph = BlockGraph(
             name=blocks.get("name", "blocks"),
             blocks=[
-                BlockInstance(b["id"], b["kind"], dict(b.get("params", {})),
+                # A parameter is a float, so it is stored as one. A browser
+                # has a single number type and sends `0` for what Python held
+                # as `0.0`; without this the document changes shape every time
+                # it passes through the editor.
+                BlockInstance(b["id"], b["kind"],
+                              {k: float(v) for k, v in b.get("params", {}).items()},
                               b.get("rate_hz"))
                 for b in blocks.get("blocks", [])
             ],
@@ -185,7 +190,8 @@ def document_to_dict(document: SystemDocument) -> dict[str, Any]:
             "inputs": list(graph.inputs),
             "outputs": list(graph.outputs),
             "blocks": [
-                {"id": b.id, "kind": b.kind, "params": b.params,
+                {"id": b.id, "kind": b.kind,
+                 **({"params": b.params} if b.params else {}),
                  **({"rate_hz": b.rate_hz} if b.rate_hz is not None else {})}
                 for b in graph.blocks
             ],

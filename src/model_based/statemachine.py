@@ -599,28 +599,47 @@ def machine_from_dict(doc: dict[str, Any]) -> StateMachine:
     )
 
 
+def _without_defaults(**pairs: Any) -> dict[str, Any]:
+    """Only what somebody wrote.
+
+    A transition with no guard carrying `"guard": null` is four characters of
+    meaning and a line of review. Documents here are read in diffs, so a field
+    at its default is noise -- and `*_from_dict` supplies the same default
+    anyway, which is what makes leaving it out safe rather than lossy.
+    """
+    return {name: value for name, (value, default) in pairs.items()
+            if value != default}
+
+
 def machine_to_dict(machine: StateMachine) -> dict[str, Any]:
     return {
         "name": machine.name,
         "initial": machine.initial,
         "states": [
-            {"name": s.name, "on_entry": list(s.on_entry),
-             "on_exit": list(s.on_exit),
-             **({"parent": s.parent} if s.parent else {}),
-             **({"initial": s.initial} if s.initial else {}),
-             "doc": s.doc}
+            {"name": s.name,
+             **_without_defaults(on_entry=(list(s.on_entry), []),
+                                 on_exit=(list(s.on_exit), []),
+                                 parent=(s.parent, None),
+                                 initial=(s.initial, None),
+                                 doc=(s.doc, ""))}
             for s in machine.states
         ],
-        "events": [{"name": e.name, "doc": e.doc} for e in machine.events],
+        "events": [
+            {"name": e.name, **_without_defaults(doc=(e.doc, ""))}
+            for e in machine.events
+        ],
         "variables": [
-            {"name": v.name, "initial": v.initial, "doc": v.doc}
+            {"name": v.name, "initial": v.initial,
+             **_without_defaults(doc=(v.doc, ""))}
             for v in machine.variables
         ],
         **({"inputs": list(machine.inputs)} if machine.inputs else {}),
         "transitions": [
             {"state": t.state, "event": t.event, "target": t.target,
-             "guard": t.guard, "actions": list(t.actions),
-             "internal": t.internal, "doc": t.doc}
+             **_without_defaults(guard=(t.guard, None),
+                                 actions=(list(t.actions), []),
+                                 internal=(t.internal, False),
+                                 doc=(t.doc, ""))}
             for t in machine.transitions
         ],
     }

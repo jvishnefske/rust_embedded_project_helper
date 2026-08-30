@@ -851,3 +851,52 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         }""")
         self.assertEqual(crossings, [])
         page.close()
+
+    def test_opening_a_model_and_saving_it_changes_nothing(self):
+        """The claim that makes a git-native tool worth choosing.
+
+        A browser has one number type, so a model that left Python holding
+        `0.0` came back holding `0`, and saving a document nobody had edited
+        rewrote eight lines of it. A file that changes because it was opened
+        is the worst kind of diff noise, and a team alternating between the
+        editor and `mbsys` got it on every switch.
+
+        The editor asks the server for the bytes rather than serialising, so
+        there is one implementation and nothing to drift.
+        """
+        on_disk = (ROOT / "src/model_based/example-system.json").read_text()
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        saved = page.evaluate("async () => await documentText()")
+        self.assertEqual(saved, on_disk)
+        page.close()
+
+    def test_one_edit_is_a_two_line_diff(self):
+        import difflib
+
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        before = page.evaluate("async () => await documentText()")
+        page.evaluate("""() => {
+            state.doc.blocks.blocks.find(b => b.id === 'kp').params.k = 2.6;
+        }""")
+        after = page.evaluate("async () => await documentText()")
+        changed = [l for l in difflib.unified_diff(before.splitlines(1),
+                                                   after.splitlines(1), n=0)
+                   if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+        self.assertEqual(len(changed), 2, "".join(changed))
+        page.close()
+
+    def test_a_model_too_broken_to_parse_still_saves(self):
+        """It is still a model somebody needs to get out of the browser."""
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        text = page.evaluate("""async () => {
+            state.doc.machines[0].states = [{}];
+            return await documentText();
+        }""")
+        self.assertIn("hatch", text)
+        page.close()

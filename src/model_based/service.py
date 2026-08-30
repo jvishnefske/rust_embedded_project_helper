@@ -47,6 +47,7 @@ from model_based.graph import (
 )
 from model_based.project import (
     document_from_dict,
+    document_to_dict,
     generate_sources,
     validate_document,
     write_project as write_system_project,
@@ -399,6 +400,31 @@ def validate_system(body: dict[str, Any]) -> dict[str, Any]:
         "errors": sum(1 for f in findings if f.severity == "ERROR"),
         "warnings": sum(1 for f in findings if f.severity == "WARNING"),
     }
+
+
+@app.post("/system/canonical")
+def canonical_document(body: dict[str, Any]) -> dict[str, Any]:
+    """The document as this project writes it, byte for byte.
+
+    A browser has one number type, so a model that left Python holding `0.0`
+    comes back holding `0`. Opening a document in the editor and saving it
+    unchanged then rewrites eight lines of it, and a team using the editor and
+    `mbsys` in turn gets churn on every alternation -- in a tool whose whole
+    claim is that the model is text you review in a diff.
+
+    So the editor does not serialise: it asks for the same bytes `mbsys`
+    would write. One implementation, and nothing to drift.
+
+    A model too broken to parse is still a model somebody needs to save, so
+    the failure is reported rather than raised and the caller keeps its own
+    text.
+    """
+    try:
+        text = json.dumps(document_to_dict(_document(body)), indent=2) + "\n"
+    except Exception as exc:  # noqa: BLE001 - reported; the caller falls back
+        return {"canonical": False, "text": None,
+                "reason": f"{type(exc).__name__}: {exc}"}
+    return {"canonical": True, "text": text, "reason": None}
 
 
 @app.post("/system/generate")

@@ -756,3 +756,50 @@ on-page height. Reverting the layout rule fails it, which I checked.
   Simulink has them?
 - Eighty-five legend entries in the scope is a lot. It defaults to the model
   interface, which is right, but discovery of the internals is now a scroll.
+
+---
+
+## Iteration 14 — the model was text you could review, except when it wasn't
+
+**Measured the claim rather than a feature.** Iteration 13's habit held: pick
+something never tested and go look. This project's pitch against a binary
+modelling tool is that the model is text you review in a diff. Nothing had ever
+checked that.
+
+**Opening the worked example in the editor and saving it — changing nothing —
+rewrote eight lines.** A browser has one number type, so a value that left
+Python holding `0.0` comes back holding `0`. A team alternating between the
+editor and `mbsys` got that churn on every switch, and a file that changes
+because it was *opened* is the worst kind of diff noise: it trains people to
+stop reading the diff, which is the whole product.
+
+Then measuring the fix found a second, larger one. The editor now asks the
+server for the bytes rather than serialising — one implementation, nothing to
+drift — and the round trip got **worse**, 354 lines. The canonical writer and
+the shipped file disagreed: the writer emitted every field explicitly,
+`"guard": null, "actions": [], "internal": false` on every transition, while
+the example had been written by hand.
+
+So the fix was three things, and only the first was the one I set out to do:
+serialise on the server; omit fields at their default, the way `check_to_dict`
+and `scenario_to_dict` already did; and coerce block parameters to float on the
+way in, because they are declared `dict[str, float]` and were passed through
+uncoerced. Then the shipped documents were regenerated so a file, `mbsys` and
+the editor all agree byte for byte.
+
+**Why this over a feature.** Every iteration since the fifth has been adding
+things a team could evaluate. This is about whether they can *live with* it.
+Diff noise is not a bug anyone reports — it is a reason a tool feels
+untrustworthy that nobody articulates, and it compounds daily. It also costs
+almost nothing to hold once pinned: reading and writing a document is now a
+fixed point, and a one-gain edit is a two-line diff, both asserted.
+
+**What I want falsified by a real user.**
+- Is JSON the right text at all? It reviews acceptably and diffs cleanly now,
+  but nobody enjoys reading it. A team might want the model in something
+  line-oriented, and that is a format decision with real migration cost.
+- Omitting defaults makes documents shorter and diffs smaller, but a reader
+  cannot see what a field's default *is* without the docs. That trade may be
+  wrong for a safety audience.
+- The editor now needs the server to save. That is fine for a hosted tool and
+  wrong for a local one, and which this is remains an open question.

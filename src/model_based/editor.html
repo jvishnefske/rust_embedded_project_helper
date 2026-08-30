@@ -2895,9 +2895,28 @@ $("docname").addEventListener("input", (event) => {
   touch();
 });
 
-$("save").addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify(state.doc, null, 2) + "\n"],
-                        { type: "application/json" });
+/* The bytes `mbsys` would write, not the bytes a browser would.
+
+   JavaScript has one number type, so a model that left Python holding `0.0`
+   comes back holding `0`, and saving a document nobody edited rewrites eight
+   lines of it. In a tool whose claim is that the model is text you review in
+   a diff, a file that changes because it was opened is the worst kind of
+   noise -- and a team alternating between the editor and `mbsys` would get it
+   on every switch. So the editor asks rather than serialises. */
+async function documentText() {
+  try {
+    const answer = await api("/system/canonical", state.doc);
+    if (answer.canonical) return answer.text;
+    console.warn("saving the browser's own JSON: " + answer.reason);
+  } catch (error) {
+    console.warn("saving the browser's own JSON: " + error.message);
+  }
+  // A model too broken to parse is still one somebody needs to save.
+  return JSON.stringify(state.doc, null, 2) + "\n";
+}
+
+$("save").addEventListener("click", async () => {
+  const blob = new Blob([await documentText()], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const link = h("a", { href: url, download: `${state.doc.name || "system"}.json` });
   document.body.append(link);
