@@ -295,6 +295,17 @@ ol.schedule .tag { margin-left: 8px; font-size: 10px; color: var(--muted);
  * ------------------------------------------------------------------ */
 
 const STORAGE_KEY = "model-based:document";
+const TAB_KEY = "model-based:tab";
+
+/* Where a first visit lands.
+
+   It used to be Equations -- an expression editor with a function palette,
+   which is the least differentiating thing here; every calculator has
+   expressions. What is worth switching for is one tab over: a diagram that is
+   the schedule, a scope running the arithmetic the part will run, and
+   requirements checked across scenarios. Somebody evaluating this had to know
+   to click before seeing any of it. */
+const FIRST_TAB = "blocks";
 
 function blankDocument() {
   return {
@@ -307,7 +318,7 @@ function blankDocument() {
 
 const state = {
   doc: blankDocument(),
-  tab: "equations",
+  tab: FIRST_TAB,
   findings: [],
   select: { equation: 0, machine: 0, type: 0, file: null },
   language: null,
@@ -365,6 +376,7 @@ async function api(path, body) {
 let validateTimer = null;
 function touch({ rerender = false } = {}) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state.doc));
+  localStorage.setItem(TAB_KEY, state.tab);
   state.sources = null;
   state.compileResult = null;
   if (rerender) render();
@@ -419,6 +431,14 @@ const TABS = [
   ["rust", "Rust"],
 ];
 
+/* Remembered, so coming back resumes where they were. Only a first visit
+   needs steering. */
+function showTab(id) {
+  state.tab = id;
+  localStorage.setItem(TAB_KEY, id);
+  render();
+}
+
 function renderTabs() {
   const counts = {};
   for (const finding of state.findings) {
@@ -433,7 +453,7 @@ function renderTabs() {
     const warnings = count ? count.WARNING : 0;
     return h("button", {
       class: state.tab === id ? "active" : "",
-      onclick: () => { state.tab = id; render(); },
+      onclick: () => { showTab(id); },
     }, label,
       errors ? h("span", { class: "badge" }, errors)
              : warnings ? h("span", { class: "badge warn" }, warnings) : null);
@@ -461,7 +481,7 @@ function renderFindings() {
   $("findings").replaceChildren(...groups.map((group) => {
     const open = state.openFindings.has(group.code);
     const first = group.findings[0];
-    const rows = open || group.count === 1 ? group.findings : [];
+    const rows = open ? group.findings : [];
 
     const head = h("div", {
       class: "finding " + group.severity,
@@ -473,7 +493,7 @@ function renderFindings() {
           return;
         }
         const section = sectionOf(first);
-        if (section) { state.tab = section; render(); }
+        if (section) showTab(section);
       },
     },
       h("span", { class: "sev" }, group.severity),
@@ -491,7 +511,7 @@ function renderFindings() {
         class: "finding sub " + group.severity,
         onclick: () => {
           const section = sectionOf(finding);
-          if (section) { state.tab = section; render(); }
+          if (section) showTab(section);
         },
       },
         h("span", { class: "sev" }, ""),
@@ -1808,10 +1828,14 @@ function renderBlocks() {
         "next one. That is how a loop closes without an algebraic loop, and it " +
         "is the one thing an ordinary block diagram cannot show you."),
     ),
+    // What the model does, then what it is made of. Somebody arriving wants
+    // evidence before they want a parameter table, and the evidence is the
+    // diagram, the trace and the verdicts.
+    renderScope(graph),
+    h("div", { id: "checks" }, renderChecks()),
     renderBlockTable(graph),
     renderConnectionTable(graph),
     h("div", { id: "schedcard" }, renderScheduleCard(graph)),
-    renderScope(graph),
   );
 }
 
@@ -2107,6 +2131,9 @@ function renderScope(graph) {
           },
         }, "+"))),
     scenario.doc ? h("p", { class: "hint", style: "margin-top:0" }, scenario.doc) : null,
+    // The trace, then the verdicts, then the knobs. What the model does comes
+    // before what it is made of, here as in the pane around it.
+    h("div", { id: "plot" }, renderPlot(graph)),
     inputs.length ? h("table", {},
       h("thead", {}, h("tr", {},
         h("th", {}, "Input"), h("th", {}, "Stimulus"))),
@@ -2119,10 +2146,8 @@ function renderScope(graph) {
       ...field("Scenario", textInput(scenario, "id")),
       ...field("Steps", numberInput(scenario, "steps", { step: 1, blank: 200 })),
       ...field("dt (s)", numberInput(scenario, "dt", { blank: null }),
-               "blank uses the model's base clock"),
+               "blank uses the deployment's control period"),
     ),
-    h("div", { id: "plot" }, renderPlot(graph)),
-    h("div", { id: "checks" }, renderChecks()),
     h("p", { class: "hint" },
       "A stimulus is an expression in the same language as the equations, " +
       "with `t` in seconds: `t < 0.05 ? 0.0 : 1.0` is a step, " +
@@ -3009,6 +3034,11 @@ $("findingsbar").addEventListener("click", () => {
   if (stored) {
     try { state.doc = JSON.parse(stored); } catch { state.doc = blankDocument(); }
   }
+  // Somebody coming back was in the middle of something; only a first visit
+  // needs steering, and having no remembered tab is exactly what a first
+  // visit looks like.
+  const lastTab = localStorage.getItem(TAB_KEY);
+  if (lastTab && TABS.some(([id]) => id === lastTab)) state.tab = lastTab;
   [state.language, state.transports, state.kinds, state.chips, state.capabilities] =
     await Promise.all([
       api("/language"), api("/transports"), api("/blocks"), api("/device/chips"),

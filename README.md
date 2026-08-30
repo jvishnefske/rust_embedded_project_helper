@@ -255,7 +255,7 @@ PYTHONPATH=src python3 -m model_based.system_cli serve
 |---|---|
 | Equations | named arithmetic, rendered live in Rust, C and Python |
 | State machines | a dense (state × event) transition table |
-| Blocks | the block diagram, its schedule, a scope, and the requirements it must meet |
+| Blocks | the block diagram, its schedule, a scope, and the requirements it must meet — **where a first visit lands** |
 | Channels | message types, pubsub topics, and the transports under them |
 | Device | the model on a part: build, flash, and verify it against the model |
 | Rust | the generated crate, and `cargo build` over it |
@@ -362,6 +362,19 @@ python     -math.sqrt(-x) if x < 0.0 else math.sqrt(x)
 
 The conditional is the clearest case for holding an AST rather than a string:
 the three spellings share no syntax at all.
+
+### What a first visit sees
+
+The editor opened on Equations for twenty iterations: an expression editor
+with a function palette and a parse tree. That is the least differentiating
+thing here -- every calculator has expressions -- and everything worth
+switching for was one click away and invisible until you knew to look.
+
+It opens on Blocks: the diagram, then the trace, then the verdicts, then the
+tables. What the model *does* before what it is *made of*, at both levels.
+Somebody coming back resumes wherever they were, because only a first visit
+needs steering and having no remembered tab is exactly what a first visit
+looks like.
 
 ### Blocks: the picture is the schedule
 

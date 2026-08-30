@@ -1092,3 +1092,51 @@ around, because it made the tool's own instrument lie.
 - Still open from last time: a retained sample never goes stale, and a control
   law running on a sensor that stopped reporting is a worse bug than most this
   project refuses.
+
+---
+
+## Iteration 21 — the page led with the least interesting thing it does
+
+**Looked at the product surface instead of the code.** Eighteen iterations of
+features had landed since anyone last opened the hosted page as a stranger, so
+I did. A first visit lands on **Equations**: an expression editor, a function
+palette, a parse tree.
+
+That is the least differentiating thing in the whole project. Every calculator
+has expressions. The diagram that *is* the schedule, the scope running the
+arithmetic the part will run, the requirements checked across scenarios, the
+board flashed from a browser — all one click away, and invisible unless you
+already knew to look.
+
+Iteration 1 was called "lead with the differentiator", and it fixed the CLI.
+The hosted page — which is the actual product surface, the thing the pitch is
+built around — kept leading with a function palette for twenty iterations
+after that. A default set before any of this existed is not a decision anyone
+made; it is one nobody revisited.
+
+**What changed.** A first visit opens on Blocks, and the pane is ordered
+evidence-first at both levels: diagram, trace, verdicts, then the tables. What
+the model *does* before what it is *made of*. Somebody coming back resumes
+where they were, because only a first visit needs steering — and having no
+remembered tab is exactly what a first visit looks like.
+
+Also fixed: a lone finding printed its subject twice, once in the group header
+and once in a row underneath. Harmless on the worked example and a screenful
+of nothing on a real one. Found by looking at the screenshot, not by a test —
+every test asserted the element existed, and it did.
+
+**The lesson I keep relearning in different clothes.** Iterations 13 to 20
+found things broken at scale or invisible in fact. This one was broken in
+*attention*: correct, tested, and pointed at the wrong thing. No test can fail
+for that, and the only instrument is opening the thing and looking.
+
+**What I want falsified by a real user.**
+- Is Blocks the right landing, or is it Device? The stated pitch is "open a
+  page, plug in a board, flash it", which argues for Device -- but that pane
+  is abstract without a model in front of you first. I chose evidence over
+  action and would want that tested.
+- Nothing greets a stranger. There is no sentence saying what they are looking
+  at or what to do next; the diagram has to carry it alone.
+- Loading somebody else's example is a click on "Example", which replaces
+  their work with no warning. Nobody has complained because nobody but me has
+  used it.

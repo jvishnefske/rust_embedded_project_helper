@@ -955,3 +955,55 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         after = page.eval_on_selector_all("#findings .finding.sub", "n => n.length")
         self.assertGreater(after, before, "opening a group showed nothing")
         page.close()
+
+    def test_a_first_visit_lands_on_what_is_worth_switching_for(self):
+        """Not on the expression editor.
+
+        Equations were the landing tab for twenty iterations: a function
+        palette and a parse tree, which is the least differentiating thing
+        here. Everything that makes this worth choosing -- a diagram that is
+        the schedule, a scope running the arithmetic the part will run,
+        requirements checked across scenarios -- was one click away and
+        invisible until you knew to look.
+        """
+        page = self.browser.new_page(viewport={"width": 1400, "height": 950})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_selector(".diagram svg", timeout=20_000)
+        page.wait_for_selector(".plot svg path.series", timeout=20_000)
+        page.wait_for_selector("#checks", timeout=20_000)
+
+        self.assertEqual(page.evaluate("() => state.tab"), "blocks")
+        pane = page.inner_text("main").lower()
+        for evidence in ("schedule", "scope", "requirements"):
+            self.assertIn(evidence, pane)
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_coming_back_resumes_where_they_were(self):
+        """A first visit needs steering; somebody mid-edit does not."""
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_timeout(700)
+        page.click("nav button:has-text('Equations')")
+        page.wait_for_timeout(600)
+        page.reload(wait_until="networkidle")
+        page.wait_for_timeout(900)
+        self.assertEqual(page.evaluate("() => state.tab"), "equations")
+        page.close()
+
+    def test_a_single_finding_does_not_print_its_subject_twice(self):
+        """The header already names it; the row underneath was a line of
+        nothing, and on a real model there are many of them."""
+        page = self.browser.new_page()
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_selector("#findings .finding", timeout=15_000)
+        page.wait_for_timeout(600)
+        singles = page.evaluate("""() => (state.groups || [])
+            .filter(g => g.count === 1).length""")
+        self.assertGreater(singles, 0, "the example should have a lone finding")
+        self.assertEqual(
+            page.eval_on_selector_all("#findings .finding.sub", "n => n.length"), 0,
+            "nothing should be expanded before anyone clicks")
+        page.close()
