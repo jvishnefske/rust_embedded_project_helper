@@ -531,3 +531,68 @@ apart.
 - Still open from iteration 8, still not mine to decide: the standalone MBSE
   requirement format and these in-document requirements are two ways to say
   the same word, and unifying them is an architecture call with migration cost.
+
+---
+
+## Iteration 10 — the two halves of a model can finally see each other
+
+**Looked for breadth, found a seam.** Nine iterations had gone deep on
+verification, so I went looking at the model's own expressiveness instead.
+`Port` carries a `ty` field that codegen ignores — every signal is `f32` —
+which looked like the pick. But checking one level further up found something
+worse: the block graph computes a value, stores it on the device, publishes it
+in telemetry, and **the state machine cannot read it**.
+
+So a control law and the supervisor deciding what mode the system is in ran on
+the same part, blind to each other. The worked example's `fault` state was
+reachable only by being *told* `overcurrent` from outside. "If the commanded
+current stays against its limit, that is a jam" was unmodellable.
+
+That is not a missing feature, it is the two halves of the product not
+composing. Simulink and Stateflow are worth what they are worth *because* they
+compose; a tool with a block editor and a state machine editor that cannot
+refer to one another is two tools sharing a menu bar.
+
+**This touches a decision I flagged as the user's** — the time↔event interface,
+where I listed three shapes (blocks raising events, machine state as a signal,
+machine gating a subsystem). I built a fourth that is smaller than all three:
+the machine *reads* graph outputs. It adds no scheduling concept, because the
+order was fixed when a graph first ran on a part — graph, then machine, then
+telemetry — so the only question was whether the machine may look. It
+forecloses none of the three. I have reported it rather than treated it as
+settled.
+
+**Read, never written.** An action assigning to an input is refused, because it
+would overwrite the value the graph computed this same tick and every later
+read would be the machine's own number instead of the model's — a divergence
+with nothing to notice it. The Python oracle enforces this structurally rather
+than by rule: reads see `variables + inputs`, writes land only in `variables`,
+so the interpreter cannot express the bug.
+
+**The trap, for the third time in six iterations.** I wired the example's new
+fault rule up, ran the full chain against the virtual device, and got 10/10
+frames matching. Then I checked whether the rule had *fired*: the generated
+exchange sends `open == rate` on every tick, so the error — and the command —
+is exactly **zero** throughout. Every frame matches whether or not the
+hand-over happens at all. The same all-zeros shape as iteration 5, from the
+same script. The real test drives the model somewhere that script never goes
+(setpoint 1, measurement 0.25, four ticks) and asserts both that it faults and
+that it does *not* fault when the law stays inside its limit.
+
+I now treat a green end-to-end result as unexamined until I have found the
+sample that would have been different.
+
+**And a compiled check**, because a generated `pub command` the table never
+consulted would pass every string test: a real crate, `m.command = 1.0`,
+dispatch, assert the state changed.
+
+**What I want falsified by a real user.**
+- Is reading enough, or is the first thing they reach for the other direction
+  — a machine state gating part of the graph? That is the shape I deliberately
+  did not build.
+- Does one machine reading one graph match how they think, or do they expect
+  several supervisors over several control laws? Today the device binds one of
+  each.
+- Is `f32` everywhere the next real blocker? A relay is a bool and a counter is
+  an integer, and channels are already typed while blocks are not. I left this
+  because the seam mattered more, not because it is fine.

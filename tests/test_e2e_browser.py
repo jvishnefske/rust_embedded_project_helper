@@ -668,3 +668,36 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         self.assertNotEqual(colours["failed"], colours["passed"],
                             "met and not-met render identically")
         page.close()
+
+    def test_the_machine_pane_shows_what_it_reads_from_the_graph(self):
+        page = self.browser.new_page(viewport={"width": 1300, "height": 1000})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.click("nav button:has-text('State machines')")
+        page.wait_for_selector(".card:has-text('READS FROM THE BLOCK DIAGRAM')",
+                               timeout=15_000)
+        card = page.locator(".card:has-text('READS FROM THE BLOCK DIAGRAM')")
+        self.assertEqual(card.locator("select").first.input_value(), "command")
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_reading_something_the_graph_does_not_produce_is_called_out(self):
+        """It would compile, read zero forever, and take whichever branch zero
+        happens to select -- so it has to be visible where it is typed."""
+        page = self.browser.new_page(viewport={"width": 1300, "height": 1000})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.evaluate("""() => {
+            state.doc.machines[0].inputs = ["nonesuch"];
+            state.tab = "machines";
+            touch({rerender: true});
+        }""")
+        page.wait_for_selector(".card:has-text('READS FROM THE BLOCK DIAGRAM') p.bad",
+                               timeout=15_000)
+        warning = page.inner_text(
+            ".card:has-text('READS FROM THE BLOCK DIAGRAM') p.bad")
+        self.assertIn("nonesuch", warning)
+        self.assertIn("read zero forever", warning)
+        page.close()

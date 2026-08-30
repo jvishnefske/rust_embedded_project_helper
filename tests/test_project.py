@@ -108,16 +108,41 @@ class TestGeneration(unittest.TestCase):
         self.assertNotIn("libm", generate_cargo_toml(plain))
 
     def test_a_guard_that_calls_sqrt_pulls_in_libm(self):
-        """The dependency follows the guards too, not only the equations."""
-        from model_based.statemachine import Transition
+        """The dependency follows the guards too, not only the equations.
 
-        document = example()
-        document.equations = []
+        Built here rather than by stripping the worked example: that example
+        grew a `fabs` in an action, so its baseline stopped being "no maths"
+        and the test started asserting the opposite of what it says.
+        """
+        from model_based.statemachine import (
+            Event,
+            State,
+            StateMachine,
+            Transition,
+            Variable,
+        )
+
+        machine = StateMachine(
+            name="plain", initial="idle",
+            states=[State("idle")], events=[Event("tick")],
+            variables=[Variable("pos", 1.0)],
+            transitions=[Transition("idle", "tick", "idle", internal=True,
+                                    actions=("pos = pos + 1.0",))],
+        )
+        document = SystemDocument(name="plain", machines=[machine])
         self.assertFalse(needs_libm(document))
-        document.machines[0].transitions.append(
-            Transition("closed", "tick", "closed", guard="sqrt(pos) > 1")
+
+        machine.transitions.append(
+            Transition("idle", "tick", "idle", guard="sqrt(pos) > 1")
         )
         self.assertTrue(needs_libm(document))
+
+    def test_an_action_that_calls_a_maths_function_pulls_in_libm(self):
+        """The worked example does exactly this, in the guard that watches the
+        control law, so it is worth pinning rather than noticing later."""
+        self.assertTrue(needs_libm(example()))
+        self.assertIn("fabs", json.dumps(document_to_dict(example())),
+                      "the example no longer exercises this path")
 
     def test_generation_refuses_a_document_with_errors(self):
         document = example()

@@ -385,12 +385,20 @@ class MachineRun:
         self.variables = {
             v.name: expr.single(float(v.initial)) for v in machine.variables
         }
+        #: What the graph computed this tick. Held apart from `variables` so
+        #: that an action assigning to one is a bug the interpreter cannot
+        #: express, matching the generated table, which only reads them.
+        self.inputs = {name: 0.0 for name in machine.inputs}
         self.dispatched = 0
+
+    @property
+    def scope(self) -> dict[str, float]:
+        return {**self.variables, **self.inputs}
 
     def dispatch(self, event: str) -> bool:
         for row in self.machine.rows_for(self.state, event):
             if row.guard and not expr.evaluate_source(
-                row.guard, self.variables, precision="single"
+                row.guard, self.scope, precision="single"
             ):
                 continue
             if row.internal:
@@ -410,8 +418,10 @@ class MachineRun:
     def _run(self, actions) -> None:
         for action in actions:
             assignment = parse_action(action)
+            # Reads see the inputs; writes land only in `variables`, which is
+            # what makes an input read-only here as well as in the Rust.
             self.variables[assignment.target] = float(
-                expr.evaluate(assignment.ast, self.variables, precision="single")
+                expr.evaluate(assignment.ast, self.scope, precision="single")
             )
 
     @property
@@ -493,6 +503,10 @@ class DeviceRun:
                     for port, source in self.binding.compute.inputs.items()
                 }
                 self.outputs = self.graph.step(**inputs)
+            # Hand the graph's outputs to the machine before it reacts, in the
+            # same order and by the same copy the generated `dispatch` makes.
+            for name in self.run.machine.inputs:
+                self.run.inputs[name] = float(self.outputs.get(name, 0.0))
             if self.run.dispatch(event):
                 out.append(self.telemetry())
         return out

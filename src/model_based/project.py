@@ -237,6 +237,29 @@ def validate_document(
             findings += _prefixed("blocks", rates(document.blocks, kinds)[1])
         except (BlockError, GraphError) as exc:
             findings.append(Finding("ERROR", "bad-graph", "blocks", str(exc)))
+    # An input has to come from somewhere. A machine reading a name no graph
+    # produces would compile, read zero forever, and take whichever branch
+    # zero happens to select.
+    graph_outputs = set(document.blocks.outputs) if document.blocks else set()
+    for machine in document.machines:
+        for name in machine.inputs:
+            if name not in graph_outputs:
+                findings.append(Finding(
+                    "ERROR", "unbound-machine-input", f"machine/{machine.name}:{name}",
+                    f"the machine reads {name!r}, which no block graph in this "
+                    f"document produces"
+                    + (f"; there is {', '.join(sorted(graph_outputs))}"
+                       if graph_outputs else " (the document has no block graph)"),
+                ))
+        if machine.inputs and (document.device is None
+                               or document.device.compute is None):
+            findings.append(Finding(
+                "WARNING", "inputs-never-handed-over", f"machine/{machine.name}",
+                "the machine reads graph outputs, but nothing on the device "
+                "runs the graph, so they stay at zero. Give the device a "
+                "`compute` binding.",
+            ))
+
     if document.requirements or document.checks:
         findings += _prefixed(
             "checks", validate_checks(document.requirements, document.checks,

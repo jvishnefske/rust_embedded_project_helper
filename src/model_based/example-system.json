@@ -139,6 +139,11 @@
           "name": "step",
           "initial": 0.05,
           "doc": "travel per tick"
+        },
+        {
+          "name": "hard",
+          "initial": 0.0,
+          "doc": "consecutive ticks the control law spent against its limit"
         }
       ],
       "transitions": [
@@ -150,10 +155,19 @@
         {
           "state": "opening",
           "event": "tick",
+          "target": "fault",
+          "guard": "hard >= 3",
+          "actions": [],
+          "doc": "the control law has been hard against its limit for three ticks, which is a jam the supervisor can see without being told"
+        },
+        {
+          "state": "opening",
+          "event": "tick",
           "target": "opening",
           "guard": "pos < 1",
           "actions": [
-            "pos = pos + step"
+            "pos = pos + step",
+            "hard = fabs(command) >= 1.0 ? hard + 1.0 : 0.0"
           ],
           "internal": true
         },
@@ -183,6 +197,9 @@
           "event": "cmd_close",
           "target": "closed"
         }
+      ],
+      "inputs": [
+        "command"
       ]
     }
   ],

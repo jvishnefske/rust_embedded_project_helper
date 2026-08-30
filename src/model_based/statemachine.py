@@ -139,6 +139,13 @@ class StateMachine:
     states: list[State] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     variables: list[Variable] = field(default_factory=list)
+    #: Values the machine reads but does not own -- today, the outputs of the
+    #: block graph running on the same part. Without these the two halves of a
+    #: model cannot see each other: a control law computes a number and the
+    #: supervisor deciding what mode the system is in cannot react to it, so
+    #: "if the commanded current exceeds the limit, go to fault" is not
+    #: something the model can say.
+    inputs: list[str] = field(default_factory=list)
     transitions: list[Transition] = field(default_factory=list)
     initial: str = ""
 
@@ -222,6 +229,16 @@ class StateMachine:
     def variable_names(self) -> list[str]:
         return [v.name for v in self.variables]
 
+    def readable_names(self) -> list[str]:
+        """Everything a guard or an action expression may mention.
+
+        Inputs are readable and not writable. A machine that could assign to
+        one would be overwriting a value the graph computed this same tick,
+        and the next read would silently be the machine's own number instead
+        of the model's -- a divergence with nothing to notice it.
+        """
+        return [*self.variable_names(), *self.inputs]
+
     def rows_for(self, state: str, event: str) -> list[Transition]:
         """The rows tried for one (state, event), most specific first.
 
@@ -286,8 +303,18 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
     states = machine.state_names()
     events = machine.event_names()
     variables = machine.variable_names()
+    #: What an expression may mention. Assignment is checked against
+    #: `variables` alone, so an input can be read and never written.
+    readable = machine.readable_names()
 
-    for name, items in (("state", states), ("event", events), ("variable", variables)):
+    for shadowed in sorted(set(machine.inputs) & set(variables)):
+        findings.append(Finding(
+            "ERROR", "input-shadows-variable", shadowed,
+            "is both an input and a variable, so a guard mentioning it could "
+            "mean either the value the graph computed or the machine's own",
+        ))
+    for name, items in (("state", states), ("event", events), ("variable", variables),
+                        ("input", machine.inputs)):
         duplicates = sorted({n for n in items if items.count(n) > 1})
         for dup in duplicates:
             findings.append(Finding(
@@ -326,7 +353,7 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
         if t.guard:
             try:
                 node = expr.parse(t.guard)
-                if expr.typecheck(node, variables) != "bool":
+                if expr.typecheck(node, readable) != "bool":
                     findings.append(Finding(
                         "ERROR", "guard-not-boolean", subject,
                         f"guard {t.guard!r} is a number; a guard must be a "
@@ -337,13 +364,14 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
                     "ERROR", "bad-guard", subject, f"guard {t.guard!r}: {exc}"
                 ))
         for action in t.actions:
-            findings.extend(_check_action(action, subject, variables))
+            findings.extend(_check_action(action, subject, variables, readable))
 
     for state in machine.states:
         for phase, actions in (("on_entry", state.on_entry), ("on_exit", state.on_exit)):
             for action in actions:
                 findings.extend(
-                    _check_action(action, f"{state.name}.{phase}", variables)
+                    _check_action(action, f"{state.name}.{phase}", variables,
+                                  readable)
                 )
 
     # --- Hierarchy -----------------------------------------------------
@@ -468,6 +496,13 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
             read |= set(expr.variables(parse_action(source).ast))
         except expr.ExprError:
             pass
+    for name in machine.inputs:
+        if name not in read:
+            findings.append(Finding(
+                "WARNING", "unread-input", name,
+                "nothing reads it, so the machine is being handed a value it "
+                "never looks at",
+            ))
     for variable in machine.variables:
         if variable.name not in read:
             findings.append(Finding(
@@ -483,20 +518,33 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
     return sort_findings(findings)
 
 
-def _check_action(action: str, subject: str, variables: list[str]) -> list[Finding]:
+def _check_action(
+    action: str, subject: str, variables: list[str],
+    readable: list[str] | None = None,
+) -> list[Finding]:
     try:
         assignment = parse_action(action)
     except expr.ExprError as exc:
         return [Finding("ERROR", "bad-action", subject, str(exc))]
     findings: list[Finding] = []
+    readable = variables if readable is None else readable
     if assignment.target not in variables:
-        findings.append(Finding(
-            "ERROR", "unknown-variable", subject,
-            f"action {action!r} assigns to {assignment.target!r}, which is not "
-            "a declared variable",
-        ))
+        if assignment.target in readable:
+            findings.append(Finding(
+                "ERROR", "assigns-to-an-input", subject,
+                f"action {action!r} assigns to {assignment.target!r}, which is "
+                "an input: a value the graph computed this tick. Writing it "
+                "would make every later read the machine's own number instead "
+                "of the model's, with nothing to notice the difference",
+            ))
+        else:
+            findings.append(Finding(
+                "ERROR", "unknown-variable", subject,
+                f"action {action!r} assigns to {assignment.target!r}, which is "
+                "not a declared variable",
+            ))
     try:
-        if expr.typecheck(assignment.ast, variables) != "float":
+        if expr.typecheck(assignment.ast, readable) != "float":
             findings.append(Finding(
                 "ERROR", "action-not-numeric", subject,
                 f"action {action!r} assigns a boolean to a number",
@@ -535,6 +583,7 @@ def machine_from_dict(doc: dict[str, Any]) -> StateMachine:
             Variable(v["name"], float(v.get("initial", 0.0)), v.get("doc", ""))
             for v in doc.get("variables", [])
         ],
+        inputs=list(doc.get("inputs", [])),
         transitions=[
             Transition(
                 state=t["state"],
@@ -567,6 +616,7 @@ def machine_to_dict(machine: StateMachine) -> dict[str, Any]:
             {"name": v.name, "initial": v.initial, "doc": v.doc}
             for v in machine.variables
         ],
+        **({"inputs": list(machine.inputs)} if machine.inputs else {}),
         "transitions": [
             {"state": t.state, "event": t.event, "target": t.target,
              "guard": t.guard, "actions": list(t.actions),

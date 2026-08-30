@@ -274,9 +274,18 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
     channels = document.channels
     assert channels is not None
     compute = _compute_parts(document, binding)
+    # Whatever the graph just computed, handed to the machine before it
+    # reacts. The order was fixed when the graph first ran on a part: graph,
+    # then machine, then telemetry. This is the only way the machine can see
+    # a control law at all, and it is a copy in one direction -- the table
+    # reads these and never writes them.
+    hand_over = ""  # filled in below, once the bound machine is known
     machine = next(m for m in document.machines if m.name == binding.machine)
     struct = camel(machine.name)
     module = machine.name
+    hand_over = "".join(
+        f"        self.machine.{name} = self.{name};\n" for name in machine.inputs
+    )
 
     by_topic = channels.channels_by_name()
     order = {c.name: i for i, c in enumerate(channels.channels)}
@@ -420,7 +429,7 @@ impl App {{
     }}
 
     fn dispatch<S: Sink>(&mut self, event: {module}::Event, sink: &mut S) {{
-        if self.machine.dispatch(event) {{
+{hand_over}        if self.machine.dispatch(event) {{
             self.publish(sink);
         }}
     }}

@@ -778,6 +778,7 @@ function renderMachines() {
     renderStates(machine),
     renderEvents(machine),
     renderVariables(machine),
+    renderMachineInputs(machine),
     renderMatrix(machine),
     renderTransitions(machine),
   ) : h("div", { class: "card" }, h("p", { class: "hint" }, "Add a machine to begin."));
@@ -862,8 +863,62 @@ function renderVariables(machine) {
           h("td", {}, textInput(item, "doc", { mono: false })),
           h("td", { class: "shrink" }, removeButton(machine.variables, i)),
         )))) : h("p", { class: "hint" },
-          "Guards and actions can only read and write these; a machine with no " +
+          "Guards and actions can read and write these; a machine with no " +
           "variables is a pure automaton."),
+  );
+}
+
+/* The one place the two halves of a model touch. Without it a control law
+   computes a number and the supervisor deciding what mode the system is in
+   cannot react to it, so "if the commanded current stays against its limit,
+   that is a jam" is not something the model can say at all. */
+function renderMachineInputs(machine) {
+  machine.inputs = machine.inputs || [];
+  const graph = state.doc.blocks;
+  const available = (graph && graph.outputs) || [];
+  const unbound = machine.inputs.filter((name) => !available.includes(name));
+
+  return h("div", { class: "card" },
+    cardHeader("Reads from the block diagram", h("button", {
+      class: "icon",
+      onclick: () => {
+        const spare = available.find((name) => !machine.inputs.includes(name));
+        machine.inputs.push(spare || "");
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    machine.inputs.length ? h("table", {},
+      h("thead", {}, h("tr", {}, h("th", {}, "Output"), h("th", {}))),
+      h("tbody", {}, ...machine.inputs.map((name, i) =>
+        h("tr", {},
+          h("td", { style: "width:220px" }, available.length
+            ? h("select", {
+                onchange: (event) => {
+                  machine.inputs[i] = event.target.value;
+                  touch({ rerender: true });
+                },
+              }, ...(available.includes(name) ? [] : [h("option",
+                  { value: name, selected: true }, `${name} (not an output)`)]),
+                 ...available.map((option) => h("option",
+                   { value: option, selected: option === name }, option)))
+            : h("span", { class: "muted mono" }, name || "—")),
+          h("td", { class: "shrink" }, h("button", {
+            class: "icon", title: "remove",
+            onclick: () => { machine.inputs.splice(i, 1); touch({ rerender: true }); },
+          }, "\u00d7")))))) : null,
+    unbound.length ? h("p", { class: "bad" },
+      `${unbound.join(", ")}: no block graph in this document produces this, so `
+      + "it would read zero forever and the guard would take whichever branch "
+      + "zero selects.") : null,
+    h("p", { class: "hint" },
+      machine.inputs.length
+        ? "Read, never written. The graph runs, its outputs are copied here, "
+          + "then the machine reacts \u2014 the order the generated `step` and "
+          + "the oracle both follow. An action assigning to one is refused: it "
+          + "would overwrite the value the graph computed this tick, and every "
+          + "later read would be the machine's own number instead of the model's."
+        : "A machine with no reads is blind to the control law running beside "
+          + "it on the same part. Add one to guard on what the graph computed."),
   );
 }
 

@@ -36,7 +36,7 @@ def camel(name: str) -> str:
 
 
 def _var(machine: StateMachine):
-    known = set(machine.variable_names())
+    known = set(machine.readable_names())
 
     def render_var(name: str) -> str:
         if name not in known:
@@ -232,12 +232,19 @@ def generate_machine_rs(machine: StateMachine) -> str:
         )
 
     fields = "".join(f"    pub {v.name}: f32,\n" for v in machine.variables)
+    if machine.inputs:
+        fields += (
+            "    // Read, never written. These are the graph's outputs for this\n"
+            "    // tick; the caller writes them before `dispatch` and the table\n"
+            "    // only ever reads them.\n"
+        )
+        fields += "".join(f"    pub {name}: f32,\n" for name in machine.inputs)
     out.append(f"pub struct {struct} {{\n    state: State,\n{fields}}}\n")
 
     initial = camel(machine.initial_state() or machine.initial)
     inits = "".join(
         f"            {v.name}: {rust_float(v.initial)},\n" for v in machine.variables
-    )
+    ) + "".join(f"            {name}: 0.0,\n" for name in machine.inputs)
     var = _var(machine)
 
     guard_arms = "".join(

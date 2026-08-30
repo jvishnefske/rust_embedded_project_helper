@@ -398,6 +398,52 @@ model an amplitude change moves the axis labels and leaves the curve pixel for
 pixel identical, which a test in `test_e2e_browser.py` pins so nobody later
 "fixes" the axis into hiding it.
 
+### The machine reads the graph
+
+The two halves of a model run on the same part and, until this, were blind to
+one another. A control law computed a number; the supervisor deciding what
+mode the system is in could not react to it. "If the commanded current stays
+against its limit, that is a jam" was not something the model could say — the
+device had to be **told** it was in trouble, by a message from somewhere else.
+
+A machine declares what it reads:
+
+```json
+"inputs": ["command"],
+"transitions": [
+  { "state": "opening", "event": "tick", "target": "fault",
+    "guard": "hard >= 3" },
+  { "state": "opening", "event": "tick", "target": "opening",
+    "guard": "pos < 1",
+    "actions": ["pos = pos + step",
+                "hard = fabs(command) >= 1.0 ? hard + 1.0 : 0.0"] }
+]
+```
+
+The hatch now detects a jam from the control law's own output, over three
+ticks, instead of waiting to be sent an `overcurrent` event.
+
+**The hand-over is one direction and one tick.** The graph runs, its outputs
+are copied into the machine, the machine reacts — the order fixed when a graph
+first ran on a part, so nothing new is decided here; only that the machine may
+look. The generated `dispatch` and the Python oracle make the same copy at the
+same point, and a test asserts the copy precedes the dispatch, because reacting
+to last tick's value would be wrong in a way nothing else would catch.
+
+**An input is read, never written.** An action assigning to one is refused:
+
+```
+ERROR assigns-to-an-input  action 'command = 0.0' assigns to 'command', which
+      is an input: a value the graph computed this tick. Writing it would make
+      every later read the machine's own number instead of the model's, with
+      nothing to notice the difference.
+```
+
+A name that is both an input and a variable is refused too — a guard
+mentioning it could mean either. And an input no graph produces is an error
+rather than a default: it would compile, read zero forever, and take whichever
+branch zero happens to select.
+
 ### Requirements: the only part that asks whether the model is right
 
 Everything else in this project answers *does the code match the model*. The
