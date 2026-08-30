@@ -245,6 +245,7 @@ const state = {
   language: null,
   transports: null,
   chips: null,
+  capabilities: null,
   ledger: null,
   sources: null,
   compileResult: null,
@@ -1309,6 +1310,7 @@ function renderDeviceSummary(device) {
             "say nothing."),
       ...field("Baud", numberInput(device, "baud", { step: 1, blank: 115200 })),
     ),
+    renderChipSupport(device),
     chip ? h("div", { style: "margin-top:10px" },
       h("div", { class: "chips" },
         h("span", { class: "chip" }, chip.target),
@@ -1319,6 +1321,26 @@ function renderDeviceSummary(device) {
       "Only parts whose Rust target ships with rustup are listed. The Xtensa " +
       "ESP32s need a forked toolchain, which is a prerequisite rather than a detail."),
   );
+}
+
+/* Whether THIS server can build for the chosen part.
+ *
+ * A hosted instance may have no Rust toolchain, or only the RISC-V targets. A
+ * chip being in the catalogue means the tool knows how to build it, not that
+ * this deployment can -- and finding out otherwise as a wall of cargo output
+ * after pressing a button is the worst version of that news. */
+function renderChipSupport(device) {
+  const caps = state.capabilities;
+  if (!caps || !caps.chips) return null;
+  const info = caps.chips[device.chip];
+  if (!info) return null;
+  if (info.buildable) {
+    return h("p", { class: "hint" },
+      h("span", { class: "dot ok" }), " this server can build for ", device.chip);
+  }
+  return h("div", { class: "banner warn", style: "margin-top:10px" },
+    h("strong", {}, `This server cannot build for ${device.chip}. `),
+    "It needs " + info.missing.join(", and ") + ".");
 }
 
 function renderDeviceInputs(device) {
@@ -1406,16 +1428,27 @@ function renderDeviceTelemetry(device) {
 function renderLedger() {
   const ledger = state.ledger;
   const running = ledger && ledger.running;
+  //  Answered before the button is pressed, not after: a person who clicks
+  //  "flash a board" and is then told their browser is wrong has already
+  //  formed an opinion.
+  const blocked = serialUnavailable();
   const card = h("div", { class: "card" },
     cardHeader("End-to-end verification",
       h("button", {
-        class: "primary", disabled: running,
-        onclick: () => runVerification("bridge"),
-      }, running ? "Running…" : "Verify (virtual device)"),
+        class: blocked ? "" : "primary", disabled: running || !!blocked,
+        title: blocked || "flash the board you have plugged in",
+        onclick: () => runVerification("serial"),
+      }, running ? "Running…" : "Flash a real board"),
       h("button", {
-        disabled: running, onclick: () => runVerification("serial"),
-      }, "Flash a real board…")),
+        class: blocked ? "primary" : "", disabled: running,
+        onclick: () => runVerification("bridge"),
+      }, "Verify (virtual device)")),
   );
+
+  if (blocked) {
+    card.append(h("div", { class: "banner warn" },
+      h("strong", {}, "No serial port available. "), blocked));
+  }
 
   if (!ledger) {
     card.append(h("p", { class: "hint" },
@@ -1764,10 +1797,18 @@ class WebSerialPort {
   constructor(baud) { this.baud = baud; this.incoming = []; }
   get name() { return "Web Serial port"; }
   async open() {
-    if (!navigator.serial) {
-      throw new Error("this browser has no Web Serial; Chrome or Edge over https or localhost");
+    const why = serialUnavailable();
+    if (why) throw new Error(why);
+    try {
+      this.port = await navigator.serial.requestPort();
+    } catch (error) {
+      // A cancelled port chooser is a person changing their mind, not a
+      // failure. Reporting it as one sends them looking for a fault.
+      if (String(error.name) === "NotFoundError") {
+        throw new Error("no port chosen — pick your board in the browser's dialog");
+      }
+      throw error;
     }
-    this.port = await navigator.serial.requestPort();
     await this.port.open({ baudRate: this.baud });
     this.writer = this.port.writable.getWriter();
     this.reader = this.port.readable.getReader();
@@ -1802,6 +1843,26 @@ class WebSerialPort {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/* Why the browser cannot reach a serial port, or "" if it can.
+ *
+ * These are three different problems with three different fixes, and the
+ * common failure is reporting the second when it is really the first: Web
+ * Serial is gated on a SECURE CONTEXT, so a page served over plain http from
+ * anywhere but localhost has no `navigator.serial` at all. Telling that person
+ * their browser is unsupported is both wrong and unactionable -- their browser
+ * is fine, the connection is not. */
+function serialUnavailable() {
+  if (!window.isSecureContext) {
+    return "this page is not a secure context, so the browser hides serial ports " +
+           "from it. Serve the editor over https, or reach it on localhost.";
+  }
+  if (!navigator.serial) {
+    return "this browser has no Web Serial. Chrome, Edge or Opera on desktop " +
+           "support it; Firefox and Safari do not.";
+  }
+  return "";
+}
 
 class EspLoader {
   constructor(port) { this.port = port; this.slip = new SlipReader(); this.packets = []; }
@@ -1958,9 +2019,11 @@ $("findingsbar").addEventListener("click", () => {
   if (stored) {
     try { state.doc = JSON.parse(stored); } catch { state.doc = blankDocument(); }
   }
-  [state.language, state.transports, state.chips] = await Promise.all([
-    api("/language"), api("/transports"), api("/device/chips"),
-  ]);
+  [state.language, state.transports, state.chips, state.capabilities] =
+    await Promise.all([
+      api("/language"), api("/transports"), api("/device/chips"),
+      api("/capabilities").catch(() => null),
+    ]);
   if (!stored) state.doc = await api("/example");
   render();
   validate();

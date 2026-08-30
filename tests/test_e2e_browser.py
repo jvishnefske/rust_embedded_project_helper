@@ -146,6 +146,53 @@ class TestEditorDrivesTheChain(unittest.TestCase):
         self.assertEqual(self.errors, [])
         page.close()
 
+    def test_an_insecure_page_blames_the_page_not_the_browser(self):
+        """The failure a hosted deployment actually hits.
+
+        Web Serial is gated on a secure context, so a page served over plain
+        http from anywhere but localhost has no `navigator.serial` at all.
+        Reporting that as "your browser is unsupported" is wrong and
+        unactionable -- the browser is fine, the connection is not -- and it is
+        the last thing an evaluator sees before closing the tab.
+        """
+        page = self.open_editor()
+        page.add_init_script(
+            "Object.defineProperty(window,'isSecureContext',{get:()=>false});")
+        page.reload(wait_until="networkidle")
+        page.wait_for_timeout(600)
+        page.click("nav button:has-text('Device')")
+        page.wait_for_timeout(300)
+        reason = page.evaluate("() => serialUnavailable()")
+        self.assertIn("secure context", reason)
+        self.assertIn("https", reason)
+        self.assertNotIn("unsupported", reason.lower())
+        self.assertIn("No serial port available", page.inner_text("main"))
+        page.close()
+
+    def test_the_board_is_the_primary_action_when_one_can_be_reached(self):
+        """ESPHome's lesson: if the point is flashing the thing on your desk,
+        that has to be the button, not the fallback."""
+        page = self.open_editor()
+        page.click("nav button:has-text('Device')")
+        page.wait_for_timeout(300)
+        primary = page.eval_on_selector_all(
+            ".card:has-text('END-TO-END') button.primary",
+            "els => els.map(e => e.textContent.trim())")
+        self.assertEqual(primary, ["Flash a real board"])
+        page.close()
+
+    def test_a_cancelled_port_chooser_is_not_reported_as_a_fault(self):
+        page = self.open_editor()
+        message = page.evaluate("""async () => {
+            Object.defineProperty(navigator, 'serial', { configurable: true, get: () => ({
+                requestPort: async () => { const e = new Error('x'); e.name = 'NotFoundError'; throw e; }
+            })});
+            try { await new WebSerialPort(115200).open(); return 'no error'; }
+            catch (error) { return error.message; }
+        }""")
+        self.assertIn("no port chosen", message)
+        page.close()
+
     def test_the_ledger_shows_the_comparison_rather_than_a_verdict(self):
         """A green tick nobody can audit is not evidence."""
         page = self.open_editor()

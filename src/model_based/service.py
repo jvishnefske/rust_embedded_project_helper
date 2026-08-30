@@ -556,3 +556,68 @@ async def device_serial(websocket: WebSocket, key: str = "") -> None:
         pumping.cancel()
         if device.application is not None:
             device.application.stop()
+
+
+@app.get("/capabilities")
+def capabilities() -> dict[str, Any]:
+    """What THIS deployment can actually do.
+
+    A hosted instance is not interchangeable with a laptop. It may have no Rust
+    toolchain, or only the RISC-V targets, or no espflash -- and the difference
+    decides whether a given model can be built at all. Discovering that as a
+    wall of cargo output after pressing a button is the worst version of the
+    news; an operator should be able to curl it, and the editor should be able
+    to say so before the button is pressed.
+    """
+    import subprocess as _sp
+
+    from model_based.device import CHIPS
+    from model_based.verify import CARGO
+
+    def probe(*command: str) -> str | None:
+        try:
+            done = _sp.run(command, capture_output=True, text=True, timeout=20)
+        except (OSError, _sp.SubprocessError):
+            return None
+        return done.stdout.strip().splitlines()[0] if done.returncode == 0 else None
+
+    targets: set[str] = set()
+    toolchains: set[str] = set()
+    if CARGO is not None:
+        listed = probe("rustup", "target", "list", "--installed")
+        if listed is not None:
+            done = _sp.run(["rustup", "target", "list", "--installed"],
+                           capture_output=True, text=True, timeout=20)
+            targets = {line.strip() for line in done.stdout.splitlines() if line.strip()}
+        done = _sp.run(["rustup", "toolchain", "list"], capture_output=True,
+                       text=True, timeout=20)
+        toolchains = {line.split()[0] for line in done.stdout.splitlines() if line.strip()}
+
+    chips = {}
+    for name, chip in sorted(CHIPS.items()):
+        missing = []
+        if CARGO is None:
+            missing.append("cargo is not installed")
+        else:
+            if chip.toolchain != "stable" and chip.toolchain not in toolchains:
+                missing.append(
+                    f"the {chip.toolchain!r} toolchain (install it with `espup install`)"
+                )
+            if chip.target not in targets and chip.toolchain == "stable":
+                missing.append(f"the {chip.target} target "
+                               f"(`rustup target add {chip.target}`)")
+        chips[name] = {"target": chip.target, "toolchain": chip.toolchain,
+                       "buildable": not missing, "missing": missing}
+
+    return {
+        "cargo": probe(CARGO, "--version") if CARGO else None,
+        "espflash": probe("espflash", "--version"),
+        "chips": chips,
+        # Web Serial is gated on a secure context, which the SERVER decides by
+        # how it is exposed. Said here so an operator sees it next to the rest.
+        "note": (
+            "Flashing from the browser needs Web Serial, which browsers offer "
+            "only to a secure context: serve this over https, or reach it on "
+            "localhost. Behind a TLS-terminating proxy, that is satisfied."
+        ),
+    }

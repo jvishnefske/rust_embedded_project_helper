@@ -63,3 +63,55 @@ ability to be seen.
 **Risk I am carrying.** The demo shows *our* example. A team's first real
 question is "what does MY system look like", and the answer today involves
 hand-writing JSON or using an editor with no block canvas.
+
+---
+
+## Iteration 2 — the zero-install path (hosted, browser-to-board)
+
+**Direction from the user, which changes the bet.** Deployment is a web
+server, and the user end is analogous to the ESPHome web installer: open a
+page, plug in a board, flash it from the browser. Two consequences:
+
+- **The Rust rewrite is off the table.** Its strongest argument was
+  distribution — one binary, no runtime. If the thing is hosted, that argument
+  is gone. Python is a fine web server. This closes a question that was open
+  for three iterations.
+- **Time-to-first-value is no longer `pip install`.** It is a URL. That is a
+  far stronger opening than iteration 1 assumed, and it moves the risk from
+  "will they install it" to "will it work when they arrive".
+
+**What was wrong.** The hosted path failed in the two ways that end
+evaluations, both of them silent until after a click:
+
+1. Web Serial is gated on a secure context. A hosted instance on plain http has
+   no `navigator.serial`, and the code said *"this browser has no Web Serial"* —
+   blaming Chrome, which was fine. Wrong and unactionable.
+2. A deployment without the right toolchain surfaced as a wall of cargo output
+   from the `build-firmware` stage.
+
+**What was built.** Capability detection at both ends, reported before the
+button rather than after: the editor distinguishes insecure-context from
+unsupported-browser from cancelled-chooser, and makes flashing a real board the
+*primary* action when one can be reached (ESPHome's lesson: if the point is the
+thing on your desk, that has to be the button). `GET /capabilities` reports what
+the deployment can build, per chip, with the fix for each gap.
+
+Writing it caught a real inconsistency: this machine advertises `esp32c6` and
+`esp32h2` as supported and cannot build either. The catalogue was promising
+more than the deployment delivered.
+
+**What I want falsified by a real user.**
+- Does the ESPHome comparison hold? Their installer flashes a *prebuilt* image;
+  ours builds per-model, which needs a toolchain server-side and is minutes not
+  seconds. Is that latency acceptable, or does it need a prebuilt-firmware path
+  for the first-run case?
+- Is "plug in your board" the right first action, or does an evaluator want to
+  see a model run in simulation before touching hardware?
+- Web Serial is Chrome/Edge/Opera only. Does that disqualify the tool for teams
+  standardised on Firefox, and is the bridge an acceptable answer?
+
+**Still unverified, and I cannot verify it here.** The browser-to-real-board
+path has never run against hardware: headless Chromium cannot be driven through
+a Web Serial port chooser. The flasher logic is shared with the bridge path,
+which is tested, so what is untested is precisely the Web Serial transport.
+That needs a person, a browser and a board.

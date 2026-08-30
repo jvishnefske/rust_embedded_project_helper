@@ -130,3 +130,32 @@ class TestSystem(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(CLIENT is None, "fastapi not installed")
+class TestCapabilities(unittest.TestCase):
+    """What a hosted deployment can actually do, as opposed to what the tool
+    knows how to do. The two differ, and the difference is operational."""
+
+    def test_it_reports_every_chip_in_the_catalogue(self):
+        from model_based.device import CHIPS
+
+        body = CLIENT.get("/capabilities").json()
+        self.assertEqual(set(body["chips"]), set(CHIPS))
+
+    def test_an_unbuildable_chip_says_what_is_missing(self):
+        body = CLIENT.get("/capabilities").json()
+        for name, info in body["chips"].items():
+            with self.subTest(name):
+                if not info["buildable"]:
+                    self.assertTrue(info["missing"], "unbuildable but no reason given")
+                    self.assertTrue(
+                        any("rustup" in m or "espup" in m for m in info["missing"]),
+                        f"{name}: the reason names no fix: {info['missing']}",
+                    )
+
+    def test_it_names_the_secure_context_requirement(self):
+        """The commonest deployment mistake, next to the rest of the answer."""
+        note = CLIENT.get("/capabilities").json()["note"]
+        self.assertIn("https", note)
+        self.assertIn("secure context", note)
