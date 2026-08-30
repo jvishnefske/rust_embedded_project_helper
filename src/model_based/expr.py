@@ -370,6 +370,10 @@ class _Parser:
         self.tokens = tokens
         self.source = source
         self.i = 0
+        #: Equations this document declares, name -> arity. Empty unless a
+        #: caller says otherwise, so an expression parsed on its own still
+        #: only knows the maths intersection.
+        self.declared: dict[str, int] = {}
 
     @property
     def peek(self) -> Token:
@@ -453,12 +457,14 @@ class _Parser:
 
     def call(self, name: Token) -> Node:
         fn = FUNCTIONS.get(name.text)
-        if fn is None:
+        arity = fn.arity if fn is not None else self.declared.get(name.text)
+        if fn is None and arity is None:
             hint = _suggest(name.text)
             raise ExprError(
                 f"unknown function {name.text!r}"
                 + (f"; did you mean {hint!r}?" if hint else
-                   "; it is not in the C math.h / Python math intersection"),
+                   "; it is not in the C math.h / Python math intersection"
+                   " and no equation of this document declares it"),
                 name.pos,
             )
         self.expect("(")
@@ -469,11 +475,11 @@ class _Parser:
                 self.take()
                 args.append(self.expression(0))
         self.expect(")")
-        if len(args) != fn.arity:
+        if len(args) != arity:
             raise ExprError(
-                f"{fn.name} takes {fn.arity} argument(s), got {len(args)}", name.pos
+                f"{name.text} takes {arity} argument(s), got {len(args)}", name.pos
             )
-        return Call(fn.name, tuple(args))
+        return Call(fn.name if fn is not None else name.text, tuple(args))
 
 
 def _suggest(name: str) -> str | None:
@@ -484,11 +490,60 @@ def _suggest(name: str) -> str | None:
     return matches[0] if matches else None
 
 
-def parse(source: str) -> Node:
-    """Parses one expression. Raises ``ExprError`` with a character position."""
+def parse(source: str, declared: dict[str, int] | None = None) -> Node:
+    """Parses one expression. Raises ``ExprError`` with a character position.
+
+    `declared` names equations this document defines, and how many arguments
+    each takes, so an expression may call them. They are substituted by
+    `expand` before anything else looks at the tree, so nothing downstream --
+    the type checker, the three renderings, the interpreter -- needs to know
+    they were ever there.
+    """
     if not source.strip():
         raise ExprError("empty expression", 0)
-    return _Parser(tokenize(source), source).parse()
+    parser = _Parser(tokenize(source), source)
+    parser.declared = dict(declared or {})
+    return parser.parse()
+
+
+def expand(node: Node, bodies: dict[str, tuple[tuple[str, ...], Node]]) -> Node:
+    """Replaces a call to a declared equation with the equation itself.
+
+    Substitution rather than a call, so a guard that says `slew_ok(a, b)`
+    generates exactly the code it would if somebody had written the condition
+    out -- and the interpreter, which has to agree with that code, needs no
+    new machinery to do it.
+    """
+    if isinstance(node, Call):
+        args = [expand(a, bodies) for a in node.args]
+        if node.name in bodies:
+            names, body = bodies[node.name]
+            return expand(_substitute(body, dict(zip(names, args))), bodies)
+        return Call(node.name, tuple(args))
+    if isinstance(node, Binary):
+        return Binary(node.op, expand(node.left, bodies), expand(node.right, bodies))
+    if isinstance(node, Unary):
+        return Unary(node.op, expand(node.operand, bodies))
+    if isinstance(node, Cond):
+        return Cond(expand(node.test, bodies), expand(node.then, bodies),
+                    expand(node.other, bodies))
+    return node
+
+
+def _substitute(node: Node, bound: dict[str, Node]) -> Node:
+    if isinstance(node, Var):
+        return bound.get(node.name, node)
+    if isinstance(node, Call):
+        return Call(node.name, tuple(_substitute(a, bound) for a in node.args))
+    if isinstance(node, Binary):
+        return Binary(node.op, _substitute(node.left, bound),
+                      _substitute(node.right, bound))
+    if isinstance(node, Unary):
+        return Unary(node.op, _substitute(node.operand, bound))
+    if isinstance(node, Cond):
+        return Cond(_substitute(node.test, bound), _substitute(node.then, bound),
+                    _substitute(node.other, bound))
+    return node
 
 
 # --------------------------------------------------------------------------

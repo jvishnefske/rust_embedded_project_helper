@@ -76,7 +76,7 @@ def _actions_rust(actions: tuple[str, ...], machine: StateMachine) -> str:
     for action in actions:
         assignment = parse_action(action)
         var(assignment.target)  # rejects an assignment to an undeclared variable
-        rhs = render(assignment.ast, RUST, var)
+        rhs = render(machine.read(assignment.expression), RUST, var)
         out.append(f"self.{assignment.target} = {rhs};")
     return " ".join(out)
 
@@ -248,7 +248,7 @@ def generate_machine_rs(machine: StateMachine) -> str:
     var = _var(machine)
 
     guard_arms = "".join(
-        f"            {gid} => {render(expr.parse(text), RUST, var)},\n"
+        f"            {gid} => {render(machine.read(text), RUST, var)},\n"
         for text, gid in sorted(guards.items(), key=lambda kv: kv[1])
     )
     action_arms = "".join(

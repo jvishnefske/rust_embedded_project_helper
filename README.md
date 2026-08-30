@@ -710,6 +710,32 @@ of a system under design. But a document with no checks at all fails
 which is true of a document with no requirements and is not what anyone reads
 it as.
 
+### A guard can name a condition
+
+An equation is named arithmetic, generated into the crate as a plain function
+for callers outside the model. Nothing *inside* the model could say it: a
+guard had to restate the arithmetic, and then two places needed keeping in
+step by hand. The worked example declares one called `slew_ok`, which is
+plainly a guard condition and could not be used as one.
+
+```json
+"equations": [
+  { "name": "at_limit", "expression": "fabs(x) >= 1.0", "inputs": ["x"] }
+],
+"transitions": [
+  { "actions": ["hard = at_limit(command) ? hard + 1.0 : 0.0"] }
+]
+```
+
+The call is substituted where the expression is read, so everything after it
+sees the arithmetic written out -- the same type check, the same three
+renderings, the same interpreter. Naming that condition in the worked example
+produced a flashed image with the identical MD5, confirmed by the part's own
+digest: the model reads better and the silicon runs the same bytes.
+
+Arguments bind positionally, the wrong number is refused with the arity, and a
+name no equation declares is still an unknown function.
+
 ### Channels: a transport is a set of capabilities, not a name
 
 The ways a pubsub topology goes wrong are mostly not about the topology. A

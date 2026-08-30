@@ -1372,3 +1372,47 @@ the one worth having.
 - Three iterations in a row on the browser serial path. It is the least
   evidenced part of the project and I have now spent a third of a day there
   without once seeing it drive the board.
+
+---
+
+## Iteration 27 — a whole pane of the editor the model could not use
+
+**Aimed away from the serial path, as I said I would, and asked what else is
+generated but never called.** Iteration 5 found the block graph compiled into
+the firmware and never invoked. The same question of the other half: four
+equations are generated as `pub fn` and nothing calls them.
+
+**The first reading was wrong and worth correcting.** That is not dead code:
+iteration 17's crate README already advertises `equations::*` as part of the
+public surface, for a team calling the model from their own firmware. They are
+an export.
+
+The real gap is narrower and still real. An equation is a *vocabulary the rest
+of the model cannot use*. A guard had to restate the arithmetic, leaving two
+places to keep in step by hand -- and the worked example declares one called
+`slew_ok`, which is plainly a guard condition and could not be used as one.
+A pane of the editor produced things nothing else in the editor could refer to.
+
+**Substitution, not a call.** The expansion happens where the expression is
+read, so the type checker, the three renderings and the interpreter all see
+the arithmetic written out and need to know nothing about equations. That kept
+the change to one helper on the machine rather than a new parameter threaded
+through eight call sites.
+
+**The evidence I wanted.** Naming the condition in the worked example produced
+a flashed image with the identical MD5 -- `39a51d28…` before and after --
+confirmed by the part computing the digest of its own flash. The model reads
+better; the silicon runs the same bytes. That is the property that makes this
+safe to use, and it is checked on hardware rather than argued.
+
+**What I want falsified by a real user.**
+- Only guards and actions can call one. Telemetry fields, block parameters and
+  check conditions still cannot, and I stopped there rather than guess which
+  matters. `slew_ok` suggests guards are the case, but that is one example
+  written by me.
+- Substitution means an equation used in twenty guards is written out twenty
+  times. The optimiser does not care and the generated source is longer, which
+  a reader of the crate might.
+- Nothing warns that an equation is unreferenced. Now that referring to one is
+  possible, an unused one is more likely to be an oversight than an export --
+  and telling those apart needs somebody's intent, not a rule.

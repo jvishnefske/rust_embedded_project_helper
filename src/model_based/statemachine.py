@@ -146,6 +146,10 @@ class StateMachine:
     #: "if the commanded current exceeds the limit, go to fault" is not
     #: something the model can say.
     inputs: list[str] = field(default_factory=list)
+    #: Equations the document declares, so a guard can call one by name
+    #: instead of restating it. Derived from the document at load, never
+    #: written back: the equations belong to the document, not here.
+    equations: tuple = ()
     transitions: list[Transition] = field(default_factory=list)
     initial: str = ""
 
@@ -228,6 +232,39 @@ class StateMachine:
 
     def variable_names(self) -> list[str]:
         return [v.name for v in self.variables]
+
+    def declared(self) -> dict[str, int]:
+        """Each equation's name and how many arguments it takes."""
+        from model_based import expr as _expr
+
+        table = {}
+        for equation in self.equations:
+            names = list(equation.inputs) or _expr.variables(
+                _expr.parse(equation.expression))
+            table[equation.name] = len(names)
+        return table
+
+    def bodies(self) -> dict[str, tuple]:
+        from model_based import expr as _expr
+
+        out = {}
+        for equation in self.equations:
+            body = _expr.parse(equation.expression, self.declared())
+            names = tuple(equation.inputs) or tuple(_expr.variables(body))
+            out[equation.name] = (names, body)
+        return out
+
+    def read(self, source: str):
+        """One guard or action expression, in this machine's vocabulary.
+
+        A call to a declared equation is substituted here, so everything
+        downstream -- the type checker, the three renderings, the interpreter
+        -- sees the arithmetic written out and needs to know nothing about
+        equations at all.
+        """
+        from model_based import expr as _expr
+
+        return _expr.expand(_expr.parse(source, self.declared()), self.bodies())
 
     def readable_names(self) -> list[str]:
         """Everything a guard or an action expression may mention.
@@ -352,7 +389,7 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
             ))
         if t.guard:
             try:
-                node = expr.parse(t.guard)
+                node = machine.read(t.guard)
                 if expr.typecheck(node, readable) != "bool":
                     findings.append(Finding(
                         "ERROR", "guard-not-boolean", subject,
@@ -364,14 +401,15 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
                     "ERROR", "bad-guard", subject, f"guard {t.guard!r}: {exc}"
                 ))
         for action in t.actions:
-            findings.extend(_check_action(action, subject, variables, readable))
+            findings.extend(_check_action(action, subject, variables, readable,
+                                          machine))
 
     for state in machine.states:
         for phase, actions in (("on_entry", state.on_entry), ("on_exit", state.on_exit)):
             for action in actions:
                 findings.extend(
                     _check_action(action, f"{state.name}.{phase}", variables,
-                                  readable)
+                                  readable, machine)
                 )
 
     # --- Hierarchy -----------------------------------------------------
@@ -486,14 +524,14 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
     for t in machine.transitions:
         if t.guard:
             try:
-                read |= set(expr.variables(expr.parse(t.guard)))
+                read |= set(expr.variables(machine.read(t.guard)))
             except expr.ExprError:
                 pass
     for source in [a for t in machine.transitions for a in t.actions] + [
         a for s in machine.states for a in (*s.on_entry, *s.on_exit)
     ]:
         try:
-            read |= set(expr.variables(parse_action(source).ast))
+            read |= set(expr.variables(machine.read(parse_action(source).expression)))
         except expr.ExprError:
             pass
     for name in machine.inputs:
@@ -520,7 +558,7 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
 
 def _check_action(
     action: str, subject: str, variables: list[str],
-    readable: list[str] | None = None,
+    readable: list[str] | None = None, machine: "StateMachine | None" = None,
 ) -> list[Finding]:
     try:
         assignment = parse_action(action)
@@ -544,7 +582,9 @@ def _check_action(
                 "not a declared variable",
             ))
     try:
-        if expr.typecheck(assignment.ast, readable) != "float":
+        node = (machine.read(assignment.expression) if machine is not None
+                else assignment.ast)
+        if expr.typecheck(node, readable) != "float":
             findings.append(Finding(
                 "ERROR", "action-not-numeric", subject,
                 f"action {action!r} assigns a boolean to a number",

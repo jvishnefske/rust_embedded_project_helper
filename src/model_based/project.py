@@ -146,7 +146,7 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
     return SystemDocument(
         name=doc.get("name", "system"),
         equations=[equation_from_dict(e) for e in doc.get("equations", [])],
-        machines=[machine_from_dict(m) for m in doc.get("machines", [])],
+        machines=_machines_from_dict(doc),
         channels=system_from_dict(doc["channels"]) if doc.get("channels") else None,
         blocks=graph,
         device=device_from_dict(doc["device"]) if doc.get("device") else None,
@@ -155,6 +155,22 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         checks=[check_from_dict(c) for c in doc.get("checks", [])],
         scenarios=_scenarios_from_dict(doc, graph),
     )
+
+
+def _machines_from_dict(doc: dict[str, Any]) -> list[StateMachine]:
+    """Machines, each holding the equations its guards may call.
+
+    Derived here because equations belong to the document; a machine that
+    owned them could not be shared between two, and one that knew nothing of
+    them could not use the vocabulary the document declares.
+    """
+    equations = tuple(equation_from_dict(e) for e in doc.get("equations", []))
+    machines = []
+    for raw in doc.get("machines", []):
+        machine = machine_from_dict(raw)
+        machine.equations = equations
+        machines.append(machine)
+    return machines
 
 
 def _verified_machine(document: "SystemDocument"):

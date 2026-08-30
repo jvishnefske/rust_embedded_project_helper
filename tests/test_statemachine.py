@@ -15,7 +15,12 @@ from pathlib import Path
 
 from model_based.codegen_sm import camel, generate_machine_rs
 from model_based.statemachine import (
+    Event,
+    State,
+    StateMachine,
     StateMachineError,
+    Transition,
+    Variable,
     machine_from_dict,
     machine_to_dict,
     parse_action,
@@ -365,3 +370,82 @@ class TestGeneratedHierarchyBehaves(unittest.TestCase):
             proc = subprocess.run([CARGO, "test", "--offline"], cwd=root,
                                   capture_output=True, text=True, timeout=300)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
+class TestAGuardCanNameACondition(unittest.TestCase):
+    """Equations were a vocabulary the rest of the model could not use.
+
+    A document declares named arithmetic -- the worked example has one called
+    `slew_ok`, which is plainly a guard condition -- and generates it into the
+    crate for callers outside the model to use. Nothing inside the model could
+    say it. A guard had to restate the arithmetic, and then two places had to
+    be kept in step by hand.
+
+    A call is substituted where the expression is read, so everything after it
+    sees the arithmetic written out: the same type check, the same three
+    renderings, the same interpreter, and byte-for-byte the same firmware as
+    writing the condition out by hand.
+    """
+
+    def machine(self, guard):
+        from model_based.equations import Equation
+
+        return StateMachine(
+            name="m", initial="a",
+            states=[State("a"), State("b")],
+            events=[Event("go")],
+            variables=[Variable("pos", 0.0), Variable("step", 0.1)],
+            equations=(Equation("at_limit", "fabs(x) >= 1.0", inputs=("x",)),
+                       Equation("near", "fabs(a - b) < t", inputs=("a", "b", "t"))),
+            transitions=[Transition("a", "go", "b", guard=guard)],
+        )
+
+    def test_a_call_expands_to_the_arithmetic(self):
+        from model_based.render import RUST, render
+
+        machine = self.machine("at_limit(pos)")
+        rendered = render(machine.read("at_limit(pos)"), RUST, lambda n: f"self.{n}")
+        self.assertEqual(rendered, "libm::fabsf(self.pos) >= 1.0")
+
+    def test_it_generates_what_writing_it_out_generates(self):
+        from model_based.codegen_sm import generate_machine_rs
+
+        named = generate_machine_rs(self.machine("at_limit(pos)"))
+        spelt = generate_machine_rs(self.machine("fabs(pos) >= 1.0"))
+        self.assertEqual(named.replace("at_limit(pos)", "fabs(pos) >= 1.0"), spelt)
+
+    def test_a_guard_that_calls_one_type_checks(self):
+        findings = validate_machine(self.machine("at_limit(pos)"))
+        self.assertEqual([f.code for f in findings if f.severity == "ERROR"], [])
+
+    def test_the_wrong_number_of_arguments_is_refused(self):
+        findings = [f for f in validate_machine(self.machine("at_limit(pos, step)"))
+                    if f.severity == "ERROR"]
+        self.assertTrue(findings)
+        self.assertIn("takes 1 argument", findings[0].message)
+
+    def test_a_name_no_equation_declares_is_still_refused(self):
+        findings = [f for f in validate_machine(self.machine("nonesuch(pos)"))
+                    if f.severity == "ERROR"]
+        self.assertTrue(findings)
+        self.assertIn("unknown function", findings[0].message)
+
+    def test_arguments_are_bound_positionally_not_by_name(self):
+        """`near(a, b, t)` called with the machine's own variables must not
+        capture the equation's parameter names."""
+        from model_based.render import RUST, render
+
+        machine = self.machine("near(pos, step, 0.5)")
+        self.assertEqual(
+            render(machine.read("near(pos, step, 0.5)"), RUST, lambda n: f"self.{n}"),
+            "libm::fabsf(self.pos - self.step) < 0.5")
+
+    def test_a_machine_with_no_equations_behaves_as_before(self):
+        machine = StateMachine(
+            name="m", initial="a", states=[State("a")], events=[Event("go")],
+            variables=[Variable("pos", 0.0)],
+            transitions=[Transition("a", "go", "a", guard="pos > 0.0")],
+        )
+        self.assertEqual(machine.declared(), {})
+        self.assertEqual([f.code for f in validate_machine(machine)
+                          if f.severity == "ERROR"], [])

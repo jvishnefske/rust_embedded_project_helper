@@ -30,6 +30,15 @@
       "doc": "square root that keeps the sign; the conditional is spelled three ways",
       "inputs": [],
       "unit": ""
+    },
+    {
+      "name": "at_limit",
+      "expression": "fabs(x) >= 1.0",
+      "doc": "the control law is hard against its saturation limit",
+      "inputs": [
+        "x"
+      ],
+      "unit": ""
     }
   ],
   "machines": [
@@ -114,7 +123,7 @@
           "guard": "pos < 1",
           "actions": [
             "pos = pos + step",
-            "hard = fabs(command) >= 1.0 ? hard + 1.0 : 0.0"
+            "hard = at_limit(command) ? hard + 1.0 : 0.0"
           ],
           "internal": true
         },

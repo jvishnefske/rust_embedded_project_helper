@@ -474,8 +474,8 @@ class MachineRun:
 
     def dispatch(self, event: str) -> bool:
         for row in self.machine.rows_for(self.state, event):
-            if row.guard and not expr.evaluate_source(
-                row.guard, self.scope, precision="single"
+            if row.guard and not expr.evaluate(
+                self.machine.read(row.guard), self.scope, precision="single"
             ):
                 continue
             if row.internal:
@@ -498,7 +498,8 @@ class MachineRun:
             # Reads see the inputs; writes land only in `variables`, which is
             # what makes an input read-only here as well as in the Rust.
             self.variables[assignment.target] = float(
-                expr.evaluate(assignment.ast, self.scope, precision="single")
+                expr.evaluate(self.machine.read(assignment.expression),
+                              self.scope, precision="single")
             )
 
     @property
