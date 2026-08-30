@@ -539,6 +539,9 @@ class DeviceRun:
         self.channels = channels
         self.run = MachineRun(machine)
         self.seq = 0
+        #: Telemetry values that did not fit the field they were published
+        #: in. Empty is the only good answer.
+        self.clamped: list[dict[str, Any]] = []
         # The width the sequence counter wraps at: whichever integer field
         # publishes it, mirroring what the generator declares.
         self._seq_ty = "u32"
@@ -613,9 +616,22 @@ class DeviceRun:
         values: dict[str, Any] = {}
         for f in message.fields:
             source = self.binding.telemetry.fields.get(f.name, "0")
-            values[f.name] = _coerce(
-                float(expr.evaluate_source(source, env, precision="single")), f.ty
-            )
+            computed = float(expr.evaluate_source(source, env, precision="single"))
+            values[f.name] = _coerce(computed, f.ty)
+            # A clamp is the model publishing a number it did not compute, and
+            # the part cannot notice: it has only the clamped value. The
+            # oracle is the one that knows what was meant, so it is the one
+            # that has to say. Comparing frames will not catch it -- both
+            # halves clamp the same way, on purpose, so they agree on the
+            # wrong answer.
+            if f.ty not in ("f32", "f64", "bool") and computed == computed:
+                low, high = field_range(f.ty)
+                if computed < low or computed > high:
+                    self.clamped.append({
+                        "field": f.name, "ty": f.ty,
+                        "computed": computed, "published": values[f.name],
+                        "frame": self.seq,
+                    })
         return values
 
 

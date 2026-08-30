@@ -126,7 +126,7 @@ def cmd_check(args) -> int:
 
     result = verify(document.blocks, scenarios, document.checks,
                     known={s.id for s in document.scenarios}, machine=machine,
-                    period=document.control_period())
+                    period=document.control_period(), document=document)
     text = {r.id: r.text for r in document.requirements}
 
     for scenario_id, results in result.by_scenario.items():

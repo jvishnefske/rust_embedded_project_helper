@@ -175,3 +175,109 @@ class TestTheSequenceNumberKeepsCounting(unittest.TestCase):
     def test_the_generated_counter_for_that_model_is_also_a_byte(self):
         app = generate_sources(self.toggling())["src/app.rs"]
         self.assertIn("    seq: u8,", app)
+
+
+class TestAClampIsReported(unittest.TestCase):
+    """Fixing the divergence removed an accidental alarm.
+
+    Before the two halves agreed on saturation, an out-of-range telemetry
+    value made the model say one number and the part another, and comparing
+    frames failed -- for the wrong reason, but it failed. Now they agree, on a
+    number the model never computed, and the comparison passes.
+
+    So the agreement had to be replaced with a real signal. Only the oracle
+    can raise it: the part never had anything but the clamped value, and the
+    model is the only half that knows what was meant.
+    """
+
+    def widened(self):
+        raw = json.loads(EXAMPLE.read_text())
+        for block in raw["blocks"]["blocks"]:
+            if block["id"] == "sat":
+                block["params"] = {"lo": -1000.0, "hi": 1000.0}
+        return raw
+
+    def test_the_oracle_records_what_it_had_to_bend(self):
+        document = document_from_dict(self.widened())
+        run = DeviceRun(document.device, document.machines, document.channels,
+                        document.blocks)
+        run.deliver("hatch.command", {"open": 1.0, "rate": 0.0})
+        run.deliver("hatch.command", {"open": 1.0, "rate": 1000.0})
+        self.assertEqual(len(run.clamped), 1, run.clamped)
+        entry = run.clamped[0]
+        self.assertEqual(entry["field"], "current_ma")
+        self.assertEqual(entry["computed"], -1_000_000.0)
+        self.assertEqual(entry["published"], -32768)
+
+    def test_a_model_that_fits_records_nothing(self):
+        document = document_from_dict(json.loads(EXAMPLE.read_text()))
+        run = DeviceRun(document.device, document.machines, document.channels,
+                        document.blocks)
+        run.deliver("hatch.command", {"open": 1.0, "rate": 0.0})
+        run.deliver("hatch.command", {"open": 1.0, "rate": 0.25})
+        self.assertEqual(run.clamped, [])
+
+    def test_the_frames_would_have_matched(self):
+        """The point. Both halves clamp identically, so agreement proves
+        nothing about whether the number is the model's."""
+        document = document_from_dict(self.widened())
+        run = DeviceRun(document.device, document.machines, document.channels,
+                        document.blocks)
+        run.deliver("hatch.command", {"open": 1.0, "rate": 0.0})
+        frame = run.deliver("hatch.command", {"open": 1.0, "rate": 1000.0})[0]
+        self.assertEqual(frame["current_ma"], -32768)
+        self.assertTrue(run.clamped, "agreement was the only signal there was")
+
+
+class TestOverflowIsCaughtInCI(unittest.TestCase):
+    """Where it belongs: over the scenarios somebody wrote, with no board.
+
+    The generated exchange holds the control law at zero -- it sends inputs
+    where the setpoint equals the measurement -- so it can never reach a
+    limit. A scenario is the only place the model is driven anywhere
+    interesting.
+    """
+
+    def overflowing(self):
+        raw = json.loads(EXAMPLE.read_text())
+        raw["requirements"] = [{"id": "R-RANGE", "text": "The command stays in range."}]
+        raw["checks"] = [{"id": "in-range", "verifies": "R-RANGE",
+                          "signal": "command", "expect": "fabs(x) <= 1.0"}]
+        raw["scenarios"] = [{"id": "hard", "steps": 40, "dt": 0.01, "event": "tick",
+                             "stimulus": {"setpoint": "1.0", "measured": "-40.0"}}]
+        for block in raw["blocks"]["blocks"]:
+            if block["id"] == "sat":
+                block["params"] = {"lo": -1000.0, "hi": 1000.0}
+        return document_from_dict(raw)
+
+    def verified(self, document):
+        from model_based.checks import verify
+
+        return verify(document.blocks, document.scenarios, document.checks,
+                      machine=document.machines[0], document=document,
+                      period=document.control_period())
+
+    def test_a_field_that_cannot_hold_the_value_is_an_error(self):
+        result = self.verified(self.overflowing())
+        overflow = [f for f in result.findings if f.code == "telemetry-overflows"]
+        self.assertEqual(len(overflow), 1, [f.message for f in result.findings])
+        self.assertIn("i16", overflow[0].message)
+        self.assertIn("nothing comparing frames would notice", overflow[0].message)
+
+    def test_the_worked_examples_publish_values_that_fit(self):
+        for path in (EXAMPLE, ROOT / "examples/thermostat.json"):
+            document = document_from_dict(json.loads(path.read_text()))
+            if document.device is None or not document.scenarios:
+                continue
+            with self.subTest(path.name):
+                self.assertEqual(
+                    [f.code for f in self.verified(document).findings
+                     if f.code == "telemetry-overflows"], [])
+
+    def test_a_counter_field_is_not_reported(self):
+        """`seq` wraps in its own field's width, so it cannot overflow, and a
+        field reading it says nothing about the model."""
+        document = document_from_dict(json.loads(EXAMPLE.read_text()))
+        self.assertEqual(
+            [f.subject for f in self.verified(document).findings
+             if f.code == "telemetry-overflows"], [])

@@ -1188,3 +1188,45 @@ field's range it was comparing two different mistakes. A tool whose pitch is
   arithmetic.
 - `bool` conversion is `value != 0.0`, so `NaN` publishes as `true`. That
   matches Rust and is almost certainly not what anyone means.
+
+---
+
+## Iteration 23 — I removed an alarm last time and had to put a real one back
+
+**Checked my own previous iteration before picking anything.** Iteration 22
+made the model and the part agree on how a float becomes an `i16`. That was
+right: they disagreed, which was a genuine bug. But agreement is not the goal,
+correctness is — and both halves now clamp *identically* to a number the model
+never computed. Comparing frames, which used to fail on the mismatch, now
+passes.
+
+The old alarm was accidental. It fired because two implementations were wrong
+in different ways, which is not a property anyone should rely on. But removing
+it without replacing it left the case genuinely silent, and that is worse than
+where I started.
+
+**Only the oracle can raise it.** The part never had anything but the clamped
+value; the model is the only half that knows what was meant. So the oracle
+records what it had to bend, `verify` fails a run that bent anything, and --
+more useful -- `mbsys check` catches it over the scenarios somebody wrote,
+with no board and no build.
+
+That last part matters because of a lesson from iteration 8 that applied
+again: the generated exchange sends inputs where the setpoint equals the
+measurement, so the control law sits at zero and can never reach a limit. A
+check that only ran there would have been theatre. Scenarios are the only
+place the model is driven anywhere interesting.
+
+**What I want falsified by a real user.**
+- Is `telemetry-overflows` an error or a warning? I made it an error, since a
+  published number the model did not compute is a false report. A team
+  deliberately scaling a value to fit may disagree, and they would then need a
+  way to say "clamping here is intended", which does not exist.
+- The check evaluates telemetry expressions over trace signals. A field whose
+  expression reads something a scenario does not produce is skipped silently
+  -- which is the same vacuity this project refuses elsewhere, and I have left
+  it in rather than guess at a rule.
+- `bool` conversion is still `value != 0.0`, so NaN publishes as `true`. That
+  matches Rust and is almost certainly not what anyone means; I have now
+  written it down twice without fixing it, which usually means it is either
+  unimportant or the next thing.

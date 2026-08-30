@@ -26,6 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from model_based.expr import ExprError, evaluate, parse, typecheck
+from model_based.expr import variables as expr_variables
 from model_based.findings import Finding
 
 
@@ -308,8 +309,88 @@ class Verification:
         }
 
 
+def telemetry_overflow(document, trace, machine) -> list[Finding]:
+    """Telemetry the model would have to bend to fit the wire.
+
+    A value that does not fit its field is a number the model did not compute.
+    The part cannot report it -- it only ever had the clamped one -- and
+    comparing frames does not find it, because both halves clamp the same way
+    by design and so agree on the wrong answer.
+
+    Checked over the scenarios somebody wrote, which is the only place the
+    model is driven anywhere interesting: the generated exchange sends inputs
+    that hold the control law at zero, so it would never reach a limit.
+    """
+    from model_based.device import field_range
+
+    binding = document.device
+    if binding is None or binding.telemetry is None or document.channels is None:
+        return []
+    topics = document.channels.channels_by_name()
+    if binding.telemetry.channel not in topics:
+        return []
+    message = document.channels.types_by_name()[topics[binding.telemetry.channel].type]
+
+    ordinals = None
+    if machine is not None:
+        names = machine.state_names()
+        columns = [trace.series.get(f"state:{n}") for n in names]
+        if all(c is not None for c in columns):
+            ordinals = [next((i for i, c in enumerate(columns) if c[k] == 1.0), 0)
+                        for k in range(len(trace.t))]
+
+    findings: list[Finding] = []
+    for field in message.fields:
+        if field.ty in ("f32", "f64", "bool"):
+            continue
+        source = binding.telemetry.fields.get(field.name)
+        if not source:
+            continue
+        try:
+            node = parse(source)
+            names = set(expr_variables(node))
+        except ExprError:
+            continue
+        # `seq` counts in its own field's width, so it cannot overflow; a
+        # field that reads it says nothing about the model.
+        if "seq" in names:
+            continue
+        if "state" in names and ordinals is None:
+            continue
+        low, high = field_range(field.ty)
+        worst = None
+        for index in range(len(trace.t)):
+            env = {}
+            for name in names:
+                if name == "state":
+                    env[name] = float(ordinals[index])
+                elif name in trace.series:
+                    env[name] = trace.series[name][index]
+                else:
+                    env = None
+                    break
+            if env is None:
+                break
+            try:
+                value = float(evaluate(node, env, precision="single"))
+            except ExprError:
+                break
+            if value < low or value > high:
+                if worst is None or abs(value) > abs(worst[0]):
+                    worst = (value, trace.t[index])
+        if worst is not None:
+            findings.append(Finding(
+                "ERROR", "telemetry-overflows", field.name,
+                f"reaches {worst[0]:g} at t={worst[1]:g}, and an {field.ty} "
+                f"carries {low} to {high}. The part would publish the nearest "
+                f"value it can hold, and the model would agree with it, so "
+                f"nothing comparing frames would notice",
+            ))
+    return findings
+
+
 def verify(graph, scenarios, checks, *, known=None, machine=None,
-           period=None) -> Verification:
+           period=None, document=None) -> Verification:
     """Run every scenario and judge every check that applies to it.
 
     A check with no applicable scenario is reported rather than skipped: a
@@ -339,6 +420,11 @@ def verify(graph, scenarios, checks, *, known=None, machine=None,
                                     f"the scenario could not be run: {exc}"))
             by_scenario[scenario.id] = []
             continue
+        if document is not None:
+            findings += [
+                Finding(f.severity, f.code, f"{scenario.id}:{f.subject}", f.message)
+                for f in telemetry_overflow(document, trace, machine)
+            ]
         applies = [c for c in checks if applicable(c, scenario.id)]
         ran.update(c.id for c in applies)
         by_scenario[scenario.id] = run_checks(trace, applies)

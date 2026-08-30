@@ -1544,6 +1544,32 @@ which is why it was never seen.
 The counter now lives at the width of the field that carries it, in the
 generated struct and in the oracle alike, so it wraps as a counter should.
 
+### Agreeing on a wrong number is not agreement
+
+Making both halves saturate identically fixed a real divergence and removed an
+accidental alarm. Before, an out-of-range value made the model say one number
+and the part another, and comparing frames failed -- for the wrong reason, but
+it failed. Afterwards they agree, on a number the model never computed, and
+the comparison passes.
+
+So the accident was replaced with a signal. Only the oracle can raise it: the
+part never had anything but the clamped value, and the model is the only half
+that knows what was meant.
+
+```
+error: hard:current_ma: reaches 108896 at t=0.39, and an i16 carries -32768 to
+       32767. The part would publish the nearest value it can hold, and the
+       model would agree with it, so nothing comparing frames would notice
+```
+
+It is checked over the scenarios somebody wrote, in `mbsys check`, with no
+board and no build -- because the generated exchange holds the control law at
+zero and could never reach a limit. `mbsys verify` reports it too, and a run
+that had to clamp does not pass.
+
+A field carrying `seq` is exempt: it wraps in its own width, so it cannot
+overflow and says nothing about the model.
+
 ## Deploying it as a web service
 
 The intended shape is one a team hosts, and a user reaches with a URL and a

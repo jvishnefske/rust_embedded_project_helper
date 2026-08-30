@@ -720,15 +720,46 @@ def verify(
         observed = exchange(link, steps)
         ok, rows = compare_observed(document, binding, steps, observed)
         matched_rows = sum(1 for row in rows if row["match"])
+        # Agreement is not enough. Both halves clamp a value that will not fit
+        # its field, on purpose and identically, so they agree on a number the
+        # model never computed and the frames match. Only the oracle knows
+        # what was meant, so only the oracle can raise this.
+        clamped = clamped_in(document, binding, steps)
+        detail = f"{matched_rows}/{len(rows)} telemetry frames match the model"
+        if clamped:
+            first = clamped[0]
+            detail += (f"; but {first['field']} was {first['computed']:g} and "
+                       f"only {first['published']} fits an {first['ty']}"
+                       + (f", and {len(clamped) - 1} more" if len(clamped) > 1 else ""))
         finish(
-            ok,
-            f"{matched_rows}/{len(rows)} telemetry frames match the model",
+            ok and not clamped,
+            detail,
             rows=rows,
+            clamped=clamped,
             steps=[s.as_dict() for s in steps],
         )
         return report
     finally:
         link.close()
+
+
+def clamped_in(
+    document: SystemDocument, binding: DeviceBinding, steps: list[Step]
+) -> list[dict[str, Any]]:
+    """Telemetry the model had to bend to fit the wire.
+
+    A published value that did not fit its field is a number the model did not
+    compute. The part cannot report it -- it only ever had the clamped one --
+    and comparing frames will not find it, because both halves clamp the same
+    way by design. Replaying the exchange through the oracle is what surfaces
+    it, and it costs nothing: no build, no port, no board.
+    """
+    assert document.channels is not None
+    oracle = DeviceRun(binding, document.machines, document.channels, document.blocks)
+    for step in steps:
+        oracle.deliver(step.channel, {name: float(value)
+                                      for name, value in step.message.items()})
+    return oracle.clamped
 
 
 def exchange(link: Link, steps: list[Step], per_step: float = 1.5) -> bytes:
