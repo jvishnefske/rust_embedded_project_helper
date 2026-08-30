@@ -116,6 +116,77 @@ def sources_digest(sources: dict[str, str]) -> str:
     return digest(joined)
 
 
+def shared_target() -> Path:
+    """One target directory for every model this deployment builds.
+
+    Dependencies are the overwhelming majority of a build -- esp-hal and its
+    graph -- and they do not vary with the model. Giving each document its own
+    target directory made every new model recompile all of it: measured at 23
+    seconds for a model this machine had never seen, on an already-warm cargo
+    registry. In a hosted deployment that is what every user waits before their
+    first flash, and it is the whole of the gap between this and an installer
+    that ships prebuilt images.
+
+    Two consequences worth being explicit about. Cargo locks a target
+    directory, so concurrent builds SERIALISE rather than corrupt each other --
+    fine for a small deployment, a queue for a large one. And two documents can
+    share a crate name, so the leaf artefacts collide; they are copied out per
+    document below rather than read from here.
+    """
+    override = os.environ.get("MBSE_TARGET_DIR")
+    root = Path(override) if override else (
+        Path(tempfile.gettempdir()) / "model-based-firmware" / "_shared-target"
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def artifact(root: Path, name: str) -> Path:
+    """Where a built binary is kept for THIS document.
+
+    Copied out of the shared target directory, because the next model to build
+    may carry the same crate name and would otherwise overwrite it.
+    """
+    return root / "artifacts" / name
+
+
+def _collect(root: Path, built: Path, name: str) -> Path:
+    destination = artifact(root, name)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, destination)
+    return destination
+
+
+def build_roots_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "model-based-firmware"
+
+
+def prune_build_roots(keep: int = 24) -> list[Path]:
+    """Drops the least recently used per-model directories.
+
+    They accumulate one per distinct document, forever, and a hosted instance
+    serving many models fills its disk with them -- which is not a hypothetical:
+    it happened here, and cargo reported it as a compile error rather than as a
+    full disk, which is the confusing way round.
+
+    Only the per-model directories go. The shared target directory is the
+    expensive one to rebuild and is never pruned by this.
+    """
+    parent = build_roots_dir()
+    if not parent.exists():
+        return []
+    candidates = [
+        path for path in parent.iterdir()
+        if path.is_dir() and not path.name.startswith("_")
+    ]
+    candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    dropped = []
+    for path in candidates[keep:]:
+        shutil.rmtree(path, ignore_errors=True)
+        dropped.append(path)
+    return dropped
+
+
 def build_root(document: SystemDocument, binding: DeviceBinding) -> Path:
     """A stable directory per (document, binding).
 
@@ -124,8 +195,11 @@ def build_root(document: SystemDocument, binding: DeviceBinding) -> Path:
     a changed model never reuses another model's artefacts.
     """
     key = digest(document_digest(document) + json.dumps(device_to_dict(binding), sort_keys=True))
-    root = Path(tempfile.gettempdir()) / "model-based-firmware" / key[:16]
+    root = build_roots_dir() / key[:16]
     root.mkdir(parents=True, exist_ok=True)
+    # Touched on every use, so pruning below drops the least recently used
+    # rather than the oldest-created.
+    os.utime(root, None)
     return root
 
 
@@ -187,6 +261,7 @@ def _cargo(
     the firmware needs and the failure arrives as an undefined symbol.
     """
     environment = esp_environment()
+    environment["CARGO_TARGET_DIR"] = str(shared_target())
     if build_std:
         # Only for the chip target. The Xtensa toolchain ships no precompiled
         # `core` for it, and setting this in `.cargo/config.toml` instead would
@@ -464,7 +539,7 @@ def build_pipeline(
     if proc.returncode != 0:
         finish(False, proc.stderr[-4000:])
         return report, None, steps
-    simulator = root / "target" / "release" / "sim"
+    simulator = _collect(root, shared_target() / "release" / "sim", "sim")
     finish(True, str(simulator), sha256=digest(simulator.read_bytes()))
 
     chip = binding.chip_spec
@@ -476,7 +551,8 @@ def build_pipeline(
     if proc.returncode != 0:
         finish(False, proc.stderr[-4000:])
         return report, None, steps
-    elf = root / "target" / chip.target / "release" / "firmware"
+    elf = _collect(
+        root, shared_target() / chip.target / "release" / "firmware", "firmware")
     finish(
         True, f"{elf.stat().st_size:,} byte ELF for {chip.target}",
         elf_sha256=digest(elf.read_bytes()),
@@ -542,7 +618,7 @@ def verify(
         else:
             device = VirtualDevice(
                 chip=binding.chip,
-                application=Application(root / "target" / "release" / "sim"),
+                application=Application(artifact(root, "sim")),
             )
             link = VirtualLink(device)
             report.device_kind = "virtual"

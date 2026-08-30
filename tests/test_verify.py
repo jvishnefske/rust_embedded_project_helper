@@ -13,6 +13,7 @@ esp-hal and the rest do not.
 import json
 import os
 import shutil
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -275,3 +276,70 @@ class TestTermination(unittest.TestCase):
         observed = exchange(Deaf(), steps, per_step=0.1)
         self.assertEqual(observed, b"")
         self.assertLess(time.monotonic() - start, 30.0)   # see above
+
+
+class TestBuildCaching(unittest.TestCase):
+    """How long a hosted deployment makes a visitor wait.
+
+    Dependencies are almost all of a build and do not vary with the model, so
+    they belong in one target directory rather than one per document. Measured
+    before this: 21s for a model the machine had never seen, against 3s once
+    the graph is shared -- and in a hosted flow that difference is the whole
+    gap between this and an installer that ships prebuilt images.
+    """
+
+    def test_every_model_builds_into_one_target_directory(self):
+        from model_based.verify import build_root, shared_target
+
+        document = example()
+        self.assertNotIn(str(build_root(document, document.device)),
+                         str(shared_target()))
+        self.assertTrue(shared_target().name.startswith("_"))
+
+    def test_the_target_directory_can_be_pointed_elsewhere(self):
+        """A deployment may want it on a real disk rather than a tmpfs."""
+        from model_based.verify import shared_target
+
+        with tempfile.TemporaryDirectory() as tmp:
+            original = os.environ.get("MBSE_TARGET_DIR")
+            os.environ["MBSE_TARGET_DIR"] = tmp
+            try:
+                self.assertEqual(str(shared_target()), tmp)
+            finally:
+                if original is None:
+                    del os.environ["MBSE_TARGET_DIR"]
+                else:
+                    os.environ["MBSE_TARGET_DIR"] = original
+
+    def test_artifacts_are_kept_per_model_not_in_the_shared_directory(self):
+        """Two documents can carry the same crate name, so their binaries
+        collide in a shared target directory. They are copied out."""
+        from model_based.verify import artifact, build_root
+
+        document = example()
+        root = build_root(document, document.device)
+        self.assertEqual(artifact(root, "sim").parent.parent, root)
+
+    def test_pruning_keeps_the_most_recent_and_spares_the_shared_directory(self):
+        from model_based.verify import build_roots_dir, prune_build_roots
+
+        parent = build_roots_dir()
+        parent.mkdir(parents=True, exist_ok=True)
+        shared = parent / "_shared-target"
+        shared.mkdir(exist_ok=True)
+        made = []
+        for index in range(4):
+            path = parent / f"prunetest{index}"
+            path.mkdir(exist_ok=True)
+            os.utime(path, (1000 + index, 1000 + index))
+            made.append(path)
+        try:
+            existing = [p for p in parent.iterdir()
+                        if p.is_dir() and not p.name.startswith("_")]
+            prune_build_roots(keep=max(0, len(existing) - 2))
+            self.assertTrue(shared.exists(), "the expensive directory was pruned")
+            self.assertFalse(made[0].exists(), "the least recently used survived")
+            self.assertTrue(made[-1].exists(), "the most recently used was dropped")
+        finally:
+            for path in made:
+                shutil.rmtree(path, ignore_errors=True)

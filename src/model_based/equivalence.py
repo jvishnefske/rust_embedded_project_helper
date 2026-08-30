@@ -131,7 +131,7 @@ def observe_oracle(document: SystemDocument) -> Observation:
 def observe_host(document: SystemDocument) -> Observation:
     """The generated simulator, as a native process over a pipe."""
     def work():
-        from model_based.verify import CARGO, build_pipeline, build_root, cobs_decode
+        from model_based.verify import CARGO, artifact, build_pipeline, build_root, cobs_decode
         from model_based.verify import compare_observed
 
         if CARGO is None:
@@ -140,7 +140,7 @@ def observe_host(document: SystemDocument) -> Observation:
         report, image, steps = build_pipeline(document)
         if image is None:
             raise _Skip("the firmware did not build")
-        simulator = build_root(document, document.device) / "target" / "release" / "sim"
+        simulator = artifact(build_root(document, document.device), "sim")
         if not simulator.exists():
             raise _Skip("the host simulator was not built")
         stream = b"".join(step.frame for step in steps)

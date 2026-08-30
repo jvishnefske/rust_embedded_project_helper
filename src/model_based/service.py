@@ -389,6 +389,7 @@ from model_based.device import CHIPS, device_from_dict  # noqa: E402
 from model_based.esp_rom import Application, VirtualDevice  # noqa: E402
 from model_based.esp32 import chip_summary  # noqa: E402
 from model_based.verify import (  # noqa: E402
+    artifact,
     build_pipeline,
     build_root,
     compare_observed,
@@ -449,7 +450,7 @@ def device_plan(body: dict[str, Any]) -> dict[str, Any]:
     key = build_root(document, binding).name
     _BRIDGES[key] = {
         "chip": binding.chip,
-        "simulator": str(build_root(document, binding) / "target" / "release" / "sim"),
+        "simulator": str(artifact(build_root(document, binding), "sim")),
     }
     result.update({
         "image_base64": base64.b64encode(image.data).decode("ascii"),

@@ -177,7 +177,7 @@ def example_firmware() -> tuple[Path, str]:
     import json
 
     from model_based.project import document_from_dict
-    from model_based.verify import build_pipeline, build_root
+    from model_based.verify import artifact, build_pipeline, build_root
 
     path = (Path(__file__).resolve().parents[1] / "src" / "model_based"
             / "example-system.json")
@@ -189,9 +189,7 @@ def example_firmware() -> tuple[Path, str]:
             + "; ".join(s.detail for s in report.stages if not s.ok)[:200]
         )
     chip = document.device.chip_spec
-    elf = (build_root(document, document.device)
-           / "target" / chip.target / "release" / "firmware")
-    return elf, chip.name
+    return artifact(build_root(document, document.device), "firmware"), chip.name
 
 
 @unittest.skipIf(ESPFLASH is None, "espflash not on PATH")

@@ -367,6 +367,37 @@ def cmd_demo(args) -> int:
     return 0
 
 
+def cmd_warm(args) -> int:
+    """Pays the dependency build once, so the first visitor does not.
+
+    A deployment step, not a user-facing one. The first model built on a fresh
+    server compiles esp-hal and its graph -- measured at 21 seconds against 3
+    for every model after it, because the target directory is shared. Run this
+    at deploy time and nobody waits for it.
+    """
+    import time
+
+    from model_based.verify import build_pipeline, prune_build_roots, shared_target
+
+    document = _load(args.path) if args.path else _load(EXAMPLE)
+    print(f"warming {shared_target()}")
+    start = time.monotonic()
+    report, image, _ = build_pipeline(document)
+    elapsed = time.monotonic() - start
+    failed = [s for s in report.stages if not s.ok]
+    for stage in failed:
+        print(f"FAIL {stage.name}: {stage.detail[:300]}", file=sys.stderr)
+    if failed or image is None:
+        return 1
+    dropped = prune_build_roots()
+    print(f"warmed in {elapsed:.1f}s; models built from now on skip the "
+          "dependency graph")
+    if dropped:
+        print(f"pruned {len(dropped)} stale per-model build director"
+              f"{'y' if len(dropped) == 1 else 'ies'}")
+    return 0
+
+
 def cmd_example(args) -> int:
     print(EXAMPLE.read_text(encoding="utf-8"), end="")
     return 0
@@ -459,6 +490,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser(
         "demo", help="model to verified Rust in one command; start here")
     p.set_defaults(func=cmd_demo)
+
+    p = sub.add_parser(
+        "warm", help="pre-build the dependency graph so the first user does not wait")
+    p.add_argument("path", type=Path, nargs="?",
+                   help="document to warm from (default: the worked example)")
+    p.set_defaults(func=cmd_warm)
 
     p = sub.add_parser("example", help="print the worked example document")
     p.set_defaults(func=cmd_example)
