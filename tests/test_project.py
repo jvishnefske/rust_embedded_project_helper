@@ -92,10 +92,14 @@ class TestGeneration(unittest.TestCase):
             self.assertIn(f"src/{module}.rs", sources)
 
     def test_only_the_crate_root_carries_no_std(self):
-        """`#![no_std]` is an inner attribute: legal at a root, nowhere else."""
+        """`#![no_std]` is an inner attribute: legal at a root, nowhere else.
+
+        Rust modules only -- the generated README says the crate is `no_std`
+        in prose, which is not a declaration of anything.
+        """
         sources = generate_sources(example())
         for name, text in sources.items():
-            if name != "src/lib.rs":
+            if name.endswith(".rs") and name != "src/lib.rs":
                 self.assertNotIn("#![no_std]", text)
 
     def test_libm_appears_only_when_the_model_calls_for_it(self):

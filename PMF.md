@@ -901,3 +901,56 @@ either gap without it.
   where it happens at the very last sample passes with one sample checked.
   That is defensible and it is also the next place this family of bug will
   turn up.
+
+---
+
+## Iteration 17 — the biggest reason to say no was not true
+
+**Started by measuring what a model costs.** Every embedded engineer asks how
+big the generated code is, and this project had never answered. Adding sixty
+blocks to the worked example grew the flashed image by **320 bytes**, 77,872
+to 78,192 — essentially all of a 76 KB image is esp-hal and the bootloader,
+and the model is a few bytes per block. Reassuring, and marketing rather than
+a gap.
+
+**The measurement that mattered was the next one.** The largest remaining
+reason to say no is that this only targets ESP32 — a team on STM32 or nRF
+cannot use it. Except the generated crate imports nothing but `libm`. The
+ESP-specific half is the flasher, the image format and the browser page: the
+convenience that gets bytes onto a board, not the code that runs on it.
+
+So the reason to say no was **already false**, and had been for a long time.
+It was true by construction, never checked, and never claimed — which for a
+prospective user is the same as not being true at all. Everything visible
+about the project says ESP32.
+
+**Made it provable rather than plausible.** Both worked examples now build for
+`thumbv6m-none-eabi` in the test suite — ARM Cortex-M0, no FPU, no atomics,
+about as unlike an Xtensa or RISC-V ESP part as embedded gets. And because
+building is not the same as being usable, a third-party consumer module
+compiles against the generated API: step the control law, hand the output to
+the supervisor, dispatch, encode a message. If any of that had needed the
+firmware crate around it, it would not compile. It did not, first try — my
+mistake in writing it was guessing a struct name, not a missing capability.
+
+**And made it say so.** Each generated crate now carries a `README.md`
+explaining what it needs, that it builds for any `no_std` target, and that the
+ESP32 firmware is one caller rather than a layer underneath. The artifact a
+team receives may be the only thing they read.
+
+**The lesson.** Three iterations found things that were broken at scale. This
+one found something that worked and was invisible, which is a different
+failure and cheaper to fix — but only findable by asking "is the thing I
+believe about my own project actually checked anywhere?"
+
+**What I want falsified by a real user.**
+- Is "generate a crate and wire it into your build" acceptable, or do they
+  expect a HAL integration — a `cargo` template per family, embassy or RTIC
+  bindings? What I have proven is that nothing stops them; not that it is
+  pleasant.
+- Nothing generates the *glue*: a timer that calls `step`, a UART that feeds
+  `decode`. On ESP32 that is generated; everywhere else it is theirs to write.
+  That gap may be the real one and this iteration only makes it visible.
+- Would a team on another part even find this? The whole front page is a
+  browser flashing an ESP32, and that is a positioning decision I should not
+  make alone.

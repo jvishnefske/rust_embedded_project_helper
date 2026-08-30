@@ -803,6 +803,48 @@ things; channels carry no versioning or schema evolution, and no transport
 implementation ships with them — the trait is yours to implement; the editor
 has no undo and no diff.
 
+## Using the model without an ESP32
+
+Everything visible about this project is ESP32 -- the flasher, the image
+format, the browser page, the worked example's chip -- and a team on STM32 or
+nRF could reasonably read that and leave. The reason would be wrong.
+
+The generated crate depends on `libm` and nothing else, and only because
+`core` has no transcendental functions. A model that calls none pulls in
+nothing at all. There is no HAL under it, no linker section, no registry: the
+schedule is straight-line code and `new()` is `const`.
+
+```sh
+mbsys generate doc.json -o ./control
+cargo build --release --target thumbv6m-none-eabi     # or whatever you use
+```
+
+The test suite builds both worked examples for `thumbv6m-none-eabi` -- an ARM
+Cortex-M0, no FPU, no atomics -- and compiles a third-party consumer module
+against them, because building is not the same as being usable:
+
+```rust
+let command = self.law.step(setpoint, measured);
+self.supervisor.command = command;
+self.supervisor.dispatch(Event::Tick);
+let n = channels::Telemetry { current_ma: (command * 1000.0) as i16, ..z }
+            .encode(out)?;
+```
+
+The ESP32 firmware is *one caller* of that crate, not a layer under it.
+Flashing over Web Serial is how you get to a running board in a minute; it is
+not how you use the rest.
+
+Each generated crate carries a `README.md` saying so, because the artifact a
+team receives may be the only thing they read.
+
+### What the model costs
+
+Adding sixty blocks to the worked example's control law grew the flashed image
+by **320 bytes** -- 77,872 to 78,192. Essentially all of a 76 KB image is
+esp-hal and the bootloader; the model itself is a few bytes per block, because
+what is generated is arithmetic and a jump table rather than a framework.
+
 ## Flashing a part, and verifying the chain
 
 The last section generates code. This one runs it on something, and then
