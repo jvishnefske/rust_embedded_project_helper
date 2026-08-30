@@ -600,6 +600,19 @@ That one is what actually catches the warmer room. Anchoring alone did not:
 where it never turned on. Saying the run must reach the situation at all is a
 separate claim, and it needed a separate quantifier.
 
+#### Writing one
+
+Requirements and checks are edited in the Blocks pane, under the trace they
+are judged against: a requirement is an id and a sentence, a check names what
+it verifies, which signal it watches and what must hold, with the window,
+`always`/`eventually` and the anchor on the row beneath. A scenario's `Raises`
+field is what makes the supervisor run, and so what makes a check about a
+state possible.
+
+All of it was display-only for five iterations. The card showed verdicts and
+offered no control at all, so the strongest thing this tool does could be
+authored only by editing the document in another program.
+
 #### A requirement can be about a state
 
 Name an `event` on a scenario and the supervisor runs alongside the graph —

@@ -1378,3 +1378,88 @@ class TestTheEditorInABrowser(unittest.TestCase):
             "() => (state.findings || []).some(f => f.code === 'blocks-not-executed')",
             timeout=15_000)
         page.close()
+
+    def test_a_requirement_can_be_written_without_leaving_the_editor(self):
+        """The verification story was display-only for five iterations.
+
+        Requirements, checks and the scenario event that lets a check be about
+        a state were all readable and none of them writable: the card showed
+        verdicts and offered no control at all. The strongest thing this tool
+        does could only be authored by editing the document in another
+        program.
+        """
+        page = self.open_blocks()
+        page.wait_for_selector("#requirements", timeout=15_000)
+        before = page.evaluate("() => state.doc.requirements.length")
+        page.click("#requirements button:has-text('+ Add')")
+        page.wait_for_timeout(400)
+        rows = page.locator("#requirements tbody tr")
+        self.assertEqual(rows.count(), before + 1)
+
+        rows.last.locator("input").first.fill("REQ-NEW")
+        rows.last.locator("input").last.fill("The hatch closes on demand.")
+        page.wait_for_timeout(500)
+        added = page.evaluate("() => state.doc.requirements.at(-1)")
+        self.assertEqual(added["id"], "REQ-NEW")
+        self.assertEqual(added["text"], "The hatch closes on demand.")
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_a_check_written_in_the_editor_is_judged(self):
+        """Authoring it has to reach the thing that runs it."""
+        page = self.open_blocks()
+        page.wait_for_selector("#checkeditor", timeout=15_000)
+        page.click("#checkeditor button:has-text('+ Add')")
+        page.wait_for_timeout(400)
+
+        page.evaluate("""() => {
+            const check = state.doc.checks.at(-1);
+            check.id = "authored";
+            check.signal = "command";
+            check.expect = "x >= -99.0";
+            check.verifies = state.doc.requirements[0].id;
+            touch({ rerender: true });
+        }""")
+        page.wait_for_function(
+            "() => ((state.trace || {}).checks || []).some(c => c.id === 'authored')",
+            timeout=20_000)
+        verdict = page.evaluate("""() => (state.trace.checks || [])
+            .find(c => c.id === 'authored')""")
+        self.assertTrue(verdict["ok"], verdict)
+        self.assertIn("authored", page.inner_text("#checks"))
+        page.close()
+
+    def test_the_windowing_controls_reach_the_document(self):
+        """`always` versus `eventually`, and a window anchored to an event,
+        are what keep a check from passing over nothing. They were the least
+        reachable part of all."""
+        page = self.open_blocks()
+        page.wait_for_selector("#checkeditor", timeout=15_000)
+        row = page.locator("#checkeditor tbody tr.detail").first
+        row.locator("select").first.select_option("eventually")
+        page.wait_for_timeout(400)
+        self.assertEqual(page.evaluate("() => state.doc.checks[0].mode"), "eventually")
+
+        row.locator("select").last.select_option("command")
+        page.wait_for_timeout(400)
+        self.assertEqual(
+            page.evaluate("() => state.doc.checks[0].after.signal"), "command")
+        page.close()
+
+    def test_a_scenario_can_be_made_to_run_the_machine(self):
+        """Without an event a scenario exercises only the graph, and a
+        requirement about a state has nothing to attach to."""
+        page = self.open_blocks()
+        page.wait_for_selector(".card:has-text('SCOPE')", timeout=15_000)
+        raises = page.locator(".card:has-text('SCOPE') select").last
+        self.assertIn("Raises", page.inner_text(".card:has-text('SCOPE')"))
+        raises.select_option("tick")
+        page.wait_for_timeout(600)
+        current = page.evaluate("() => state.sim.scenario")
+        self.assertEqual(
+            page.evaluate("(id) => state.doc.scenarios.find(s => s.id === id).event",
+                          current), "tick")
+        page.wait_for_function(
+            "() => state.trace && Object.keys(state.trace.series)"
+            ".some(k => k.startsWith('state:'))", timeout=20_000)
+        page.close()

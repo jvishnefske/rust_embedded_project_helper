@@ -232,6 +232,10 @@ ol.schedule li { padding: 2px 0; }
 .legend { display: flex; flex-wrap: wrap; gap: 16px; align-items: center;
           margin-top: 9px; font-size: 11px; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
+tr.detail td { padding-top: 0; border-top: 0; }
+.inline { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.inline label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.inline input { width: 92px; }
 .plot { background: var(--sunken); border: 1px solid var(--line);
         border-radius: 8px; padding: 6px 4px; }
 .plot svg { display: block; width: 100%; height: auto; }
@@ -1833,6 +1837,8 @@ function renderBlocks() {
     // diagram, the trace and the verdicts.
     renderScope(graph),
     h("div", { id: "checks" }, renderChecks()),
+    renderRequirements(),
+    renderCheckEditor(),
     renderBlockTable(graph),
     renderConnectionTable(graph),
     h("div", { id: "schedcard" }, renderScheduleCard(graph)),
@@ -2048,6 +2054,125 @@ function renderPlot(graph) {
   );
 }
 
+/* The signals a check can watch: the model's own interface and its states,
+   from the trace when there is one because that is what the check will
+   actually be judged against. */
+function watchableSignals() {
+  const trace = state.trace;
+  if (trace && trace.series) return Object.keys(trace.series).sort();
+  const graph = state.doc.blocks || {};
+  const machine = (state.doc.machines || [])[0];
+  return [
+    ...(graph.inputs || []).map((n) => `in:${n}`),
+    ...(graph.outputs || []),
+    ...(graph.blocks || []).map((b) => b.id),
+    ...((machine ? machine.states : []) || []).map((s) => `state:${s.name}`),
+  ].sort();
+}
+
+function optional(list, current) {
+  return list.includes(current) ? list : [current || "", ...list];
+}
+
+function renderRequirements() {
+  const doc = state.doc;
+  doc.requirements = doc.requirements || [];
+  doc.checks = doc.checks || [];
+
+  return h("div", { class: "card", id: "requirements" },
+    cardHeader("What the system must do", h("button", {
+      class: "icon",
+      onclick: () => {
+        doc.requirements.push({
+          id: `REQ-${doc.requirements.length + 1}`,
+          text: "",
+        });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    doc.requirements.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Id"), h("th", {}, "What it must do"), h("th", {}))),
+      h("tbody", {}, ...doc.requirements.map((requirement, index) => h("tr", {},
+        h("td", { style: "width:190px" }, textInput(requirement, "id")),
+        h("td", {}, textInput(requirement, "text", { mono: false })),
+        h("td", { class: "shrink" },
+          removeButton(doc.requirements, index)))))) : null,
+    h("p", { class: "hint" },
+      "Everything else here checks that the code matches the model. A " +
+      "requirement is the only part that says what the model is supposed to " +
+      "do, and a check below is what makes it something a build can fail on."),
+  );
+}
+
+function renderCheckEditor() {
+  const doc = state.doc;
+  doc.checks = doc.checks || [];
+  const requirements = (doc.requirements || []).map((r) => r.id);
+  const scenarios = (doc.scenarios || []).map((s) => s.id);
+  const signals = watchableSignals();
+
+  return h("div", { class: "card", id: "checkeditor" },
+    cardHeader("Checks", h("button", {
+      class: "icon",
+      onclick: () => {
+        doc.checks.push({
+          id: `check-${doc.checks.length + 1}`,
+          verifies: requirements[0] || "",
+          signal: signals[0] || "",
+          expect: "x > 0.0",
+        });
+        touch({ rerender: true });
+      },
+    }, "+ Add")),
+    doc.checks.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Check"), h("th", {}, "Verifies"), h("th", {}, "Watches"),
+        h("th", {}, "Must hold"), h("th", {}))),
+      h("tbody", {}, ...doc.checks.flatMap((check, index) => [
+        h("tr", {},
+          h("td", { style: "width:170px" }, textInput(check, "id")),
+          h("td", { style: "width:170px" },
+            selectInput(check, "verifies", optional(requirements, check.verifies),
+                        { rerender: true })),
+          h("td", { style: "width:170px" },
+            selectInput(check, "signal", optional(signals, check.signal),
+                        { rerender: true })),
+          h("td", {}, textInput(check, "expect")),
+          h("td", { class: "shrink" }, removeButton(doc.checks, index))),
+        h("tr", { class: "detail" },
+          h("td", { class: "muted" }, "at"),
+          h("td", { colspan: 3 },
+            h("div", { class: "inline" },
+              h("label", {}, h("span", { class: "muted" }, "samples"),
+                selectInput(check, "mode",
+                            optional(["always", "eventually"], check.mode || "always"))),
+              h("label", {}, h("span", { class: "muted" }, "from"),
+                numberInput(check, "start", { blank: 0 })),
+              h("label", {}, h("span", { class: "muted" }, "to"),
+                numberInput(check, "end", { blank: null })),
+              h("label", {}, h("span", { class: "muted" }, "after"),
+                selectInput(check.after || (check.after = {}), "signal",
+                            optional(["", ...signals], (check.after || {}).signal),
+                            { rerender: true })),
+              (check.after && check.after.signal)
+                ? h("label", {}, h("span", { class: "muted" }, "first"),
+                    textInput(check.after, "holds"))
+                : null,
+              h("label", {}, h("span", { class: "muted" }, "only in"),
+                nameListInput(check, "scenarios")))),
+          h("td", {})),
+      ]))) : null,
+    h("p", { class: "hint" },
+      "A condition is an expression over one sample, with `x` for its value " +
+      "and `t` for its time. `always` is every sample in the window and " +
+      "`eventually` is at least one — which is what \"reaches ready within " +
+      "200 ms\" means and a for-all check cannot say. A window that starts " +
+      "`after` something happens follows the model when the stimulus is " +
+      "retimed; one pinned to the clock does not, and goes wrong quietly."),
+  );
+}
+
 function renderChecks() {
   const checks = state.doc.checks || [];
   const requirements = state.doc.requirements || [];
@@ -2144,6 +2269,10 @@ function renderScope(graph) {
         })))))) : null,
     h("div", { class: "grid2", style: "margin:10px 0" },
       ...field("Scenario", textInput(scenario, "id")),
+      ...field("Raises", selectInput(scenario, "event",
+                                     ["", ...eventNames(state.doc.device || {})],
+                                     { rerender: true }),
+               "the machine runs too, so a check can be about a state"),
       ...field("Steps", numberInput(scenario, "steps", { step: 1, blank: 200 })),
       ...field("dt (s)", numberInput(scenario, "dt", { blank: null }),
                "blank uses the deployment's control period"),

@@ -1459,3 +1459,43 @@ one click away.
   falls back to what is already set -- correct, and probably confusing.
 - Nothing in the pane says a timer is what makes the scope's time axis real.
   Those two facts live in different panes and only the document connects them.
+
+---
+
+## Iteration 29 — the sweep I said to do, and what it found
+
+**Did the systematic version rather than guessing again.** Iteration 28 ended
+by naming the obvious next move: walk every key the document schema can carry
+and ask whether the editor can reach it. Two passes.
+
+The first, asking whether the editor *mentions* each key, came back clean --
+and was worthless. `timers` was mentioned before iteration 28 and would have
+passed. Reading a field is not offering it.
+
+The second asked whether any control is *bound* to each field. That found it:
+**requirements, checks, and a scenario's event had no control at all.** The
+requirements card had exactly zero inputs; it rendered verdicts. So the whole
+verification story -- iterations 8, 9, 12, 16 and 23, the strongest thing this
+tool does -- could be authored only by editing the document in another
+program.
+
+**Same failure as iteration 28 and bigger.** Correct, tested, and unreachable.
+No test fails for it because every test drives the model directly, which is
+exactly why a schema sweep was worth doing rather than another look at a pane.
+
+**What I got wrong on the way**, twice, both caught by loading the page: a
+paren miscount, and then binding the scenario list to a `scenariosText` field
+of my own invention -- a non-schema key living on a model object, which the
+canonical writer would have dropped and a later reader would have puzzled
+over. The editor already had `nameListInput` doing that correctly for graph
+ports. Reaching for the existing helper was right and I did not do it first.
+
+**What I want falsified by a real user.**
+- The check editor puts seven fields on two rows. It is dense, and I would
+  want to watch somebody write their first check before believing the layout.
+- `after` is offered as a signal plus a condition, which is the shape the
+  model has. Whether anyone reads "the window starts when this first holds"
+  off two adjacent boxes is a different question.
+- The sweep is a script I ran once, not a test. The next capability added
+  without UI will be found the same way -- by somebody noticing -- unless the
+  sweep becomes something that fails.
