@@ -655,3 +655,52 @@ that never switched state would have passed everything else.
   they think about requirements, or do they expect to point at anything?
 - Two models is still two models I wrote. The next real evidence has to come
   from someone modelling a system I have not seen.
+
+---
+
+## Iteration 12 — a requirement can finally be about a state
+
+**The pick came from last iteration's dogfood, not from a guess.** Writing a
+second model found that "the heater never chatters" — the thermostat's actual
+reason for existing — could not be stated. A scenario ran only the block graph,
+so a requirement about what mode the system is in had nothing to attach to, and
+I had to write the thermostat's requirements about its conditioned error
+instead. Honest, and not the requirement anyone would have wanted.
+
+**The underlying problem was two run concepts.** `run_scenario` drove the graph
+alone; `DeviceRun` drove graph *and* machine together and was used only for
+hardware verification. Verification ran on the weaker one. Naming an `event`
+on a scenario now runs the supervisor alongside the graph, in the same order
+the firmware uses — graph, hand-over, dispatch — and the trace carries
+`state:<name>` per state plus the machine's variables.
+
+**Why this and not signal types.** A team evaluating a Stateflow replacement is
+buying the supervisor. Every requirement they care about is phrased in modes:
+never in fault while armed, no chatter, always reaches ready within 200 ms.
+Being able to check numbers but not modes means the verification story covers
+the half they think of as the easy half. `f32`-everywhere is still real, but it
+makes models ugly; this made half of them unverifiable.
+
+**Exercised, not assumed.** A third scenario dithers the reading inside the
+deadband, because "never chatters" is a claim about noise and both existing
+ramps are monotonic — under them the supervisor switches exactly once whatever
+the deadband is, so they could not tell a working deadband from a missing one.
+Setting the deadband to zero, the classic chattering bug, now fails at t=0.1
+with exit 1. And a separate test asserts the supervisor *does* switch in the
+ramp scenarios, because a machine that never left its initial state would
+satisfy any check written about that state.
+
+**Kept small.** A scenario with no `event` runs only the graph, exactly as
+before. A machine variable sharing a name with a graph signal is refused rather
+than resolved by iteration order.
+
+**What I want falsified by a real user.**
+- `state:heating` with `x == 0.0` works but reads like a workaround. Would they
+  rather write `"state": "heating", "never": true`? I chose the encoding that
+  needed no new expression syntax; I am not sure it is the one they would.
+- Requirements about *transitions* and timing — "reaches ready within 200 ms of
+  arm" — are still not expressible. That needs a notion of when an event
+  happened, and it is the obvious next request.
+- One machine per document is still assumed: a scenario runs the machine the
+  device binds, or the only one there is. A document with several supervisors
+  and no device gets nothing rather than a guess, which is right but unhelpful.

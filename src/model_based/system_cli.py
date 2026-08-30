@@ -59,6 +59,7 @@ def cmd_check(args) -> int:
     belongs in a pipeline, because its whole output is an exit code.
     """
     from model_based.checks import validate_checks, verify
+    from model_based.project import _verified_machine
 
     document = _load(args.path)
     if not document.checks:
@@ -75,9 +76,10 @@ def cmd_check(args) -> int:
               "conditions to check anything under", file=sys.stderr)
         return 1
 
+    machine = _verified_machine(document)
     structural = [f for f in validate_checks(
         document.requirements, document.checks, document.blocks,
-        document.scenarios) if f.severity == "ERROR"]
+        document.scenarios, machine) if f.severity == "ERROR"]
     if structural:
         for finding in structural:
             print(f"error: {finding.subject}: {finding.message}", file=sys.stderr)
@@ -95,7 +97,7 @@ def cmd_check(args) -> int:
         scenarios = chosen
 
     result = verify(document.blocks, scenarios, document.checks,
-                    known={s.id for s in document.scenarios})
+                    known={s.id for s in document.scenarios}, machine=machine)
     text = {r.id: r.text for r in document.requirements}
 
     for scenario_id, results in result.by_scenario.items():

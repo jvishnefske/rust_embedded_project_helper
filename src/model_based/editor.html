@@ -1838,8 +1838,17 @@ function ensureTrace(graph) {
   for (const [name, source] of Object.entries(stimulusOf(scenario))) {
     if (String(source).trim()) stimulus[name] = source;
   }
+  // The supervisor rides along when the scenario names an event to raise, so
+  // the plot and the checks can be about what mode the system is in and not
+  // only about a number.
+  const bound = (state.doc.device || {}).machine;
+  const machines = state.doc.machines || [];
+  const machine = machines.find((m) => m.name === bound)
+               || (machines.length === 1 ? machines[0] : null);
   const request = { graph, stimulus, scenario: scenario.id,
                     steps: scenario.steps || 200, dt: scenario.dt ?? null,
+                    machine: scenario.event ? machine : null,
+                    event: scenario.event || null,
                     checks: state.doc.checks || [] };
   const key = JSON.stringify(request);
   if (key === traceKey) return;

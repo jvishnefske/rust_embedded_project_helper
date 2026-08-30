@@ -41,14 +41,24 @@ class TestTheThermostat(unittest.TestCase):
 
     def test_every_requirement_is_met_under_every_scenario(self):
         result = verify(self.document.blocks, self.document.scenarios,
-                        self.document.checks)
+                        self.document.checks,
+                        machine=self.document.machines[0])
         self.assertTrue(result.ok, [r.message for _, r in result.failures])
-        self.assertEqual(set(result.by_scenario), {"warming", "cooling"})
+        self.assertEqual(set(result.by_scenario), {"warming", "cooling", "noisy"})
 
-    def test_its_checks_watch_declared_outputs(self):
-        """Which is what the first model could not do when this was written."""
-        self.assertEqual({c.signal for c in self.document.checks}, {"filtered"})
+    def test_no_check_reaches_inside_for_a_block(self):
+        """Which is what the first model could not avoid when this was written.
+
+        Requirements here are about the model's interface -- a declared output,
+        or a state -- so rewiring which block feeds an output cannot leave one
+        of them quietly watching the old block.
+        """
+        blocks = {b.id for b in self.document.blocks.blocks}
+        watched = {c.signal for c in self.document.checks}
+        self.assertEqual(watched & blocks, set(), watched)
         self.assertIn("filtered", self.document.blocks.outputs)
+        self.assertTrue(any(s.startswith("state:") for s in watched),
+                        "its central requirement is about a state")
 
     def test_the_supervisor_reads_the_graph(self):
         self.assertEqual(self.document.machines[0].inputs, ["filtered"])

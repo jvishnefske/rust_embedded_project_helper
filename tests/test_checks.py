@@ -399,3 +399,95 @@ class TestACheckWatchesTheInterfaceNotTheWiring(unittest.TestCase):
                 connection["target"]["port"] = "sat"
         findings = validate_document(document_from_dict(raw))
         self.assertIn("output-shadows-block", [f.code for f in findings])
+
+
+class TestARequirementCanBeAboutAState(unittest.TestCase):
+    """The hole the second model found and could not work around.
+
+    "The heater never chatters" is a statement about a state machine, and a
+    scenario used to run only the block graph -- so a requirement about what
+    mode the system is in had nothing to attach to, and the thermostat's
+    requirements had to be written about its conditioned error instead. Honest,
+    and not the requirement anyone would have wanted.
+    """
+
+    THERMOSTAT = Path(__file__).resolve().parents[1] / "examples" / "thermostat.json"
+
+    def document(self, **machine_edits):
+        raw = json.loads(self.THERMOSTAT.read_text())
+        raw["machines"][0].update(machine_edits)
+        return document_from_dict(raw)
+
+    def verified(self, document):
+        from model_based.checks import verify
+
+        return verify(document.blocks, document.scenarios, document.checks,
+                      machine=document.machines[0])
+
+    def test_a_scenario_that_names_an_event_runs_the_machine(self):
+        from model_based.simulate import run_scenario
+
+        document = self.document()
+        warming = next(s for s in document.scenarios if s.id == "warming")
+        trace = run_scenario(document.blocks, warming, machine=document.machines[0])
+        self.assertIn("state:heating", trace.series)
+        self.assertIn("state:idle", trace.series)
+        self.assertIn("deadband", trace.series, "machine variables too")
+
+    def test_a_scenario_with_no_event_still_runs_only_the_graph(self):
+        """Models that say nothing about a machine keep behaving as they did."""
+        import dataclasses
+
+        from model_based.simulate import run_scenario
+
+        document = self.document()
+        quiet = dataclasses.replace(document.scenarios[0], event=None)
+        trace = run_scenario(document.blocks, quiet, machine=document.machines[0])
+        self.assertFalse([k for k in trace.series if k.startswith("state:")])
+
+    def test_the_supervisor_actually_switches(self):
+        """A machine that never left its initial state would satisfy any check
+        written about that state, which is the vacuity trap one level up."""
+        from model_based.simulate import run_scenario
+
+        document = self.document()
+        for scenario in document.scenarios:
+            if scenario.id == "noisy":
+                continue
+            trace = run_scenario(document.blocks, scenario,
+                                 machine=document.machines[0])
+            heating = trace.series["state:heating"]
+            with self.subTest(scenario.id):
+                self.assertNotEqual(heating[0], heating[-1],
+                                    "the thermostat never switched")
+
+    def test_the_example_meets_its_hysteresis_requirement(self):
+        result = self.verified(self.document())
+        self.assertTrue(result.ok, [r.message for _, r in result.failures])
+        self.assertEqual(result.total, 7)
+
+    def test_removing_the_deadband_makes_it_chatter_and_fails(self):
+        """The classic bug the requirement exists to catch.
+
+        With no deadband the guards meet at zero, so noise smaller than
+        anything still flips the supervisor on every sample.
+        """
+        broken = self.document(variables=[{"name": "deadband", "initial": 0.0}])
+        result = self.verified(broken)
+        self.assertFalse(result.ok)
+        self.assertIn(("noisy", "noise-never-switches-it"),
+                      [(s, r.id) for s, r in result.failures])
+
+    def test_a_check_on_a_state_that_does_not_exist_is_caught(self):
+        document = self.document()
+        findings = validate_checks(
+            document.requirements, [Check("c", "state:nonesuch", "x == 0.0")],
+            document.blocks, document.scenarios, document.machines[0])
+        self.assertIn("unknown-signal", [f.code for f in findings])
+
+    def test_a_variable_sharing_a_name_with_a_signal_is_refused(self):
+        from model_based.project import validate_document
+
+        document = self.document(variables=[{"name": "filtered", "initial": 0.0}])
+        self.assertIn("variable-shadows-signal",
+                      [f.code for f in validate_document(document)])

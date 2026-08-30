@@ -217,7 +217,7 @@ class Verification:
         }
 
 
-def verify(graph, scenarios, checks, *, known=None) -> Verification:
+def verify(graph, scenarios, checks, *, known=None, machine=None) -> Verification:
     """Run every scenario and judge every check that applies to it.
 
     A check with no applicable scenario is reported rather than skipped: a
@@ -239,7 +239,7 @@ def verify(graph, scenarios, checks, *, known=None) -> Verification:
 
     for scenario in scenarios:
         try:
-            trace = run_scenario(graph, scenario)
+            trace = run_scenario(graph, scenario, machine=machine)
         except (ExprError, GraphError, BlockError) as exc:
             # Reported, not raised: one unrunnable scenario must not hide the
             # verdicts of every other one.
@@ -272,7 +272,7 @@ def verify(graph, scenarios, checks, *, known=None) -> Verification:
 
 def validate_checks(
     requirements: list[Requirement], checks: list[Check], graph=None,
-    scenarios=None,
+    scenarios=None, machine=None,
 ) -> list[Finding]:
     """The structural questions, asked without running anything."""
     findings: list[Finding] = []
@@ -331,6 +331,9 @@ def validate_checks(
             reachable = ({f"in:{name}" for name in graph.inputs}
                          | {b.id for b in graph.blocks}
                          | set(graph.outputs))
+            if machine is not None:
+                reachable |= {f"state:{s}" for s in machine.state_names()}
+                reachable |= set(machine.variable_names())
             if reachable and check.signal not in reachable:
                 findings.append(Finding(
                     "ERROR", "unknown-signal", check.id,

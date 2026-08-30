@@ -53,6 +53,10 @@ class Scenario:
     steps: int = 200
     dt: float | None = None
     doc: str = ""
+    #: The event to raise on the machine each step, if the machine should run
+    #: at all. Without it a scenario exercises only the block graph, and a
+    #: requirement about what mode the system is in has nothing to attach to.
+    event: str | None = None
 
 
 def scenario_from_dict(raw: dict) -> Scenario:
@@ -62,6 +66,7 @@ def scenario_from_dict(raw: dict) -> Scenario:
         steps=int(raw.get("steps", 200)),
         dt=None if raw.get("dt") is None else float(raw["dt"]),
         doc=raw.get("doc", ""),
+        event=raw.get("event"),
     )
 
 
@@ -73,12 +78,14 @@ def scenario_to_dict(scenario: Scenario) -> dict:
         out["dt"] = scenario.dt
     if scenario.doc:
         out["doc"] = scenario.doc
+    if scenario.event is not None:
+        out["event"] = scenario.event
     return out
 
 
 def run_scenario(graph: BlockGraph, scenario: Scenario, **kwargs) -> "Trace":
     return run(graph, dict(scenario.stimulus), steps=scenario.steps,
-               dt=scenario.dt, **kwargs)
+               dt=scenario.dt, event=scenario.event, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -125,8 +132,16 @@ def run(
     steps: int = 200,
     dt: float | None = None,
     kinds: dict[str, BlockKind] | None = None,
+    machine=None,
+    event: str | None = None,
 ) -> Trace:
     """Steps the graph `steps` times, recording every signal.
+
+    With a `machine` and an `event`, the machine runs too: the graph computes,
+    its outputs are handed over, the event is dispatched -- the same order the
+    generated firmware follows. The trace then carries `state:<name>`, one for
+    each state, and the machine's variables, so a requirement can be about
+    what mode the system is in rather than only about a number.
 
     Raises `GraphError` for a graph that cannot run and `ExprError` for a
     stimulus that cannot be evaluated -- the caller decides which is a 4xx.
@@ -162,6 +177,23 @@ def run(
         programs[name] = node
 
     run = BlockRun(graph, resolved)
+    stepper = None
+    if machine is not None and event is not None:
+        from model_based.device import MachineRun
+
+        if event not in machine.event_names():
+            raise ExprError(
+                f"{event!r} is not an event of {machine.name!r}; there is "
+                f"{', '.join(machine.event_names())}")
+        stepper = MachineRun(machine)
+        stepper.start() if hasattr(stepper, "start") else None
+    elif machine is not None or event is not None:
+        findings.append(Finding(
+            "WARNING", "machine-not-run",
+            machine.name if machine is not None else str(event),
+            "a scenario runs the machine only when it names an event to raise, "
+            "so nothing here is about what mode the system is in"))
+
     times: list[float] = []
     series: dict[str, list[float]] = {}
     for index in range(steps):
@@ -176,6 +208,17 @@ def run(
         run.step(**inputs)
         for key, value in run.last.items():
             series.setdefault(key, []).append(value)
+        if stepper is not None:
+            # Graph, then hand-over, then dispatch: the order the device
+            # follows, so a trace and a board cannot disagree about it.
+            for name in machine.inputs:
+                stepper.inputs[name] = float(run.last.get(name, 0.0))
+            stepper.dispatch(event)
+            for state in machine.state_names():
+                series.setdefault(f"state:{state}", []).append(
+                    1.0 if stepper.state == state else 0.0)
+            for name, value in stepper.variables.items():
+                series.setdefault(name, []).append(value)
     return Trace(t=times, series=series, dt=period, findings=findings)
 
 

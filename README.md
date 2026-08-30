@@ -492,6 +492,35 @@ mbsys check doc.json                     # 0 if every requirement is met
 mbsys check doc.json --scenario step-up  # just one of them
 ```
 
+#### A requirement can be about a state
+
+Name an `event` on a scenario and the supervisor runs alongside the graph —
+graph, hand-over, dispatch, the order the firmware follows. The trace then
+carries `state:<name>`, one per state, and the machine's variables:
+
+```json
+{ "id": "noisy", "event": "sample",
+  "stimulus": { "reading": "20.0 + 0.5 * sin(50.0 * t)", "setpoint": "20.0" } }
+```
+
+```json
+{ "id": "noise-never-switches-it", "verifies": "REQ-HYSTERESIS",
+  "signal": "state:heating", "expect": "x == 0.0", "scenarios": ["noisy"] }
+```
+
+Set the thermostat's deadband to zero — the classic chattering bug, where the
+guards meet at a point and noise smaller than anything flips the supervisor on
+every sample — and `mbsys check` exits 1 naming the sample:
+
+```
+FAIL  noise-never-switches-it
+      state:heating = 1.0 at t=0.1, where `x == 0.0` is false
+```
+
+A scenario with no `event` runs only the graph, exactly as before. A machine
+variable sharing a name with a graph signal is refused, because a check naming
+it could be about either.
+
 #### A check watches the interface, not the wiring
 
 `signal` names one of the model's **declared outputs** — or, if you want to
@@ -1271,11 +1300,11 @@ is a demo, and the way that failure hides is that every test passes. Writing
 it as an outsider found a real defect in the first hour: a check could not
 name a declared output at all — the section above is the fix.
 
-It also found something the tool still cannot do. "The heater never chatters"
-is a statement about **states**, and checks only run over block-graph traces,
-so a requirement about a state machine has nothing to attach to. The
-thermostat's requirements are written about its conditioned error instead,
-which is honest but is not the requirement anyone would have wanted to write.
+Its first version could not state its own central requirement: "the heater
+never chatters" is about **states**, and a scenario ran only the block graph.
+That is what `event` on a scenario fixes, above — the thermostat now says it
+directly, and a third scenario dithers the reading inside the deadband so the
+requirement is exercised rather than assumed.
 
 ## Deploying it as a web service
 

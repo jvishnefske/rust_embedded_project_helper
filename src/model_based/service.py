@@ -32,6 +32,7 @@ from model_based.channels import transports as transport_catalogue
 from model_based.codegen import generate_cargo_toml, generate_lib_rs, write_project
 from model_based.checks import applicable, check_from_dict, run_checks
 from model_based.expr import ExprError
+from model_based.statemachine import machine_from_dict
 from model_based.simulate import run as run_trace
 from model_based.graph import (
     BlockGraph,
@@ -177,6 +178,11 @@ class SimulateIn(BaseModel):
     dt: float | None = Field(
         None, description="seconds per step; defaults to the model's base clock"
     )
+    machine: dict[str, Any] | None = Field(
+        None, description="the supervisor to run alongside the graph, so a "
+                          "trace can carry what mode the system is in")
+    event: str | None = Field(
+        None, description="the event raised on the machine each step")
     scenario: str | None = Field(
         None, description="which scenario this run is, so that checks scoped "
                           "to particular scenarios are applied correctly")
@@ -198,11 +204,14 @@ def simulate(request: SimulateIn) -> dict[str, Any]:
     """
     try:
         graph = request.graph.to_graph()
+        machine = (machine_from_dict(request.machine)
+                   if request.machine and request.event else None)
         trace = run_trace(
             graph,
             dict(request.stimulus) if request.stimulus is not None
             else dict(graph.stimulus),
             steps=request.steps, dt=request.dt, kinds=catalogue(),
+            machine=machine, event=request.event,
         )
     except (BlockError, GraphError, ExprError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None

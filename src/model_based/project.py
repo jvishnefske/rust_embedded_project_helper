@@ -134,6 +134,17 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
     )
 
 
+def _verified_machine(document: "SystemDocument"):
+    """The machine a scenario would run: the one the device binds, or the only
+    one there is. A document with several and no device has no answer, and
+    guessing would silently verify the wrong supervisor."""
+    if document.device is not None:
+        for machine in document.machines:
+            if machine.name == document.device.machine:
+                return machine
+    return document.machines[0] if len(document.machines) == 1 else None
+
+
 def _scenarios_from_dict(doc: dict[str, Any], graph: BlockGraph | None):
     """Scenarios, or the single stimulus a document written before them had.
 
@@ -251,6 +262,21 @@ def validate_document(
                 "same value until somebody rewires the output",
             ))
 
+    # A machine variable and a signal sharing a name would be two different
+    # series under one key in a trace, so a check naming it could be about
+    # either, and which one it got would depend on iteration order.
+    if document.blocks is not None:
+        signal_names = ({b.id for b in document.blocks.blocks}
+                        | set(document.blocks.outputs))
+        for machine in document.machines:
+            for clash in sorted(set(machine.variable_names()) & signal_names):
+                findings.append(Finding(
+                    "ERROR", "variable-shadows-signal",
+                    f"machine/{machine.name}:{clash}",
+                    "a machine variable and a graph signal share this name, so "
+                    "a check naming it could be about either",
+                ))
+
     graph_outputs = set(document.blocks.outputs) if document.blocks else set()
     for machine in document.machines:
         for name in machine.inputs:
@@ -274,7 +300,8 @@ def validate_document(
     if document.requirements or document.checks:
         findings += _prefixed(
             "checks", validate_checks(document.requirements, document.checks,
-                                      document.blocks, document.scenarios))
+                                      document.blocks, document.scenarios,
+                                      _verified_machine(document)))
     if (document.blocks is not None and document.blocks.blocks
             and document.device is not None and document.device.compute is None):
         findings.append(Finding(

@@ -2,6 +2,10 @@
   "name": "thermostat",
   "requirements": [
     {
+      "id": "REQ-HYSTERESIS",
+      "text": "The heater never chatters: noise smaller than the deadband never makes the supervisor switch, and once it does switch it holds."
+    },
+    {
       "id": "REQ-TRACKS",
       "text": "The conditioned error reaches zero within 0.6 s of the reading crossing the setpoint, so the supervisor is never acting on a stale difference."
     },
@@ -11,6 +15,35 @@
     }
   ],
   "checks": [
+    {
+      "id": "noise-never-switches-it",
+      "verifies": "REQ-HYSTERESIS",
+      "signal": "state:heating",
+      "expect": "x == 0.0",
+      "scenarios": [
+        "noisy"
+      ]
+    },
+    {
+      "id": "settles-off-once-warm",
+      "verifies": "REQ-HYSTERESIS",
+      "signal": "state:heating",
+      "start": 0.85,
+      "expect": "x == 0.0",
+      "scenarios": [
+        "warming"
+      ]
+    },
+    {
+      "id": "settles-on-once-cold",
+      "verifies": "REQ-HYSTERESIS",
+      "signal": "state:heating",
+      "start": 0.85,
+      "expect": "x == 1.0",
+      "scenarios": [
+        "cooling"
+      ]
+    },
     {
       "id": "error-reaches-zero",
       "verifies": "REQ-TRACKS",
@@ -36,7 +69,8 @@
         "setpoint": "20.0"
       },
       "steps": 50,
-      "dt": 0.05
+      "dt": 0.05,
+      "event": "sample"
     },
     {
       "id": "cooling",
@@ -46,7 +80,19 @@
         "setpoint": "20.0"
       },
       "steps": 50,
-      "dt": 0.05
+      "dt": 0.05,
+      "event": "sample"
+    },
+    {
+      "id": "noisy",
+      "doc": "the reading dithers either side of the setpoint by less than the deadband, which is what a deadband is for",
+      "stimulus": {
+        "reading": "20.0 + 0.5 * sin(50.0 * t)",
+        "setpoint": "20.0"
+      },
+      "steps": 50,
+      "dt": 0.05,
+      "event": "sample"
     }
   ],
   "equations": [],
