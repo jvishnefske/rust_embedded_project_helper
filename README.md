@@ -850,6 +850,28 @@ impl app::Sink for MyUart {
 app.push(byte, &mut uart);
 ```
 
+A control law runs on a period, so the device can say so:
+
+```json
+"timers": [{ "event": "tick", "hz": 100, "doc": "the control period" }]
+```
+
+```rust
+// their timer interrupt, configured from the model's own constant
+pub const fn hz() -> f32 { App::TICK_HZ }
+fn on_timer(&mut self) { self.app.on_tick(&mut self.uart); }
+```
+
+Every way into the application used to be a byte, and the worked example's
+"tick" was a message with a non-zero field -- which works because a test
+harness sends those messages, and cannot express the ordinary shape of
+embedded control. A timer has no message behind it, so a timed control law
+runs on the last sample that arrived, which is what a real device does:
+samples come when they come, the law runs on its period.
+
+An event raised by both a timer and a message is a warning: it then runs at
+the period *plus* whatever arrives, which is rarely what anyone means.
+
 That is the whole HAL binding, and the suite compiles exactly that shape for
 Cortex-M0. The decoding, the event mapping, the schedule and the telemetry are
 generated, and are the same code the ESP32 firmware runs -- not a port of it.

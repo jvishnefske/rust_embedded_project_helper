@@ -136,6 +136,32 @@ class InputBinding:
 
 
 @dataclass(frozen=True, slots=True)
+class Timer:
+    """An event the passage of time raises, rather than a message.
+
+    Everything a device did used to arrive as bytes: the only way into the
+    application was `push(byte, sink)`, and the worked example's "tick" was a
+    message with a non-zero field. That works because a test harness sends
+    those messages, and it cannot express the ordinary shape of embedded
+    control -- a law that runs on a period whether or not anything arrived.
+
+    A block can already declare `rate_hz`, and the generated schedule already
+    divides down from a base clock. Nothing connected that to anything that
+    runs. This is that connection, said where the model meets the hardware
+    rather than inside the graph, because how often the loop is called is a
+    property of the deployment and not of the arithmetic.
+    """
+
+    event: str
+    hz: float
+    doc: str = ""
+
+    @property
+    def period_ms(self) -> float:
+        return 1000.0 / self.hz if self.hz else 0.0
+
+
+@dataclass(frozen=True)
 class Compute:
     """When the block graph runs, and where its inputs come from.
 
@@ -190,6 +216,9 @@ class DeviceBinding:
     baud: int = 115200
     interface: str = "uart0"
     inputs: list[InputBinding] = field(default_factory=list)
+    #: Events the passage of time raises. A control law that runs on a period
+    #: whether or not anything arrived cannot be said any other way.
+    timers: list[Timer] = field(default_factory=list)
     compute: Compute | None = None
     telemetry: Telemetry | None = None
 
@@ -219,6 +248,38 @@ def validate_device(
     blocks: "BlockGraph | None" = None,
 ) -> list[Finding]:
     findings: list[Finding] = []
+
+    machine = next((m for m in machines if m.name == binding.machine), None)
+    seen_timers: set[str] = set()
+    for index, timer in enumerate(binding.timers):
+        subject = f"timers[{index}]"
+        if machine is not None and timer.event not in machine.event_names():
+            findings.append(Finding(
+                "ERROR", "unknown-event", subject,
+                f"raises {timer.event!r}, which is not an event of "
+                f"{binding.machine!r}",
+            ))
+        if timer.hz <= 0:
+            findings.append(Finding(
+                "ERROR", "bad-rate", subject,
+                f"{timer.hz:g} Hz is not a rate; a timer that never fires "
+                f"raises nothing",
+            ))
+        if timer.event in seen_timers:
+            findings.append(Finding(
+                "ERROR", "duplicate-timer", subject,
+                f"{timer.event!r} is already raised by another timer, so the "
+                f"period it runs at would depend on which one you read",
+            ))
+        seen_timers.add(timer.event)
+        if any(item.event == timer.event for item in binding.inputs):
+            findings.append(Finding(
+                "WARNING", "event-from-two-sources", subject,
+                f"{timer.event!r} is raised both by this timer and by an "
+                f"arriving message, so the model runs at the period plus "
+                f"whatever arrives",
+            ))
+
     if binding.interface not in INTERFACES:
         findings.append(Finding(
             "ERROR", "unknown-interface", binding.interface,
@@ -549,6 +610,10 @@ def device_from_dict(doc: dict[str, Any]) -> DeviceBinding:
             )
             for i in doc.get("inputs", [])
         ],
+        timers=[
+            Timer(event=t["event"], hz=float(t["hz"]), doc=t.get("doc", ""))
+            for t in doc.get("timers", [])
+        ],
         compute=Compute(
             on=doc["compute"]["on"],
             inputs=dict(doc["compute"].get("inputs", {})),
@@ -570,6 +635,11 @@ def device_to_dict(binding: DeviceBinding) -> dict[str, Any]:
             for i in binding.inputs
         ],
     }
+    if binding.timers:
+        out["timers"] = [
+            {"event": t.event, "hz": t.hz, **({"doc": t.doc} if t.doc else {})}
+            for t in binding.timers
+        ]
     if binding.compute is not None:
         out["compute"] = {"on": binding.compute.on,
                           "inputs": dict(binding.compute.inputs)}

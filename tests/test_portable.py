@@ -328,3 +328,111 @@ class TestTheLayerIsNotChipSpecific(unittest.TestCase):
         text = gen(document_from_dict(raw))["README.md"]
         self.assertNotIn("What is left for you to write", text)
         self.assertNotIn("app::Sink", text)
+
+
+class TestATimerIsPartOfTheModel(unittest.TestCase):
+    """A control law runs on a period, whether or not anything arrived.
+
+    Every way into the application used to be a byte. The worked example's
+    "tick" was a message with a non-zero field, which works because a test
+    harness sends those messages and cannot express the ordinary shape of
+    embedded control. A block could already declare `rate_hz` and the schedule
+    already divided down from a base clock; nothing connected that to anything
+    that ran.
+    """
+
+    def timed(self, hz=100.0, event="tick"):
+        raw = json.loads(EXAMPLE.read_text())
+        raw["device"]["timers"] = [{"event": event, "hz": hz,
+                                    "doc": "the control period"}]
+        return raw
+
+    def app(self, raw):
+        return generate_sources(document_from_dict(raw))["src/app.rs"]
+
+    def test_it_generates_an_entry_point_and_says_how_often(self):
+        text = self.app(self.timed())
+        self.assertIn("pub fn on_tick<S: Sink>", text)
+        self.assertIn("pub const TICK_HZ: f32 = 100.0;", text)
+        self.assertIn("Raised every 10 ms", text)
+
+    def test_the_period_reaches_the_generated_constant(self):
+        self.assertIn("pub const TICK_HZ: f32 = 20.0;", self.app(self.timed(hz=20.0)))
+
+    def test_a_timed_control_law_runs_on_the_freshest_sample(self):
+        """A timer has no message behind it. Reading the one that last arrived
+        is what a real device does: samples come when they come."""
+        text = self.app(self.timed())
+        self.assertIn("self.last = message;", text)
+        self.assertIn("self.blocks.step((self.last.open", text)
+        self.assertIn("pub fn on_tick", text)
+
+    def test_a_model_with_no_timer_is_generated_exactly_as_before(self):
+        plain = self.app(json.loads(EXAMPLE.read_text()))
+        self.assertNotIn("on_tick", plain)
+        self.assertNotIn("self.last", plain)
+
+    def test_a_timer_on_an_event_the_machine_lacks_is_refused(self):
+        from model_based.project import validate_document
+
+        findings = validate_document(document_from_dict(self.timed(event="nope")))
+        self.assertIn("unknown-event",
+                      [f.code for f in findings if f.subject.startswith("device:timers")])
+
+    def test_a_rate_of_zero_is_refused(self):
+        from model_based.project import validate_document
+
+        findings = validate_document(document_from_dict(self.timed(hz=0.0)))
+        self.assertIn("bad-rate",
+                      [f.code for f in findings if f.subject.startswith("device:timers")])
+
+    def test_an_event_raised_by_both_a_timer_and_a_message_is_flagged(self):
+        """It runs at the period plus whatever arrives, which is rarely meant."""
+        from model_based.project import validate_document
+
+        findings = validate_document(document_from_dict(self.timed()))
+        self.assertIn("event-from-two-sources", [f.code for f in findings])
+
+
+@unittest.skipUnless(has_target(), f"{TARGET} not installed")
+class TestATimedFirmwareBuildsForCortexM0(unittest.TestCase):
+    def test_a_periodic_control_law_needs_only_a_timer_and_a_sink(self):
+        raw = json.loads(EXAMPLE.read_text())
+        raw["device"]["timers"] = [{"event": "tick", "hz": 100.0}]
+        port = '''
+//! A periodic control law on somebody else's part. No messages required.
+use crate::app::{App, Sink};
+
+pub struct Uart;
+impl Sink for Uart {
+    fn write(&mut self, _bytes: &[u8]) { /* their HAL */ }
+}
+
+pub struct Firmware { app: App, uart: Uart }
+
+impl Firmware {
+    pub fn new() -> Self { Self { app: App::new(), uart: Uart } }
+
+    /// Their timer interrupt, configured from the model's own constant.
+    pub fn on_timer(&mut self) {
+        self.app.on_tick(&mut self.uart);
+    }
+
+    /// How often they must call it, according to the model.
+    pub const fn hz() -> f32 { App::TICK_HZ }
+
+    /// Bytes still arrive when they arrive.
+    pub fn on_byte(&mut self, byte: u8) {
+        self.app.push(byte, &mut self.uart);
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_project(document_from_dict(raw), tmp)
+            (Path(root) / "src" / "port.rs").write_text(port)
+            lib = Path(root) / "src" / "lib.rs"
+            lib.write_text(lib.read_text() + "\npub mod port;\n")
+            proc = subprocess.run(
+                [CARGO, "build", "--offline", "--release", "--target", TARGET],
+                cwd=root, capture_output=True, text=True, timeout=900)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])

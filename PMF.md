@@ -998,3 +998,52 @@ feature that rewrites models which do not use it is not a feature.
   makes it visible rather than closing it.
 - Two iterations running have found the answer was "it already does that, and
   never said so". If a third does, the problem is not the tool.
+
+---
+
+## Iteration 19 — the prediction was wrong, which is why it was worth making
+
+**I predicted this would be a third "it already does that".** Two iterations
+running had found the blocker was positioning of something already built, and
+I wrote that if a third came out the same way the problem was not the tool.
+It did not. The gap I had flagged — nothing models a timer — is a real
+capability gap, and finding that out took one measurement.
+
+`App` had exactly one way in: `push(byte, sink)`. Everything a device did
+arrived as bytes. The worked example's "tick" is a *message* with a non-zero
+field, which works because a test harness sends those messages and cannot
+express the ordinary shape of embedded control: a law that runs on a period
+whether or not anything arrived. A block could already declare `rate_hz` and
+the generated schedule already divided down from a base clock — and nothing
+connected either to anything that ran.
+
+**A device can now say an event is raised by time.** `timers: [{event, hz}]`
+generates `on_<event>(sink)` and a `<EVENT>_HZ` constant, so the period a
+caller must honour comes from the model rather than from a comment. The suite
+compiles a Cortex-M0 firmware whose control law is driven purely by a timer
+interrupt.
+
+**The part I would have got wrong by reasoning.** A timer has no message
+behind it, so a timed control law has nothing to read its inputs from. The
+answer is what a real device does: retain the last sample that arrived and run
+the law on the freshest one there is. I only saw that when generating the code
+made the missing operand obvious — and it is generated only when a timer needs
+it, so models without one are byte-for-byte unchanged.
+
+**Where it says no.** An event raised by both a timer and a message warns: it
+then runs at the period plus whatever arrives, which is rarely meant. The
+worked example trips exactly that if you add a timer to its `tick`, which is
+how I found the rule was worth having.
+
+**What I want falsified by a real user.**
+- Is `hz` on the binding the right home? It is a property of the deployment,
+  not the arithmetic, which is why it is here and not on the graph -- but a
+  team may expect the graph's `rate_hz` to *drive* it rather than sit beside
+  it. Today nothing checks the two agree, and that is the obvious next
+  vacuity.
+- Retaining the last sample is a choice with a failure mode: a stale sample
+  looks exactly like a fresh one. Real systems age them out. Nothing here
+  does, and a control law running on a sensor that stopped reporting is a
+  worse bug than most this project refuses.
+- One timer per event, no jitter, no deadline. Whether that is enough depends
+  on how hard their real-time requirements are, and I have no evidence.
