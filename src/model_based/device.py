@@ -490,25 +490,38 @@ class MachineRun:
         return self.machine.state_names().index(self.state)
 
 
+def field_range(ty: str) -> tuple[int, int]:
+    bits = SCALARS[ty] * 8
+    if ty.startswith("u"):
+        return 0, (1 << bits) - 1
+    return -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+
+
 def _coerce(value: float, ty: str) -> Any:
     """A field's value as it will survive the wire, not as Python holds it.
 
-    The device truncates a float into an `i16` and wraps a counter into a `u8`.
-    Comparing against un-truncated Python values would report a difference on
-    every field that happens to be an integer type, which is how a comparison
-    stops being read.
+    This has to be exactly what the generated Rust does, and for a long time
+    it was not: it wrapped, which is C's rule, while Rust's `as` from a float
+    SATURATES and sends NaN to zero. A value that left the field's range was
+    therefore reported as one number by the model and a different one by the
+    part -- two wrong answers to the same question, in the machinery that
+    exists to prove the two agree.
+
+    Verified against the compiler rather than the reference: see
+    `tests/test_wire_conversion.py`, which runs both and compares.
     """
     if ty == "bool":
         return bool(value)
     if ty in ("f32", "f64"):
         return expr.single(value) if ty == "f32" else value
-    bits = SCALARS[ty] * 8
-    truncated = int(value)
-    if ty.startswith("u"):
-        return truncated % (1 << bits)
-    span = 1 << bits
-    wrapped = truncated % span
-    return wrapped - span if wrapped >= (span >> 1) else wrapped
+    if value != value:                       # NaN, which Rust sends to zero
+        return 0
+    low, high = field_range(ty)
+    if value <= low:
+        return low
+    if value >= high:
+        return high
+    return int(value)                        # truncates toward zero, as Rust does
 
 
 class DeviceRun:
@@ -526,6 +539,17 @@ class DeviceRun:
         self.channels = channels
         self.run = MachineRun(machine)
         self.seq = 0
+        # The width the sequence counter wraps at: whichever integer field
+        # publishes it, mirroring what the generator declares.
+        self._seq_ty = "u32"
+        if binding.telemetry is not None and channels is not None:
+            carrier = channels.types_by_name()[
+                channels.channels_by_name()[binding.telemetry.channel].type]
+            widths = {f.name: f.ty for f in carrier.fields}
+            for field, source in binding.telemetry.fields.items():
+                if source.strip() == "seq" and widths.get(field, "")[:1] in "ui":
+                    self._seq_ty = widths[field]
+                    break
         # The graph runs here too, for the same reason the machine does: what
         # the device will compute has to be predictable, or the comparison at
         # the end of the chain has nothing to compare against.
@@ -581,7 +605,11 @@ class DeviceRun:
         env.update({name: float(value) for name, value in self.outputs.items()})
         env["state"] = float(self.run.state_ordinal)
         env["seq"] = float(self.seq)
-        self.seq += 1
+        # The counter lives at the width of the field that carries it, exactly
+        # as the generated struct does. Held wider it would saturate at that
+        # field's maximum and stop counting, which is the one thing a sequence
+        # number must not do.
+        self.seq = (self.seq + 1) % (1 << (SCALARS[self._seq_ty] * 8))
         values: dict[str, Any] = {}
         for f in message.fields:
             source = self.binding.telemetry.fields.get(f.name, "0")

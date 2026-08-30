@@ -368,6 +368,15 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
             + "    }\n\n"
         )
 
+    seq_type = "u32"
+    if binding.telemetry is not None:
+        carrier = _message_for(channels, binding.telemetry.channel)
+        widths = {f.name: f.ty for f in carrier.fields}
+        for field, source in binding.telemetry.fields.items():
+            if source.strip() == "seq" and widths.get(field, "").startswith(("u", "i")):
+                seq_type = widths[field]
+                break
+
     telemetry_block = "    fn publish<S: Sink>(&mut self, _sink: &mut S) {}\n"
     if binding.telemetry is not None:
         message = _message_for(channels, binding.telemetry.channel)
@@ -437,7 +446,7 @@ pub trait Sink {{
 pub struct App {{
     machine: {module}::{struct},
 {compute_field}{retained}    decoder: Decoder,
-    seq: u32,
+    seq: {seq_type},
 }}
 
 impl App {{

@@ -1140,3 +1140,51 @@ for that, and the only instrument is opening the thing and looking.
 - Loading somebody else's example is a click on "Example", which replaces
   their work with no warning. Nobody has complained because nobody but me has
   used it.
+
+---
+
+## Iteration 22 — the model and the part disagreed about what a number becomes
+
+**Looked at the seam nobody had.** A model holds `f32`; a channel field is a
+`u8` or an `i16`. Something converts, and both halves of this project do it
+independently — the generated Rust with an `as` cast, the oracle in Python.
+Nothing had ever compared them.
+
+They disagreed. Rust's float-to-integer `as` **saturates** and sends NaN to
+zero; the oracle **wrapped**, which is C's rule and what its docstring said it
+was doing. A command of `-1000.0` published as milliamps into an `i16` was
+reported by the model as **-16960** and by the part as **-32768**. Two wrong
+answers to the same question, inside the machinery whose entire purpose is
+proving the two agree — and invisible because the worked example's command is
+limited to plus or minus one and never leaves an `i16`.
+
+**A worse one underneath.** The sequence counter was a `u32` squeezed into its
+`u8` field by that same saturating cast, so after 255 frames a real device
+reports `seq = 255` for ever. A sequence number exists to show a frame went
+missing; this one silently lost the ability. The end-to-end run exchanges ten
+frames. It has been wrong since the field was added.
+
+**Checked against the compiler, not against my memory of it.** I nearly wrote
+the fix from what I remembered of Rust's rules. Instead a test generates a
+Rust program over thirteen values and six integer types, runs it, and compares
+every answer to the oracle's — and I confirmed restoring the old rule fails
+it. Two of those cases I would have got wrong: NaN going to zero rather than
+the minimum, and negative fractions truncating toward zero rather than down.
+
+**Why this over the alternatives.** Everything else on the list is a feature.
+This is the project's own central claim being false in a corner: `verify`
+compares model frames to device frames, and for any value that leaves its
+field's range it was comparing two different mistakes. A tool whose pitch is
+"these agree, frame by frame" cannot have a case where they quietly do not.
+
+**What I want falsified by a real user.**
+- Saturation is now what both halves do, which is Rust's rule and the safer
+  reading of an overload. But nothing *says* a value was clamped. A published
+  32767 that should have been 40000 is still a number the model did not
+  compute, and today only a careful reader notices.
+- Should a value that cannot fit its field be a validation error rather than a
+  runtime clamp? It is often decidable — a `Saturate` block's bounds are right
+  there — and I did not attempt it because the general case needs interval
+  arithmetic.
+- `bool` conversion is `value != 0.0`, so `NaN` publishes as `true`. That
+  matches Rust and is almost certainly not what anyone means.

@@ -1516,6 +1516,34 @@ That is what `event` on a scenario fixes, above — the thermostat now says it
 directly, and a third scenario dithers the reading inside the deadband so the
 requirement is exercised rather than assumed.
 
+## What a modelled number becomes on the wire
+
+A model holds `f32`. A channel field is a `u8`, an `i16`, a `bool`. Something
+converts, and both halves do it: the generated Rust with an `as` cast, the
+oracle in Python. **They disagreed.**
+
+Rust's float-to-integer `as` saturates and sends NaN to zero. The oracle
+wrapped, which is C's rule. A command of `-1000.0` published into an `i16` as
+milliamps was reported by the model as **-16960** and by the part as
+**-32768** -- two wrong answers to the same question, inside the machinery
+that exists to prove the two agree. Nothing caught it because the worked
+example's command is limited to ±1 and never leaves an `i16`.
+
+The conversion is now checked against the compiler itself: a test generates a
+Rust program over thirteen values and six integer types, runs it, and compares
+every answer to the oracle's. Restoring the old rule fails it.
+
+### A sequence number that stopped counting
+
+Worse, and separate. The counter was a `u32` squeezed into its `u8` field by
+that same saturating cast, so after 255 frames a device reported `seq = 255`
+for ever. A sequence field exists to show that a frame went missing, and this
+one silently stopped being able to. The end-to-end run exchanges ten frames,
+which is why it was never seen.
+
+The counter now lives at the width of the field that carries it, in the
+generated struct and in the oracle alike, so it wraps as a counter should.
+
 ## Deploying it as a web service
 
 The intended shape is one a team hosts, and a user reaches with a URL and a
