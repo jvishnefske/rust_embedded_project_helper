@@ -312,7 +312,7 @@ const state = {
   kinds: null,
   schedule: null,
   trace: null,
-  sim: { steps: 200, dt: null, show: null },
+  sim: { scenario: null, show: null },
   chips: null,
   capabilities: null,
   ledger: null,
@@ -1740,9 +1740,27 @@ function refreshBlocks() {
  * trusting exactly when it starts to matter.
  * ================================================================== */
 
-function stimulusOf(graph) {
-  graph.stimulus = graph.stimulus || {};
-  return graph.stimulus;
+/* A stimulus lives in a scenario and nowhere else. A scope playing with one
+   signal while the checks run against another is how a plot and a verdict
+   come to disagree, and the disagreement is invisible from either side. */
+function scenariosOf() {
+  const doc = state.doc;
+  if (!doc.scenarios || !doc.scenarios.length) {
+    doc.scenarios = [{ id: "default", stimulus: {}, steps: 200, dt: null }];
+  }
+  return doc.scenarios;
+}
+
+function currentScenario() {
+  const all = scenariosOf();
+  const found = all.find((s) => s.id === state.sim.scenario);
+  if (!found) state.sim.scenario = all[0].id;
+  return found || all[0];
+}
+
+function stimulusOf(scenario) {
+  scenario.stimulus = scenario.stimulus || {};
+  return scenario.stimulus;
 }
 
 /* Inputs, and whatever drives each declared output. Enough to see a
@@ -1760,11 +1778,13 @@ function ensureTrace(graph) {
   // An empty box means "no stimulus", which is not the same as an empty
   // expression -- that would be a parse error thrown at someone midway
   // through typing one.
+  const scenario = currentScenario();
   const stimulus = {};
-  for (const [name, source] of Object.entries(stimulusOf(graph))) {
+  for (const [name, source] of Object.entries(stimulusOf(scenario))) {
     if (String(source).trim()) stimulus[name] = source;
   }
-  const request = { graph, stimulus, steps: state.sim.steps, dt: state.sim.dt,
+  const request = { graph, stimulus, scenario: scenario.id,
+                    steps: scenario.steps || 200, dt: scenario.dt ?? null,
                     checks: state.doc.checks || [] };
   const key = JSON.stringify(request);
   if (key === traceKey) return;
@@ -1883,22 +1903,27 @@ function renderChecks() {
   const checks = state.doc.checks || [];
   const requirements = state.doc.requirements || [];
   if (!checks.length && !requirements.length) return null;
+  const scenario = currentScenario();
   const results = Object.fromEntries(
     ((state.trace || {}).checks || []).map((result) => [result.id, result]));
+  const here = checks.filter((check) => !check.scenarios
+                                     || !check.scenarios.length
+                                     || check.scenarios.includes(scenario.id));
   const text = Object.fromEntries(requirements.map((r) => [r.id, r.text]));
   const verified = new Set(checks.map((check) => check.verifies));
-  const failed = checks.filter((check) => results[check.id]
-                                       && !results[check.id].ok).length;
+  const failed = here.filter((check) => results[check.id]
+                                     && !results[check.id].ok).length;
 
   return h("div", { class: "card" },
     cardHeader("Requirements",
+      h("span", { class: "sub" }, `under ${scenario.id}`),
       h("span", { class: failed ? "bad" : "ok" },
-        failed ? `${failed} of ${checks.length} not met`
-               : `${checks.length} check${checks.length === 1 ? "" : "s"} met`)),
+        failed ? `${failed} of ${here.length} not met`
+               : `${here.length} check${here.length === 1 ? "" : "s"} met`)),
     h("table", {},
       h("thead", {}, h("tr", {},
         h("th", {}, "Check"), h("th", {}, "Verifies"), h("th", {}, "Result"))),
-      h("tbody", {}, ...checks.map((check) => {
+      h("tbody", {}, ...here.map((check) => {
         const result = results[check.id];
         return h("tr", {},
           h("td", {},
@@ -1926,15 +1951,37 @@ function renderChecks() {
       "sample and `t` for its time, and it must hold at every sample in its " +
       "window — a window that catches no samples fails, because a requirement " +
       "nothing ran against is not a requirement that was met. `mbsys check` " +
-      "runs these and exits non-zero, which is the whole of what CI needs."),
+      "runs these and exits non-zero, which is the whole of what CI needs. " +
+      "Every check runs under every scenario unless it names some, so a " +
+      "requirement is judged against all the conditions you have written " +
+      "down rather than the one you happened to be looking at."),
   );
 }
 
 function renderScope(graph) {
-  const stimulus = stimulusOf(graph);
+  const scenario = currentScenario();
+  const stimulus = stimulusOf(scenario);
   const inputs = graph.inputs || [];
+  const all = scenariosOf();
   return h("div", { class: "card" },
-    cardHeader("Scope", h("span", { class: "sub" }, "as the part will run it")),
+    cardHeader("Scope",
+      h("div", { class: "legend" }, ...all.map((entry) =>
+        h("button", {
+          class: `chip ${entry.id === scenario.id ? "s0" : "off"}`,
+          title: entry.doc || entry.id,
+          onclick: () => { state.sim.scenario = entry.id; touch({ rerender: true }); },
+        }, entry.id)),
+        h("button", {
+          class: "icon", title: "add a scenario",
+          onclick: () => {
+            const id = `scenario-${all.length + 1}`;
+            all.push({ id, stimulus: {}, steps: scenario.steps || 200,
+                       dt: scenario.dt ?? null });
+            state.sim.scenario = id;
+            touch({ rerender: true });
+          },
+        }, "+"))),
+    scenario.doc ? h("p", { class: "hint", style: "margin-top:0" }, scenario.doc) : null,
     inputs.length ? h("table", {},
       h("thead", {}, h("tr", {},
         h("th", {}, "Input"), h("th", {}, "Stimulus"))),
@@ -1944,8 +1991,9 @@ function renderScope(graph) {
           placeholder: "held at zero",
         })))))) : null,
     h("div", { class: "grid2", style: "margin:10px 0" },
-      ...field("Steps", numberInput(state.sim, "steps", { step: 1, blank: 200 })),
-      ...field("dt (s)", numberInput(state.sim, "dt", { blank: null }),
+      ...field("Scenario", textInput(scenario, "id")),
+      ...field("Steps", numberInput(scenario, "steps", { step: 1, blank: 200 })),
+      ...field("dt (s)", numberInput(scenario, "dt", { blank: null }),
                "blank uses the model's base clock"),
     ),
     h("div", { id: "plot" }, renderPlot(graph)),

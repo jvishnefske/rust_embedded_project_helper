@@ -535,23 +535,31 @@ class TestBlocksPaneShowsTheSchedule(unittest.TestCase):
         self.assertNotEqual(page.get_attribute(".plot path.series", "d"), before)
         page.close()
 
-    def test_the_stimulus_is_saved_with_the_model(self):
+    def test_the_stimulus_is_saved_into_the_scenario(self):
         """So `mbsys simulate` reproduces this plot instead of approximating it.
 
         A stimulus that lived only in the browser would make every trace a
-        thing somebody saw once, which is not something CI can check.
+        thing somebody saw once, which is not something CI can check. It goes
+        into the selected scenario, which is the only place a stimulus lives --
+        a scope playing with one signal while the checks run against another
+        is how a plot and a verdict come to disagree.
         """
         page = self.open_blocks()
         page.locator(".card:has-text('SCOPE') tbody tr").first.locator(
             "input").fill("sin(6.28318 * t)")
         page.wait_for_timeout(900)
+        current = page.evaluate("() => state.sim.scenario")
         self.assertEqual(
-            page.evaluate("() => state.doc.blocks.stimulus.setpoint"),
+            page.evaluate("(id) => state.doc.scenarios.find(s => s.id === id)"
+                          ".stimulus.setpoint", current),
             "sin(6.28318 * t)")
         stored = page.evaluate(
-            "() => JSON.parse(localStorage.getItem('%s')).blocks.stimulus.setpoint"
-            % page.evaluate("() => STORAGE_KEY"))
+            "(id) => JSON.parse(localStorage.getItem(STORAGE_KEY))"
+            ".scenarios.find(s => s.id === id).stimulus.setpoint", current)
         self.assertEqual(stored, "sin(6.28318 * t)")
+        self.assertIsNone(
+            page.evaluate("() => state.doc.blocks.stimulus"),
+            "the graph must not keep a second copy of the stimulus")
         page.close()
 
     def test_a_stimulus_that_does_not_parse_says_so(self):

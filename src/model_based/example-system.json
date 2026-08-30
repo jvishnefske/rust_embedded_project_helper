@@ -22,7 +22,43 @@
       "verifies": "REQ-STEP-RESPONSE",
       "signal": "sat",
       "start": 0.07,
-      "expect": "x > 0.0"
+      "expect": "x > 0.0",
+      "scenarios": [
+        "step-up",
+        "hard-over"
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "step-up",
+      "doc": "A positive setpoint step, large enough to drive the command into saturation.",
+      "stimulus": {
+        "setpoint": "t < 0.05 ? 0.0 : 0.35",
+        "measured": "0.0"
+      },
+      "steps": 200,
+      "dt": 0.01
+    },
+    {
+      "id": "step-down",
+      "doc": "The same step downwards: the limit has two sides and only one of them was ever run.",
+      "stimulus": {
+        "setpoint": "t < 0.05 ? 0.0 : -0.35",
+        "measured": "0.0"
+      },
+      "steps": 200,
+      "dt": 0.01
+    },
+    {
+      "id": "hard-over",
+      "doc": "A setpoint far past anything the actuator can do.",
+      "stimulus": {
+        "setpoint": "t < 0.05 ? 0.0 : 5.0",
+        "measured": "0.0"
+      },
+      "steps": 200,
+      "dt": 0.01
     }
   ],
   "equations": [
@@ -413,11 +449,7 @@
           "port": "command"
         }
       }
-    ],
-    "stimulus": {
-      "setpoint": "t < 0.05 ? 0.0 : 0.35",
-      "measured": "0.0"
-    }
+    ]
   },
   "device": {
     "chip": "esp32s3",

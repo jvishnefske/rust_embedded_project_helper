@@ -52,16 +52,13 @@ def cmd_validate(args) -> int:
 
 
 def cmd_check(args) -> int:
-    """Run the model and verify what it must do. The CI gate.
+    """Run every scenario and verify every requirement. The CI gate.
 
     Everything else `mbsys` does answers "does the code match the model". This
     is the one that answers "is the model right", and it is the one that
     belongs in a pipeline, because its whole output is an exit code.
     """
-    from model_based.checks import run_checks, validate_checks
-    from model_based.expr import ExprError
-    from model_based.graph import GraphError
-    from model_based.simulate import run as run_trace
+    from model_based.checks import validate_checks, verify
 
     document = _load(args.path)
     if not document.checks:
@@ -73,39 +70,58 @@ def cmd_check(args) -> int:
         print("error: checks run over a trace, and this document has no block "
               "diagram to trace", file=sys.stderr)
         return 1
+    if not document.scenarios:
+        print("error: this document has no scenarios, so there are no "
+              "conditions to check anything under", file=sys.stderr)
+        return 1
 
-    structural = [f for f in validate_checks(document.requirements,
-                                             document.checks, document.blocks)
-                  if f.severity == "ERROR"]
+    structural = [f for f in validate_checks(
+        document.requirements, document.checks, document.blocks,
+        document.scenarios) if f.severity == "ERROR"]
     if structural:
         for finding in structural:
             print(f"error: {finding.subject}: {finding.message}", file=sys.stderr)
         return 1
 
-    try:
-        trace = run_trace(document.blocks, dict(document.blocks.stimulus),
-                          steps=args.steps, dt=args.dt)
-    except (ExprError, GraphError, BlockError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+    scenarios = document.scenarios
+    if args.scenario:
+        chosen = [s for s in scenarios if s.id in args.scenario]
+        missing = set(args.scenario) - {s.id for s in scenarios}
+        if missing:
+            print(f"error: no such scenario: {', '.join(sorted(missing))}. "
+                  f"There is {', '.join(s.id for s in scenarios)}",
+                  file=sys.stderr)
+            return 1
+        scenarios = chosen
 
+    result = verify(document.blocks, scenarios, document.checks,
+                    known={s.id for s in document.scenarios})
     text = {r.id: r.text for r in document.requirements}
-    results = run_checks(trace, document.checks)
-    for result in results:
-        mark = "PASS" if result.ok else "FAIL"
-        print(f"{mark}  {result.id}")
-        if result.verifies:
-            print(f"      verifies {result.verifies}: "
-                  f"{text.get(result.verifies, '?')}")
-        print(f"      {result.message}")
 
-    failed = [r for r in results if not r.ok]
+    for scenario_id, results in result.by_scenario.items():
+        print(f"\n{scenario_id}")
+        for entry in results:
+            print(f"  {'PASS' if entry.ok else 'FAIL'}  {entry.id}")
+            if entry.verifies:
+                print(f"        verifies {entry.verifies}: "
+                      f"{text.get(entry.verifies, '?')}")
+            print(f"        {entry.message}")
+
+    for finding in result.findings:
+        print(f"\n{finding.severity.lower()}: {finding.subject}: "
+              f"{finding.message}")
+
     unverified = [r.id for r in document.requirements
                   if r.id not in {c.verifies for c in document.checks}]
     for requirement in unverified:
-        print(f"      note: {requirement} is not verified by any check")
-    print(f"\n{len(results) - len(failed)}/{len(results)} check(s) passed"
+        print(f"\nnote: {requirement} is not verified by any check")
+
+    failed = result.failures
+    print(f"\n{result.total - len(failed)}/{result.total} judgement(s) passed "
+          f"across {len(result.by_scenario)} scenario(s)"
           f"{f', {len(unverified)} requirement(s) unverified' if unverified else ''}")
+    if any(f.severity == "ERROR" for f in result.findings):
+        return 1
     return 1 if failed else 0
 
 
@@ -134,10 +150,27 @@ def cmd_simulate(args) -> int:
             return 1
         stimulus[name.strip()] = source
 
-    # No --stimulus means the one the model carries, so a saved trace is
+    # No --stimulus means a scenario the document carries, so a saved trace is
     # reproducible by whoever reads the document next.
+    if not stimulus:
+        chosen = None
+        for scenario in document.scenarios:
+            if args.scenario is None or scenario.id == args.scenario:
+                chosen = scenario
+                break
+        if chosen is None:
+            names = ", ".join(s.id for s in document.scenarios) or "none"
+            print(f"error: no scenario {args.scenario!r}; there is {names}",
+                  file=sys.stderr)
+            return 1
+        stimulus = dict(chosen.stimulus)
+        if args.steps == 200:
+            args.steps = chosen.steps
+        if args.dt is None:
+            args.dt = chosen.dt
+
     try:
-        trace = run_trace(document.blocks, stimulus or dict(document.blocks.stimulus),
+        trace = run_trace(document.blocks, stimulus,
                           steps=args.steps, dt=args.dt)
     except (ExprError, GraphError, BlockError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -557,8 +590,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser(
         "check", help="run the model and verify its requirements (the CI gate)")
     p.add_argument("path", type=Path)
-    p.add_argument("--steps", type=int, default=200)
-    p.add_argument("--dt", type=float, default=None)
+    p.add_argument("--scenario", action="append", default=[], metavar="ID",
+                   help="only this scenario; repeatable (default: all of them)")
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser(
@@ -573,6 +606,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="seconds per step (default: the model's base clock)")
     p.add_argument("--signal", action="append", default=[], metavar="NAME",
                    help="only this signal; repeatable (default: all of them)")
+    p.add_argument("--scenario", default=None, metavar="ID",
+                   help="which scenario to run (default: the first)")
     p.set_defaults(func=cmd_simulate)
 
     p = sub.add_parser("expr", help="render one expression in Rust, C and Python")

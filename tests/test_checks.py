@@ -143,14 +143,18 @@ class TestTheWorkedExample(unittest.TestCase):
     """The example has to verify its own requirements, and mean it."""
 
     def setUp(self):
+        from model_based.simulate import run_scenario
+
         self.document = document_from_dict(json.loads(EXAMPLE.read_text()))
-        self.trace = run(self.document.blocks, dict(self.document.blocks.stimulus),
-                         steps=200, dt=0.01)
+        self.up = next(s for s in self.document.scenarios if s.id == "step-up")
+        self.trace = run_scenario(self.document.blocks, self.up)
 
     def test_every_requirement_is_verified_and_every_check_passes(self):
-        results = run_checks(self.trace, self.document.checks)
-        self.assertTrue(all(r.ok for r in results),
-                        [r.message for r in results if not r.ok])
+        from model_based.checks import verify
+
+        result = verify(self.document.blocks, self.document.scenarios,
+                        self.document.checks)
+        self.assertTrue(result.ok, [r.message for _, r in result.failures])
         self.assertEqual({c.verifies for c in self.document.checks},
                          {r.id for r in self.document.requirements})
 
@@ -165,13 +169,14 @@ class TestTheWorkedExample(unittest.TestCase):
         silently breaks a safety requirement about actuator range. This is the
         whole reason the check exists, so it is asserted rather than assumed.
         """
+        from model_based.simulate import run_scenario
+
         raw = json.loads(EXAMPLE.read_text())
         for block in raw["blocks"]["blocks"]:
             if block["id"] == "sat":
                 block["params"] = {"lo": -100.0, "hi": 100.0}
         loosened = document_from_dict(raw)
-        widened = run(loosened.blocks, dict(loosened.blocks.stimulus),
-                      steps=200, dt=0.01)
+        widened = run_scenario(loosened.blocks, self.up)
         results = {r.id: r for r in run_checks(widened, loosened.checks)}
         self.assertFalse(results["within-actuator-range"].ok)
         self.assertGreater(results["within-actuator-range"].failed_value, 1.0)
@@ -198,3 +203,128 @@ class TestWindowBoundariesAreFloats(unittest.TestCase):
         run = trace(y=[9.0, 1.0, 1.0, 1.0, 9.0])
         result = run_checks(run, [Check("c", "y", "x < 5.0", start=0.1, end=0.3)])[0]
         self.assertEqual(result.samples, 3, "0.4 should not be in [0.1, 0.3]")
+
+
+class TestScenarios(unittest.TestCase):
+    """A requirement is almost never a claim about one run.
+
+    "The commanded value never leaves the actuator's range" is a claim about
+    every input the thing will ever see. Verifying it against a single step
+    response is the same mistake as a limit check on a run that never
+    approaches the limit -- not wrong, just much smaller than it looks.
+    """
+
+    def document(self, **edits):
+        raw = json.loads(EXAMPLE.read_text())
+        for block in raw["blocks"]["blocks"]:
+            if block["id"] == "sat":
+                block["params"].update(edits)
+        return document_from_dict(raw)
+
+    def verified(self, document, scenarios=None):
+        from model_based.checks import verify
+
+        return verify(document.blocks,
+                      scenarios if scenarios is not None else document.scenarios,
+                      document.checks)
+
+    def test_the_example_is_judged_under_every_scenario(self):
+        document = self.document()
+        result = self.verified(document)
+        self.assertTrue(result.ok, [r.message for _, r in result.failures])
+        self.assertEqual(set(result.by_scenario), {"step-up", "step-down",
+                                                   "hard-over"})
+        self.assertEqual(result.total, 5, "3 limit checks + 2 step checks")
+
+    def test_a_check_scoped_to_scenarios_runs_only_in_those(self):
+        """`x > 0` is a true requirement of a positive step and a false one of
+        a negative step. Scoping is what lets both be written down."""
+        result = self.verified(self.document())
+        self.assertEqual(
+            [r.id for r in result.by_scenario["step-down"]],
+            ["within-actuator-range"])
+
+    def test_only_the_lower_bound_breaking_is_invisible_to_one_scenario(self):
+        """The case that justifies the whole idea.
+
+        Raising only the lower saturation bound is an asymmetric typo nobody
+        notices. Against the single positive step this project shipped one
+        iteration ago it is completely invisible -- every check still passes.
+        """
+        document = self.document(lo=-100.0)
+        upward = [s for s in document.scenarios if s.id == "step-up"]
+
+        self.assertTrue(self.verified(document, upward).ok,
+                        "the premise: one scenario cannot see this")
+
+        result = self.verified(document)
+        self.assertFalse(result.ok)
+        self.assertEqual([(scenario, r.id) for scenario, r in result.failures],
+                         [("step-down", "within-actuator-range")])
+        self.assertLess(result.failures[0][1].failed_value, -1.0)
+
+    def test_a_check_naming_no_existing_scenario_never_runs_and_says_so(self):
+        """A check nothing runs looks exactly like a check that passed."""
+        from model_based.checks import verify
+        from model_based.simulate import Scenario
+
+        document = self.document()
+        stray = Check("stray", "sat", "x > 0.0", scenarios=("nope",))
+        result = verify(document.blocks, document.scenarios, [stray])
+        self.assertIn("check-never-runs", [f.code for f in result.findings])
+        self.assertFalse(result.ok)
+        _ = Scenario
+
+    def test_a_scenario_no_check_applies_to_is_a_warning(self):
+        from model_based.checks import verify
+        from model_based.simulate import Scenario
+
+        document = self.document()
+        idle = Scenario(id="idle", stimulus={"setpoint": "0.0", "measured": "0.0"})
+        scoped = [c for c in document.checks if c.scenarios]
+        result = verify(document.blocks, [idle], scoped)
+        self.assertIn("scenario-unchecked", [f.code for f in result.findings])
+
+    def test_an_unknown_scenario_is_caught_before_anything_runs(self):
+        document = self.document()
+        findings = validate_checks(
+            document.requirements,
+            [Check("c", "sat", "x > 0.0", scenarios=("ghost",))],
+            document.blocks, document.scenarios)
+        self.assertIn("unknown-scenario", [f.code for f in findings])
+
+    def test_a_document_written_before_scenarios_still_runs(self):
+        """The stimulus used to live on the graph. Those documents keep working."""
+        raw = json.loads(EXAMPLE.read_text())
+        raw.pop("scenarios")
+        raw["blocks"]["stimulus"] = {"setpoint": "t < 0.05 ? 0.0 : 0.35",
+                                     "measured": "0.0"}
+        raw["checks"] = [c for c in raw["checks"] if not c.get("scenarios")]
+        document = document_from_dict(raw)
+        self.assertEqual([s.id for s in document.scenarios], ["default"])
+        self.assertTrue(self.verified(document).ok)
+
+    def test_a_verification_with_nothing_in_it_is_not_ok(self):
+        from model_based.checks import verify
+
+        self.assertFalse(verify(self.document().blocks, [], []).ok,
+                         "no scenarios and no checks is not a pass")
+
+
+class TestOneBadScenarioDoesNotHideTheRest(unittest.TestCase):
+    def test_a_scenario_that_cannot_run_is_reported_beside_the_others(self):
+        """A run that stops at the first broken scenario hides every verdict
+        after it, and the point of the report is reading it all at once."""
+        from model_based.checks import verify
+        from model_based.simulate import Scenario
+
+        document = document_from_dict(json.loads(EXAMPLE.read_text()))
+        broken = Scenario(id="broken", stimulus={"setpoint": "t +"})
+        good = next(s for s in document.scenarios if s.id == "step-up")
+        result = verify(document.blocks, [broken, good],
+                        [c for c in document.checks if not c.scenarios])
+
+        self.assertIn("scenario-failed", [f.code for f in result.findings])
+        self.assertEqual(result.by_scenario["broken"], [])
+        self.assertTrue(all(r.ok for r in result.by_scenario["step-up"]),
+                        "the good scenario still produced its verdicts")

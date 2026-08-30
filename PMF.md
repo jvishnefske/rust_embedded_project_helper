@@ -471,3 +471,63 @@ compares computed colours.
   SATISFIES traces) and these in-document requirements are now two ways to say
   the same word. They should probably become one, and which direction that goes
   is an architecture decision with a real migration cost.
+
+---
+
+## Iteration 9 — one scenario is not verification
+
+**Measured before picking, and half my guess was wrong.** I had ended
+iteration 8 worried that "must hold at every sample" could not express the
+requirements people actually write. I checked: overshoot, rise time and
+settling are all expressible today with a window and a literal. That is not
+the gap.
+
+The real one was the other thing I flagged: **every check in a document was
+verified against exactly one run.** I had built requirement verification that
+could only ever run a single test case, which is a demo of verification, not
+verification.
+
+**The case that justifies it.** Raise *only* the lower saturation bound —
+`lo` from `-1` to `-100`, an asymmetric typo nobody notices — and against the
+single positive step this shipped with an hour ago, **every check still
+passes**. It is completely invisible. With three scenarios it fails
+immediately, in `step-down`, naming the sample. That is the whole argument,
+and it is now a test.
+
+It also retroactively explains the range reporting added last iteration: the
+`step-down` line reads `sat ranged [-1, 0]`, and the half of a symmetric limit
+that a single positive step never touches is now visible as covered.
+
+**A stimulus now lives in a scenario and nowhere else.** It used to sit on the
+graph, and I could have left it there as the scope's "working" stimulus with
+scenarios beside it. That would have been easier and wrong: a scope playing
+with one signal while the checks run against another is how a plot and a
+verdict come to disagree, and the disagreement is invisible from both sides.
+Documents written before scenarios keep working — their stimulus is read as a
+scenario named `default`.
+
+**Two new ways to be vacuous, both refused.** A check naming only scenarios
+the document lacks is an ERROR, not a skip, because a check nothing runs looks
+exactly like a check that passed. A scenario no check applies to is a warning
+for the same reason in reverse.
+
+**And a distinction I got wrong first.** Those rules initially fired when
+somebody ran `--scenario step-down`, reporting the deliberately-excluded check
+as unrunnable and failing the build. Narrowing a run is a choice; a check that
+names a scenario nobody defined is a mistake. `verify` now takes the document's
+full scenario set separately from the ones being run, so it can tell them
+apart.
+
+**What I want falsified by a real user.**
+- Is a scenario a stimulus, or is it a stimulus *plus expected outputs*? I
+  built the first. Teams coming from Simulink Test may expect the second, and
+  that is a different shape.
+- Do they want scenarios to share a base — "same as `step-up` but at 10 Hz" —
+  or is copy-paste honest enough at this size?
+- Three scenarios per requirement is still somebody choosing three inputs. The
+  real question behind all of this is coverage, and nothing here measures it.
+  I would want to hear whether "which requirements were exercised, and how
+  hard" is the next thing they ask for, before I build a sweep or a fuzzer.
+- Still open from iteration 8, still not mine to decide: the standalone MBSE
+  requirement format and these in-document requirements are two ways to say
+  the same word, and unifying them is an architecture call with migration cost.

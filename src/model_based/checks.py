@@ -47,6 +47,10 @@ class Check:
     verifies: str | None = None
     start: float = 0.0
     end: float | None = None
+    #: Which scenarios this applies to. Empty means all of them, because a
+    #: requirement that only holds under conditions you remembered to list is
+    #: not the requirement anyone meant to write.
+    scenarios: tuple[str, ...] = ()
 
     def window(self) -> str:
         if self.end is None:
@@ -88,6 +92,7 @@ def check_from_dict(raw: dict) -> Check:
         verifies=raw.get("verifies"),
         start=float(raw.get("start", 0.0)),
         end=None if raw.get("end") is None else float(raw["end"]),
+        scenarios=tuple(raw.get("scenarios", ())),
     )
 
 
@@ -99,6 +104,8 @@ def check_to_dict(check: Check) -> dict:
         out["start"] = check.start
     if check.end is not None:
         out["end"] = check.end
+    if check.scenarios:
+        out["scenarios"] = list(check.scenarios)
     return out
 
 
@@ -172,8 +179,100 @@ def _run_one(trace, check: Check) -> CheckResult:
                 f"{check.signal} ranged [{low:g}, {high:g}]")
 
 
+def applicable(check: Check, scenario_id: str) -> bool:
+    return not check.scenarios or scenario_id in check.scenarios
+
+
+@dataclass(frozen=True)
+class Verification:
+    """Every check, under every scenario it applies to."""
+
+    #: scenario id -> results, in document order
+    by_scenario: dict[str, list[CheckResult]] = field(default_factory=dict)
+    findings: list[Finding] = field(default_factory=list)
+
+    @property
+    def failures(self) -> list[tuple[str, CheckResult]]:
+        return [(scenario, result)
+                for scenario, results in self.by_scenario.items()
+                for result in results if not result.ok]
+
+    @property
+    def total(self) -> int:
+        return sum(len(results) for results in self.by_scenario.values())
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures and self.total > 0
+
+    def to_dict(self) -> dict:
+        return {
+            "by_scenario": {name: [r.to_dict() for r in results]
+                            for name, results in self.by_scenario.items()},
+            "findings": [
+                {"severity": f.severity, "code": f.code, "subject": f.subject,
+                 "message": f.message}
+                for f in self.findings
+            ],
+        }
+
+
+def verify(graph, scenarios, checks, *, known=None) -> Verification:
+    """Run every scenario and judge every check that applies to it.
+
+    A check with no applicable scenario is reported rather than skipped: a
+    check nobody runs looks exactly like a check that passed in any tally, and
+    that is the same vacuity this module already refuses one level down.
+
+    `known` is every scenario id the document defines, which is not the same
+    as the ones being run: asking for one scenario deliberately leaves other
+    checks out, and that is a choice, not a check that never runs.
+    """
+    from model_based.blocks import BlockError
+    from model_based.expr import ExprError
+    from model_based.graph import GraphError
+    from model_based.simulate import run_scenario
+
+    by_scenario: dict[str, list[CheckResult]] = {}
+    findings: list[Finding] = []
+    ran: set[str] = set()
+
+    for scenario in scenarios:
+        try:
+            trace = run_scenario(graph, scenario)
+        except (ExprError, GraphError, BlockError) as exc:
+            # Reported, not raised: one unrunnable scenario must not hide the
+            # verdicts of every other one.
+            findings.append(Finding("ERROR", "scenario-failed", scenario.id,
+                                    f"the scenario could not be run: {exc}"))
+            by_scenario[scenario.id] = []
+            continue
+        applies = [c for c in checks if applicable(c, scenario.id)]
+        ran.update(c.id for c in applies)
+        by_scenario[scenario.id] = run_checks(trace, applies)
+        if not applies:
+            findings.append(Finding(
+                "WARNING", "scenario-unchecked", scenario.id,
+                "no check applies to this scenario, so running it proves "
+                "nothing"))
+
+    universe = {s.id for s in scenarios} if known is None else set(known)
+    for check in checks:
+        if check.id in ran:
+            continue
+        if any(name in universe for name in check.scenarios):
+            continue  # left out of this run on purpose, not unrunnable
+        findings.append(Finding(
+            "ERROR", "check-never-runs", check.id,
+            f"applies only to {', '.join(check.scenarios)}, none of which "
+            f"is a scenario in this document, so it never runs. A check "
+            f"nothing runs is not a check that passed."))
+    return Verification(by_scenario, findings)
+
+
 def validate_checks(
-    requirements: list[Requirement], checks: list[Check], graph=None
+    requirements: list[Requirement], checks: list[Check], graph=None,
+    scenarios=None,
 ) -> list[Finding]:
     """The structural questions, asked without running anything."""
     findings: list[Finding] = []
@@ -199,6 +298,23 @@ def validate_checks(
             typecheck(parse(check.expect), {"x", "t"})
         except ExprError as exc:
             findings.append(Finding("ERROR", "bad-condition", check.id, str(exc)))
+
+    if scenarios is not None:
+        known_scenarios = {s.id for s in scenarios}
+        for check in checks:
+            unknown = [s for s in check.scenarios if s not in known_scenarios]
+            if unknown:
+                findings.append(Finding(
+                    "ERROR", "unknown-scenario", check.id,
+                    f"names {', '.join(unknown)}, which "
+                    f"{'is not a scenario' if len(unknown) == 1 else 'are not scenarios'}"
+                    f" in this document"))
+        seen_scenarios: set[str] = set()
+        for scenario in scenarios:
+            if scenario.id in seen_scenarios:
+                findings.append(Finding("ERROR", "duplicate-scenario", scenario.id,
+                                        "two scenarios share this id"))
+            seen_scenarios.add(scenario.id)
 
     verified = {c.verifies for c in checks if c.verifies}
     for requirement in requirements:

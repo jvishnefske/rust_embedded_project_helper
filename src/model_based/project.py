@@ -25,6 +25,7 @@ from typing import Any
 
 from model_based import expr
 from model_based.blocks import BlockKind, catalogue as block_catalogue
+from model_based.simulate import Scenario, scenario_from_dict, scenario_to_dict
 from model_based.checks import (
     Check,
     Requirement,
@@ -87,6 +88,10 @@ class SystemDocument:
     #: different question and the one a requirement is written to ask.
     requirements: list[Requirement] = field(default_factory=list)
     checks: list[Check] = field(default_factory=list)
+    #: The conditions to run under. A stimulus lives here and nowhere else, so
+    #: that the trace someone is looking at and the trace their requirements
+    #: are judged against cannot be different runs.
+    scenarios: list[Scenario] = field(default_factory=list)
 
     @property
     def crate_name(self) -> str:
@@ -125,7 +130,24 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         requirements=[Requirement(r["id"], r.get("text", ""))
                       for r in doc.get("requirements", [])],
         checks=[check_from_dict(c) for c in doc.get("checks", [])],
+        scenarios=_scenarios_from_dict(doc, graph),
     )
+
+
+def _scenarios_from_dict(doc: dict[str, Any], graph: BlockGraph | None):
+    """Scenarios, or the single stimulus a document written before them had.
+
+    Documents that predate scenarios carried one stimulus on the graph. They
+    keep working, as one scenario named for what it was: the only one.
+    """
+    raw = doc.get("scenarios")
+    if raw:
+        return [scenario_from_dict(s) for s in raw]
+    if graph is not None and graph.stimulus:
+        return [Scenario(id="default", stimulus=dict(graph.stimulus),
+                         doc="carried over from a document written before "
+                             "scenarios existed")]
+    return []
 
 
 def document_to_dict(document: SystemDocument) -> dict[str, Any]:
@@ -139,6 +161,8 @@ def document_to_dict(document: SystemDocument) -> dict[str, Any]:
                                for r in document.requirements]
     if document.checks:
         out["checks"] = [check_to_dict(c) for c in document.checks]
+    if document.scenarios:
+        out["scenarios"] = [scenario_to_dict(s) for s in document.scenarios]
     if document.channels is not None:
         out["channels"] = system_to_dict(document.channels)
     if document.device is not None:
@@ -216,7 +240,7 @@ def validate_document(
     if document.requirements or document.checks:
         findings += _prefixed(
             "checks", validate_checks(document.requirements, document.checks,
-                                      document.blocks))
+                                      document.blocks, document.scenarios))
     if (document.blocks is not None and document.blocks.blocks
             and document.device is not None and document.device.compute is None):
         findings.append(Finding(

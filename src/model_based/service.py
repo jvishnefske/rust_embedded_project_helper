@@ -30,7 +30,7 @@ from model_based import expr as expr_mod
 from model_based.blocks import BlockError, catalogue
 from model_based.channels import transports as transport_catalogue
 from model_based.codegen import generate_cargo_toml, generate_lib_rs, write_project
-from model_based.checks import check_from_dict, run_checks
+from model_based.checks import applicable, check_from_dict, run_checks
 from model_based.expr import ExprError
 from model_based.simulate import run as run_trace
 from model_based.graph import (
@@ -177,6 +177,9 @@ class SimulateIn(BaseModel):
     dt: float | None = Field(
         None, description="seconds per step; defaults to the model's base clock"
     )
+    scenario: str | None = Field(
+        None, description="which scenario this run is, so that checks scoped "
+                          "to particular scenarios are applied correctly")
     checks: list[dict[str, Any]] = Field(
         default_factory=list,
         description="conditions over the trace; each is verified at every "
@@ -212,6 +215,8 @@ def simulate(request: SimulateIn) -> dict[str, Any]:
                             detail=f"malformed check: {exc}") from None
     # A failing check is an answer, not a bad request: the caller asked a
     # well-formed question and "no" is the reply.
+    if request.scenario is not None:
+        checks = [c for c in checks if applicable(c, request.scenario)]
     body["checks"] = [result.to_dict() for result in run_checks(trace, checks)]
     return body
 

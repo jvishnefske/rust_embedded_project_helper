@@ -407,18 +407,34 @@ questions: a control law can be generated faithfully, flashed bit-exactly and
 confirmed frame-by-frame against a device, and still overshoot by forty
 percent.
 
-A requirement says what the system must do. A check verifies it against a run:
+A requirement says what the system must do. A scenario is a set of conditions
+to run under. A check verifies a requirement, under every scenario, unless it
+names some:
 
 ```json
 "requirements": [
   { "id": "REQ-COMMAND-LIMIT",
     "text": "The commanded value never leaves the actuator's range of ±1." }
 ],
+"scenarios": [
+  { "id": "step-up",   "stimulus": { "setpoint": "t < 0.05 ? 0.0 : 0.35" } },
+  { "id": "step-down", "stimulus": { "setpoint": "t < 0.05 ? 0.0 : -0.35" } },
+  { "id": "hard-over", "stimulus": { "setpoint": "t < 0.05 ? 0.0 : 5.0" } }
+],
 "checks": [
   { "id": "within-actuator-range", "verifies": "REQ-COMMAND-LIMIT",
-    "signal": "sat", "expect": "fabs(x) <= 1.0" }
+    "signal": "sat", "expect": "fabs(x) <= 1.0" },
+  { "id": "responds-to-a-step", "verifies": "REQ-STEP-RESPONSE",
+    "signal": "sat", "start": 0.07, "expect": "x > 0.0",
+    "scenarios": ["step-up", "hard-over"] }
 ]
 ```
+
+A stimulus lives in a scenario and nowhere else, on purpose: a scope playing
+with one signal while the checks run against another is how a plot and a
+verdict come to disagree, and the disagreement is invisible from either side.
+`x > 0` is a true requirement of a positive step and a false one of a negative
+step, which is what the per-check `scenarios` list is for.
 
 A condition is an expression in the model's own language over one signal, with
 `x` for the sample and `t` for its time, and it must hold at **every** sample
@@ -426,8 +442,35 @@ in its window. `mbsys check` runs them and exits non-zero, which is the whole
 of what a pipeline needs:
 
 ```sh
-mbsys check doc.json          # 0 if every requirement is met
+mbsys check doc.json                     # 0 if every requirement is met
+mbsys check doc.json --scenario step-up  # just one of them
 ```
+
+#### Why one scenario is not verification
+
+A requirement is almost never a claim about one run. "The commanded value
+never leaves the actuator's range" is a claim about every input the thing will
+ever see.
+
+Raise **only** the lower saturation bound — `lo` from `-1` to `-100`, the sort
+of asymmetric typo nobody notices — and against a single positive step every
+check still passes. It is completely invisible. Against the three scenarios
+above:
+
+```
+step-down
+  FAIL  within-actuator-range
+        sat = -1.001000165939331 at t=0.95, where `fabs(x) <= 1.0` is false
+```
+
+That is the difference between a demo of verification and verification, and it
+is why the passing lines report the range they covered: `step-down` reaches
+`[-1, 0]`, the half of a symmetric limit that a single positive step never
+touches.
+
+A check that names only scenarios the document does not have is an **error**,
+not a skip — a check nothing runs looks exactly like a check that passed. A
+scenario no check applies to is a warning for the same reason in reverse.
 
 Raise the `Saturate` block's bound from 1 to 100 — an ordinary edit while
 tuning — and the gate names the sample that broke it:

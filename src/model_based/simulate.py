@@ -32,6 +32,56 @@ from model_based.validate import Finding
 
 
 @dataclass(frozen=True)
+class Scenario:
+    """One set of conditions to run the model under, and judge it against.
+
+    A requirement is almost never about one run. "The commanded value never
+    leaves the actuator's range" is a claim about every input the thing will
+    ever see, and verifying it against a single step response is the same
+    mistake as a limit check on a run that never approaches the limit: not
+    wrong, just much smaller than it looks.
+
+    So a stimulus lives in a named scenario rather than on the graph, and
+    there can be as many as the requirements need. There is exactly one place
+    a stimulus can live, on purpose -- a scope playing with one signal while
+    the checks run against another is how a plot and a verdict come to
+    disagree.
+    """
+
+    id: str
+    stimulus: dict[str, str] = field(default_factory=dict)
+    steps: int = 200
+    dt: float | None = None
+    doc: str = ""
+
+
+def scenario_from_dict(raw: dict) -> Scenario:
+    return Scenario(
+        id=raw["id"],
+        stimulus=dict(raw.get("stimulus", {})),
+        steps=int(raw.get("steps", 200)),
+        dt=None if raw.get("dt") is None else float(raw["dt"]),
+        doc=raw.get("doc", ""),
+    )
+
+
+def scenario_to_dict(scenario: Scenario) -> dict:
+    out: dict = {"id": scenario.id, "stimulus": dict(scenario.stimulus)}
+    if scenario.steps != 200:
+        out["steps"] = scenario.steps
+    if scenario.dt is not None:
+        out["dt"] = scenario.dt
+    if scenario.doc:
+        out["doc"] = scenario.doc
+    return out
+
+
+def run_scenario(graph: BlockGraph, scenario: Scenario, **kwargs) -> "Trace":
+    return run(graph, dict(scenario.stimulus), steps=scenario.steps,
+               dt=scenario.dt, **kwargs)
+
+
+@dataclass(frozen=True)
 class Trace:
     """One run. `series` is keyed the way `BlockRun.last` is keyed."""
 

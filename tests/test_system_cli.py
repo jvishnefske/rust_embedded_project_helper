@@ -187,11 +187,47 @@ class TestCheck(unittest.TestCase):
         path.write_text(json.dumps(raw))
         return path
 
-    def test_the_example_meets_its_requirements(self):
+    def test_the_example_meets_its_requirements_under_every_scenario(self):
         code, out, _ = run("check", str(EXAMPLE))
         self.assertEqual(code, 0, out)
-        self.assertIn("2/2 check(s) passed", out)
+        self.assertIn("5/5 judgement(s) passed across 3 scenario(s)", out)
         self.assertIn("REQ-COMMAND-LIMIT", out)
+        for scenario in ("step-up", "step-down", "hard-over"):
+            self.assertIn(scenario, out)
+
+    def test_one_scenario_can_be_asked_for(self):
+        code, out, _ = run("check", str(EXAMPLE), "--scenario", "step-down")
+        self.assertEqual(code, 0, out)
+        self.assertIn("across 1 scenario(s)", out)
+        self.assertNotIn("hard-over", out)
+
+    def test_asking_for_a_scenario_that_is_not_there_lists_the_ones_that_are(self):
+        code, _, err = run("check", str(EXAMPLE), "--scenario", "ghost")
+        self.assertEqual(code, 1)
+        self.assertIn("ghost", err)
+        self.assertIn("step-up", err)
+
+    def test_breaking_only_the_lower_bound_needs_more_than_one_scenario(self):
+        """The case that justifies scenarios existing at all.
+
+        An asymmetric edit to a symmetric limit is invisible to the single
+        positive step this shipped with one iteration ago.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = json.loads(EXAMPLE.read_text())
+            for block in raw["blocks"]["blocks"]:
+                if block["id"] == "sat":
+                    block["params"]["lo"] = -100.0
+            path = Path(tmp) / "asymmetric.json"
+            path.write_text(json.dumps(raw))
+
+            passed, out, _ = run("check", str(path), "--scenario", "step-up")
+            self.assertEqual(passed, 0, "the premise: one scenario cannot see it")
+
+            code, out, _ = run("check", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL  within-actuator-range", out)
+        self.assertIn("step-down", out)
 
     def test_a_broken_requirement_exits_non_zero_and_names_the_sample(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -199,7 +235,7 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAIL  within-actuator-range", out)
         self.assertIn("is false", out)
-        self.assertIn("1/2 check(s) passed", out)
+        self.assertIn("judgement(s) passed", out)
 
     def test_a_passing_check_says_what_the_run_exercised(self):
         """So a check that passes only because nothing approached it shows."""
@@ -242,3 +278,13 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("REQ-LATER is not verified", out)
         self.assertIn("1 requirement(s) unverified", out)
+
+    def test_a_document_with_no_scenarios_fails_rather_than_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = json.loads(EXAMPLE.read_text())
+            raw.pop("scenarios")
+            path = Path(tmp) / "no-scenarios.json"
+            path.write_text(json.dumps(raw))
+            code, _, err = run("check", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("no scenarios", err)
