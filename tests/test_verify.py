@@ -343,3 +343,42 @@ class TestBuildCaching(unittest.TestCase):
         finally:
             for path in made:
                 shutil.rmtree(path, ignore_errors=True)
+
+
+class TestTheReportDoesNotContradictItself(unittest.TestCase):
+    """Found by running on the board rather than by reading the code.
+
+    The boot stage said "the flashed RISC-V image" for every part, two lines
+    under a build stage that said `xtensa-esp32s3-none-elf`. The S3 and S2 are
+    Xtensa; only the C and H parts are RISC-V. An evidence chain that
+    contradicts itself in the same report is the one thing this cannot afford,
+    whatever else is true of it.
+    """
+
+    def test_the_architecture_comes_from_the_target_triple(self):
+        from model_based.device import CHIPS, architecture
+
+        for name, chip in CHIPS.items():
+            with self.subTest(name):
+                expected = "Xtensa" if chip.target.startswith("xtensa") else "RISC-V"
+                self.assertEqual(architecture(chip), expected)
+
+    def test_no_stage_names_an_architecture_the_chip_is_not(self):
+        import json
+        from pathlib import Path
+
+        from model_based.device import architecture
+        from model_based.project import document_from_dict
+        from model_based.verify import verify
+
+        example = (Path(__file__).resolve().parents[1]
+                   / "src/model_based/example-system.json")
+        document = document_from_dict(json.loads(example.read_text()))
+        report = verify(document, build=False)
+        wrong = "RISC-V" if architecture(document.device.chip_spec) == "Xtensa" \
+            else "Xtensa"
+        for stage in report.stages:
+            with self.subTest(stage.name):
+                blob = f"{stage.detail} {stage.evidence}"
+                self.assertNotIn(wrong, blob,
+                                 f"{stage.name} names the wrong architecture")

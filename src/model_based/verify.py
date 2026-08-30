@@ -38,6 +38,7 @@ from typing import Any
 
 from model_based.channels import MessageType
 from model_based.device import (
+    architecture,
     DeviceBinding,
     DeviceRun,
     device_to_dict,
@@ -710,9 +711,10 @@ def verify(
             "running a HOST BUILD of the generated firmware: same app, same "
             "state machine, same wire format, with the UART replaced by a pipe",
             note=(
-                "this is the flashed RISC-V image, on the part"
+                f"this is the flashed {architecture(chip)} image, on the part"
                 if port is not None else
-                "the flashed RISC-V image is verified by digest, not executed here"
+                f"the flashed {architecture(chip)} image is verified by digest, "
+                "not executed here"
             ),
         )
 

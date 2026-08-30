@@ -19,6 +19,7 @@ from pathlib import Path
 
 from model_based import expr
 from model_based.blocks import BlockError
+from model_based.device import architecture
 from model_based.esp32 import firmware_sources
 from model_based.project import (
     document_from_dict,
@@ -343,7 +344,7 @@ def cmd_verify(args) -> int:
         print(
             "The image was built and written and its digest checked, but what ran\n"
             "is a host build of the same generated firmware. Only a board runs the\n"
-            "RISC-V image itself."
+            f"{architecture(document.device.chip_spec)} image itself."
         )
     else:
         print("The image was executed by the part itself.")

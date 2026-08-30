@@ -106,6 +106,22 @@ UNSUPPORTED: dict[int, tuple[str, str]] = {
 }
 
 
+def architecture(chip: "Chip") -> str:
+    """What the part actually executes, from its own target triple.
+
+    Worth deriving rather than writing down: the report said "the flashed
+    RISC-V image" for every chip, two lines under a build stage that said
+    `xtensa-esp32s3-none-elf`. The S3 and S2 are Xtensa; only the C and H
+    parts are RISC-V. A report that contradicts itself is the one thing the
+    evidence chain cannot afford.
+    """
+    if chip.target.startswith("xtensa"):
+        return "Xtensa"
+    if chip.target.startswith("riscv"):
+        return "RISC-V"
+    return chip.target.split("-")[0]
+
+
 def identify_magic(magic: int) -> tuple[str | None, str]:
     """Names the part behind a chip-detect magic value.
 
