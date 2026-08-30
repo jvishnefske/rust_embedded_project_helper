@@ -111,7 +111,13 @@ def generate_machine_rs(machine: StateMachine) -> str:
             + "; ".join(str(f) for f in errors)
         )
 
+    #: Machines that do not nest generate exactly as they did before this
+    #: existed: no parent table, no depth, no path walking. A feature that
+    #: rewrites the output of models which do not use it is not a feature.
+    hierarchical = any(state.parent for state in machine.states)
+
     states = machine.state_names()
+    leaves = machine.leaves()
     events = machine.event_names()
     guards = _guard_table(machine)
     actions = _action_table(machine)
@@ -157,19 +163,21 @@ def generate_machine_rs(machine: StateMachine) -> str:
         "    pub guard: u16,\n    pub action: u16,\n    pub internal: bool,\n}\n"
     )
 
-    # ROWS is grouped by (state, event) so INDEX can be a pair of offsets.
+    # ROWS is grouped by (state, event) so INDEX can be a pair of offsets. In a
+    # nested machine a leaf's list is its own rows followed by the ones it
+    # inherits, innermost first -- that ordering IS the override rule.
     ordered: list[Transition] = []
     index: list[list[tuple[int, int]]] = []
     for state in states:
         row_index: list[tuple[int, int]] = []
         for event in events:
-            rows = machine.rows_for(state, event)
+            rows = machine.rows_for(state, event) if state in leaves else []
             row_index.append((len(ordered), len(rows)))
             ordered.extend(rows)
         index.append(row_index)
 
     body = "".join(
-        f"    Row {{ target: State::{camel(t.target)}, "
+        f"    Row {{ target: State::{camel(machine.initial_leaf(t.target))}, "
         f"guard: {guards[t.guard] if t.guard else 0}, "
         f"action: {actions[tuple(t.actions)] if t.actions else 0}, "
         f"internal: {'true' if t.internal else 'false'} }},\n"
@@ -186,10 +194,47 @@ def generate_machine_rs(machine: StateMachine) -> str:
         f"pub static INDEX: [[(u16, u16); EVENT_COUNT]; STATE_COUNT] = [\n{index_body}];\n"
     )
 
+    if hierarchical:
+        order = {name: i for i, name in enumerate(states)}
+        parents = "".join(
+            f"    {order[s.parent] if s.parent else 'NO_PARENT'}, // {s.name}\n"
+            for s in machine.states
+        )
+        depths = "".join(f"    {machine.depth(s.name)}, // {s.name}\n" for s in machine.states)
+        from_index = "".join(
+            f"            {i} => State::{camel(name)},\n" for i, name in enumerate(states)
+        )
+        max_depth = max(machine.depth(s.name) for s in machine.states) + 1
+        out.append(
+            "/// The enclosing state of each, or `NO_PARENT` at the top.\n"
+            "pub const NO_PARENT: u8 = 0xFF;\n"
+            f"pub static PARENT: [u8; STATE_COUNT] = [\n{parents}];\n\n"
+            f"pub static DEPTH: [u8; STATE_COUNT] = [\n{depths}];\n\n"
+            f"/// The deepest nesting in this machine, so a path fits an array.\n"
+            f"pub const MAX_DEPTH: usize = {max_depth};\n\n"
+            "impl State {\n"
+            "    const fn from_index(index: u8) -> State {\n        match index {\n"
+            f"{from_index}"
+            f"            _ => State::{camel(states[0])},\n        }}\n    }}\n}}\n\n"
+            "/// The innermost state enclosing both, or `NO_PARENT` if they share none.\n"
+            "///\n"
+            "/// This decides how much of a transition is a real exit and entry.\n"
+            "/// Moving between two children of one composite must not run that\n"
+            "/// composite's exit and entry actions, or every internal move would\n"
+            "/// tear down and rebuild the context the nesting exists to hold.\n"
+            "fn common_ancestor(mut left: u8, mut right: u8) -> u8 {\n"
+            "    while left != NO_PARENT && right != NO_PARENT && left != right {\n"
+            "        if DEPTH[left as usize] >= DEPTH[right as usize] {\n"
+            "            left = PARENT[left as usize];\n"
+            "        } else {\n"
+            "            right = PARENT[right as usize];\n        }\n    }\n"
+            "    if left == right { left } else { NO_PARENT }\n}\n"
+        )
+
     fields = "".join(f"    pub {v.name}: f32,\n" for v in machine.variables)
     out.append(f"pub struct {struct} {{\n    state: State,\n{fields}}}\n")
 
-    initial = camel(machine.initial)
+    initial = camel(machine.initial_state() or machine.initial)
     inits = "".join(
         f"            {v.name}: {rust_float(v.initial)},\n" for v in machine.variables
     )
@@ -212,11 +257,78 @@ def generate_machine_rs(machine: StateMachine) -> str:
         for s in machine.states if s.on_exit
     )
 
+    # Construction is inert so that `new` can stay `const`: it places the
+    # machine in its initial state without running anything. A statechart's
+    # initial transition DOES run entry actions, so that is `start`, called
+    # once before the first event.
+    if hierarchical:
+        start_body = (
+            f"        self.enter_from(State::{initial}, NO_PARENT);\n"
+        )
+    else:
+        start_body = f"        self.on_entry(State::{initial});\n"
+    start_method = (
+        "    /// Runs the initial state's entry actions.\n"
+        "    ///\n"
+        "    /// Separate from `new` because `new` is `const` and an entry action\n"
+        "    /// is arbitrary code. Call it once before the first event; skipping\n"
+        "    /// it leaves the machine in its initial state with none of that\n"
+        "    /// state's setup having happened.\n"
+        "    pub fn start(&mut self) {\n"
+        f"{start_body}"
+        "    }\n\n"
+    )
+
+    if hierarchical:
+        transition = (
+            "                let leaving = self.state;\n"
+            "                let ancestor = common_ancestor(leaving as u8, row.target as u8);\n"
+            "                self.exit_to(leaving, ancestor);\n"
+            "                self.action(row.action);\n"
+            "                self.state = row.target;\n"
+            "                self.enter_from(row.target, ancestor);\n"
+            "                return true;"
+        )
+        path_methods = (
+            "\n    /// Runs exit actions from `from` outwards, stopping BELOW the\n"
+            "    /// common ancestor: the enclosing state is not being left.\n"
+            "    fn exit_to(&mut self, from: State, ancestor: u8) {\n"
+            "        let mut node = from as u8;\n"
+            "        while node != ancestor && node != NO_PARENT {\n"
+            "            self.on_exit(State::from_index(node));\n"
+            "            node = PARENT[node as usize];\n        }\n    }\n\n"
+            "    /// Runs entry actions inwards from the common ancestor.\n"
+            "    ///\n"
+            "    /// Collected innermost-first then run in reverse: an enclosing\n"
+            "    /// state must be entered before the state it encloses, whose\n"
+            "    /// entry action may depend on it.\n"
+            "    fn enter_from(&mut self, to: State, ancestor: u8) {\n"
+            "        let mut path = [0u8; MAX_DEPTH];\n"
+            "        let mut depth = 0usize;\n"
+            "        let mut node = to as u8;\n"
+            "        while node != ancestor && node != NO_PARENT && depth < MAX_DEPTH {\n"
+            "            path[depth] = node;\n            depth += 1;\n"
+            "            node = PARENT[node as usize];\n        }\n"
+            "        while depth > 0 {\n            depth -= 1;\n"
+            "            self.on_entry(State::from_index(path[depth]));\n        }\n    }\n"
+        )
+    else:
+        transition = (
+            "                let leaving = self.state;\n"
+            "                self.on_exit(leaving);\n"
+            "                self.action(row.action);\n"
+            "                self.state = row.target;\n"
+            "                self.on_entry(row.target);\n"
+            "                return true;"
+        )
+        path_methods = ""
+
     out.append(
         f"impl {struct} {{\n"
         f"    pub const fn new() -> Self {{\n        Self {{\n"
         f"            state: State::{initial},\n{inits}        }}\n    }}\n\n"
         "    #[inline]\n    pub const fn state(&self) -> State { self.state }\n\n"
+        f"{start_method}"
         "    /// Guard 0 is the unguarded row, so a default costs one comparison.\n"
         "    #[inline]\n    fn guard(&self, id: u16) -> bool {\n        match id {\n"
         "            0 => true,\n"
@@ -244,17 +356,14 @@ def generate_machine_rs(machine: StateMachine) -> str:
         "                    self.action(row.action);\n"
         "                    return true;\n"
         "                }\n"
-        "                let leaving = self.state;\n"
-        "                self.on_exit(leaving);\n"
-        "                self.action(row.action);\n"
-        "                self.state = row.target;\n"
-        "                self.on_entry(row.target);\n"
-        "                return true;\n"
+        f"{transition}\n"
         "            }\n"
         "            i += 1;\n"
         "        }\n"
         "        false\n"
-        "    }\n}\n\n"
+        "    }\n"
+        f"{path_methods}"
+        "}\n\n"
         f"impl Default for {struct} {{\n    fn default() -> Self {{ Self::new() }}\n}}\n"
     )
     return "\n".join(out)

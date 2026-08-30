@@ -6,7 +6,12 @@ rows can never fire, which events a state silently drops. Those are the
 findings that justify writing the machine as rows in the first place.
 """
 
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from model_based.codegen_sm import camel, generate_machine_rs
 from model_based.statemachine import (
@@ -182,3 +187,181 @@ class TestRoundTrip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def nested(**overrides) -> StateMachine:
+    """`active` encloses `closed` and `opening`; `fault` sits outside it."""
+    doc = {
+        "name": "hatch", "initial": "active",
+        "states": [
+            {"name": "active", "initial": "closed",
+             "on_entry": ["armed = 1"], "on_exit": ["armed = 0"]},
+            {"name": "closed", "parent": "active", "on_entry": ["visits = visits + 1"]},
+            {"name": "opening", "parent": "active"},
+            {"name": "fault"},
+        ],
+        "events": [{"name": "go"}, {"name": "fail"}, {"name": "reset"}],
+        "variables": [{"name": "armed"}, {"name": "visits"}],
+        "transitions": [
+            {"state": "closed", "event": "go", "target": "opening"},
+            {"state": "opening", "event": "go", "target": "closed"},
+            {"state": "active", "event": "fail", "target": "fault"},
+            {"state": "fault", "event": "reset", "target": "active"},
+        ],
+    }
+    doc.update(overrides)
+    return machine_from_dict(doc)
+
+
+class TestHierarchy(unittest.TestCase):
+    def test_only_leaves_can_be_occupied(self):
+        self.assertEqual(nested().leaves(), ["closed", "opening", "fault"])
+
+    def test_entering_a_composite_means_entering_its_initial_leaf(self):
+        machine = nested()
+        self.assertEqual(machine.initial_state(), "closed")
+        self.assertEqual(machine.initial_leaf("active"), "closed")
+
+    def test_a_leaf_inherits_its_ancestors_rows(self):
+        """The reason to nest at all: `fail` is declared once, on `active`."""
+        rows = nested().rows_for("closed", "fail")
+        self.assertEqual([(r.state, r.target) for r in rows], [("active", "fault")])
+
+    def test_a_leafs_own_row_is_tried_before_an_inherited_one(self):
+        """Specific beats general -- that ordering IS the override rule."""
+        machine = nested(transitions=[
+            {"state": "active", "event": "go", "target": "fault"},
+            {"state": "closed", "event": "go", "target": "opening"},
+        ])
+        rows = machine.rows_for("closed", "go")
+        self.assertEqual([r.state for r in rows], ["closed", "active"])
+
+    def test_the_common_ancestor_decides_what_is_really_left(self):
+        machine = nested()
+        self.assertEqual(machine.common_ancestor("closed", "opening"), "active")
+        self.assertIsNone(machine.common_ancestor("closed", "fault"))
+
+    def test_reachability_follows_inherited_rows_and_composite_targets(self):
+        """Both are ways a leaf is reached that a flat reading cannot see."""
+        self.assertEqual(reachable(nested()), {"closed", "opening", "fault"})
+
+    def test_an_unknown_parent_is_reported(self):
+        machine = nested(states=[{"name": "closed", "parent": "ghost"}])
+        self.assertIn("unknown-parent", codes(validate_machine(machine)))
+
+    def test_a_composite_pointing_at_a_stranger_as_its_initial(self):
+        machine = nested(states=[
+            {"name": "active", "initial": "fault"},
+            {"name": "closed", "parent": "active"},
+            {"name": "fault"},
+        ])
+        self.assertIn("unknown-initial-substate", codes(validate_machine(machine)))
+
+    def test_an_override_is_not_reported_as_dead_code(self):
+        """A leaf's unguarded row shadows an inherited one on purpose. Grouping
+        by the state a row is DECLARED on is what keeps that from looking like
+        an unreachable row."""
+        machine = nested(transitions=[
+            {"state": "active", "event": "go", "target": "fault"},
+            {"state": "closed", "event": "go", "target": "opening"},
+        ])
+        self.assertNotIn("unreachable-row", codes(validate_machine(machine)))
+
+    def test_a_flat_machine_generates_no_hierarchy_machinery(self):
+        """Machines that do not nest must generate exactly as before."""
+        source = generate_machine_rs(door())
+        for absent in ("PARENT", "MAX_DEPTH", "exit_to", "common_ancestor"):
+            self.assertNotIn(absent, source)
+
+    def test_a_nested_machine_carries_a_parent_table(self):
+        source = generate_machine_rs(nested())
+        self.assertIn("pub static PARENT: [u8; STATE_COUNT]", source)
+        self.assertIn("fn common_ancestor(", source)
+        self.assertIn("self.exit_to(leaving, ancestor);", source)
+
+    def test_a_row_targeting_a_composite_resolves_to_a_leaf(self):
+        """`fault --reset--> active` must land in `closed`, not in `active`,
+        which is a state the machine is never in."""
+        source = generate_machine_rs(nested())
+        rows = [line for line in source.splitlines() if "Row {" in line and "target:" in line]
+        self.assertTrue(any("State::Closed" in row for row in rows))
+        self.assertFalse(any("target: State::Active" in row for row in rows))
+
+
+CARGO = os.environ.get("CARGO") or shutil.which("cargo")
+
+#: Written by the suite and run by rustc. Entry and exit ORDER is the thing a
+#: hierarchical machine gets wrong silently: a generator that leaves the parent
+#: on a sibling move, or enters the leaf before the state enclosing it, still
+#: compiles and still transitions.
+HIERARCHY_HARNESS = """use nested::hatch::{Event, Hatch, State};
+
+#[test]
+fn start_runs_the_whole_initial_entry_chain() {
+    let mut m = Hatch::new();
+    assert_eq!(m.state(), State::Closed, "entering `active` enters its initial leaf");
+    assert_eq!(m.armed, 0.0, "construction is inert: `new` is const");
+    m.start();
+    assert_eq!(m.armed, 1.0, "outermost entry ran");
+    assert_eq!(m.visits, 1.0, "then the leaf's");
+}
+
+#[test]
+fn a_sibling_move_keeps_the_enclosing_context() {
+    let mut m = Hatch::new();
+    m.start();
+    m.visits = 0.0;
+    assert!(m.dispatch(Event::Go));
+    assert_eq!(m.state(), State::Opening);
+    assert_eq!(m.armed, 1.0, "active must NOT be exited when moving within it");
+    assert!(m.dispatch(Event::Go));
+    assert_eq!(m.state(), State::Closed);
+    assert_eq!(m.visits, 1.0, "closed's entry ran again on re-entry");
+    assert_eq!(m.armed, 1.0, "still inside active throughout");
+}
+
+#[test]
+fn leaving_the_parent_runs_its_exit_action() {
+    let mut m = Hatch::new();
+    m.start();
+    // `fail` is declared on `active` and inherited by `closed`.
+    assert!(m.dispatch(Event::Fail), "the inherited row fired");
+    assert_eq!(m.state(), State::Fault);
+    assert_eq!(m.armed, 0.0, "active's exit action ran on the way out");
+}
+
+#[test]
+fn re_entering_the_parent_runs_outermost_entry_first() {
+    let mut m = Hatch::new();
+    m.start();
+    m.dispatch(Event::Fail);
+    assert_eq!(m.state(), State::Fault);
+    m.armed = 0.0;
+    m.visits = 0.0;
+    // `fault --reset--> active` must land in active's initial leaf, with
+    // active's entry running before closed's.
+    assert!(m.dispatch(Event::Reset));
+    assert_eq!(m.state(), State::Closed, "a composite target resolves to its leaf");
+    assert_eq!(m.armed, 1.0, "the enclosing state was entered");
+    assert_eq!(m.visits, 1.0, "and then the leaf was");
+}
+"""
+
+
+@unittest.skipIf(CARGO is None, "cargo not on PATH")
+class TestGeneratedHierarchyBehaves(unittest.TestCase):
+    def test_entry_and_exit_run_in_the_right_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "tests").mkdir()
+            (root / "src" / "hatch.rs").write_text(generate_machine_rs(nested()), encoding="utf-8")
+            (root / "src" / "lib.rs").write_text(
+                "#![allow(dead_code)]\npub mod hatch;\n", encoding="utf-8")
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "nested"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8")
+            (root / "tests" / "hierarchy.rs").write_text(HIERARCHY_HARNESS, encoding="utf-8")
+            proc = subprocess.run([CARGO, "test", "--offline"], cwd=root,
+                                  capture_output=True, text=True, timeout=300)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

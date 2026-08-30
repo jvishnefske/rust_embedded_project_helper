@@ -87,6 +87,14 @@ class State:
     name: str
     on_entry: tuple[str, ...] = ()
     on_exit: tuple[str, ...] = ()
+    #: The enclosing state, if any. A state with children is COMPOSITE: the
+    #: machine is never "in" it alone, it is in one of its leaves, and a
+    #: transition declared on it applies to every leaf beneath.
+    parent: str | None = None
+    #: Which child to enter when this composite is entered directly. Defaults
+    #: to the first child declared, which is the convention every statechart
+    #: notation uses and the one people expect.
+    initial: str | None = None
     doc: str = ""
 
     def __post_init__(self) -> None:
@@ -137,6 +145,77 @@ class StateMachine:
     def state_names(self) -> list[str]:
         return [s.name for s in self.states]
 
+    # -- hierarchy ------------------------------------------------------
+    #
+    # A flat machine is the special case where nothing declares a parent, and
+    # every method below collapses to what it did before: `leaves()` is every
+    # state, `ancestors()` is empty, and an inherited row is just a row.
+
+    def by_name(self) -> dict[str, State]:
+        return {s.name: s for s in self.states}
+
+    def children(self, name: str) -> list[str]:
+        return [s.name for s in self.states if s.parent == name]
+
+    def is_composite(self, name: str) -> bool:
+        return bool(self.children(name))
+
+    def leaves(self) -> list[str]:
+        """The states the machine can actually be IN, in declaration order."""
+        return [s.name for s in self.states if not self.is_composite(s.name)]
+
+    def ancestors(self, name: str) -> list[str]:
+        """Enclosing states, innermost first. Empty for a top-level state."""
+        states = self.by_name()
+        out: list[str] = []
+        seen = {name}
+        current = states[name].parent if name in states else None
+        while current is not None and current in states and current not in seen:
+            out.append(current)
+            seen.add(current)
+            current = states[current].parent
+        return out
+
+    def path(self, name: str) -> list[str]:
+        """Outermost to innermost, ending at ``name``."""
+        return [*reversed(self.ancestors(name)), name]
+
+    def depth(self, name: str) -> int:
+        return len(self.ancestors(name))
+
+    def common_ancestor(self, left: str, right: str) -> str | None:
+        """The innermost state enclosing both, or None if they share no parent.
+
+        This is what decides how much of a transition is a real exit and entry:
+        moving between two children of one composite must not run that
+        composite's exit and entry actions, or every internal move would tear
+        down and rebuild the enclosing context.
+        """
+        enclosing = set(self.ancestors(left)) | {left}
+        for candidate in [right, *self.ancestors(right)]:
+            if candidate in enclosing:
+                return candidate
+        return None
+
+    def initial_leaf(self, name: str) -> str:
+        """Entering a composite means entering one of its leaves."""
+        states = self.by_name()
+        current = name
+        seen = {name}
+        while self.is_composite(current):
+            declared = states[current].initial
+            children = self.children(current)
+            nxt = declared if declared in children else (children[0] if children else None)
+            if nxt is None or nxt in seen:
+                return current
+            seen.add(nxt)
+            current = nxt
+        return current
+
+    def initial_state(self) -> str:
+        """The leaf the machine starts in."""
+        return self.initial_leaf(self.initial) if self.initial else ""
+
     def event_names(self) -> list[str]:
         return [e.name for e in self.events]
 
@@ -144,8 +223,21 @@ class StateMachine:
         return [v.name for v in self.variables]
 
     def rows_for(self, state: str, event: str) -> list[Transition]:
-        """The rows tried for one (state, event), in declaration order."""
-        return [t for t in self.transitions if t.state == state and t.event == event]
+        """The rows tried for one (state, event), most specific first.
+
+        A leaf inherits every transition declared on a state enclosing it, and
+        its own rows are tried before those. That ordering IS the override
+        rule: a substate handling an event shadows the general case, and an
+        event it does not handle falls through to the enclosing state, which is
+        the whole reason to nest states at all.
+        """
+        out = [t for t in self.transitions if t.state == state and t.event == event]
+        for ancestor in self.ancestors(state):
+            out += [
+                t for t in self.transitions
+                if t.state == ancestor and t.event == event
+            ]
+        return out
 
     def table(self) -> dict[tuple[str, str], list[Transition]]:
         """The dense table: every (state, event) pair, including the empty ones.
@@ -155,28 +247,36 @@ class StateMachine:
         them.
         """
         return {
-            (s.name, e.name): self.rows_for(s.name, e.name)
-            for s in self.states
+            (leaf, e.name): self.rows_for(leaf, e.name)
+            for leaf in self.leaves()
             for e in self.events
         }
 
 
 def reachable(machine: StateMachine) -> set[str]:
-    """States reachable from ``initial`` by any sequence of transitions.
+    """Leaf states reachable from the initial one by any sequence of rows.
 
     Guards are ignored -- a guard that is never true is a different finding,
     and one this cannot decide without evaluating arbitrary arithmetic.
+
+    Hierarchy enters twice over: a row declared on a composite is reachable
+    from every leaf beneath it, and a row TARGETING a composite arrives at that
+    composite's initial leaf. Ignoring either reports states as unreachable
+    that plainly are.
     """
     if machine.initial not in machine.state_names():
         return set()
-    seen = {machine.initial}
-    frontier = [machine.initial]
+    start = machine.initial_state()
+    seen = {start}
+    frontier = [start]
     while frontier:
         current = frontier.pop()
-        for t in machine.transitions:
-            if t.state == current and t.target not in seen:
-                seen.add(t.target)
-                frontier.append(t.target)
+        for event in machine.event_names():
+            for row in machine.rows_for(current, event):
+                target = machine.initial_leaf(row.target)
+                if target not in seen:
+                    seen.add(target)
+                    frontier.append(target)
     return seen
 
 
@@ -246,8 +346,42 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
                     _check_action(action, f"{state.name}.{phase}", variables)
                 )
 
+    # --- Hierarchy -----------------------------------------------------
+    known = set(states)
+    for state in machine.states:
+        if state.parent is not None and state.parent not in known:
+            findings.append(Finding(
+                "ERROR", "unknown-parent", state.name,
+                f"is nested inside {state.parent!r}, which is not declared",
+            ))
+        elif state.parent is not None and state.name in machine.ancestors(state.name):
+            findings.append(Finding(
+                "ERROR", "parent-cycle", state.name,
+                "encloses itself, directly or through its ancestors",
+            ))
+        if state.initial is not None:
+            if not machine.is_composite(state.name):
+                findings.append(Finding(
+                    "WARNING", "initial-on-leaf", state.name,
+                    f"names {state.initial!r} as its initial substate but has no "
+                    "substates",
+                ))
+            elif state.initial not in machine.children(state.name):
+                findings.append(Finding(
+                    "ERROR", "unknown-initial-substate", state.name,
+                    f"names {state.initial!r} as its initial substate, but its "
+                    f"children are {', '.join(machine.children(state.name))}",
+                ))
+
     # --- Row order: an unguarded row is a default, so nothing follows it ---
-    for (state, event), rows in sorted(machine.table().items()):
+    #
+    # Grouped by the state a row is DECLARED on, not by the leaf that inherits
+    # it. A leaf's own unguarded row shadowing one inherited from its parent is
+    # the override rule working, not dead code.
+    declared_cells: dict[tuple[str, str], list[Transition]] = {}
+    for row in machine.transitions:
+        declared_cells.setdefault((row.state, row.event), []).append(row)
+    for (state, event), rows in sorted(declared_cells.items()):
         subject = f"{state}/{event}"
         for position, row in enumerate(rows[:-1]):
             if not row.guard:
@@ -276,16 +410,22 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
 
     # --- Coverage ---------------------------------------------------------
     live = reachable(machine)
+    leaves = set(machine.leaves())
     for state in machine.states:
+        if state.name not in leaves:
+            continue   # a composite is never occupied; its leaves are
         if machine.initial in states and state.name not in live:
             findings.append(Finding(
                 "WARNING", "unreachable-state", state.name,
                 f"no sequence of transitions reaches it from {machine.initial!r}",
             ))
-        if not any(t.state == state.name for t in machine.transitions):
+        if not any(
+            machine.rows_for(state.name, event.name) for event in machine.events
+        ):
             findings.append(Finding(
                 "WARNING", "terminal-state", state.name,
-                "no transition leaves it; the machine stops here",
+                "no transition leaves it, inherited ones included; the machine "
+                "stops here",
             ))
     for event in machine.events:
         handled = [t.state for t in machine.transitions if t.event == event.name]
@@ -295,8 +435,11 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
                 "no state handles it, so raising it does nothing",
             ))
         else:
-            ignored = [s for s in states if s not in handled and s in live]
-            if ignored and len(ignored) < len(states):
+            ignored = [
+                leaf for leaf in machine.leaves()
+                if leaf in live and not machine.rows_for(leaf, event.name)
+            ]
+            if ignored and len(ignored) < len(machine.leaves()):
                 findings.append(Finding(
                     "WARNING", "partially-handled-event", event.name,
                     f"ignored in {', '.join(sorted(ignored))}",
@@ -377,6 +520,8 @@ def machine_from_dict(doc: dict[str, Any]) -> StateMachine:
                 name=s["name"] if isinstance(s, dict) else s,
                 on_entry=tuple(s.get("on_entry", [])) if isinstance(s, dict) else (),
                 on_exit=tuple(s.get("on_exit", [])) if isinstance(s, dict) else (),
+                parent=s.get("parent") if isinstance(s, dict) else None,
+                initial=s.get("initial") if isinstance(s, dict) else None,
                 doc=s.get("doc", "") if isinstance(s, dict) else "",
             )
             for s in doc.get("states", [])
@@ -411,7 +556,10 @@ def machine_to_dict(machine: StateMachine) -> dict[str, Any]:
         "initial": machine.initial,
         "states": [
             {"name": s.name, "on_entry": list(s.on_entry),
-             "on_exit": list(s.on_exit), "doc": s.doc}
+             "on_exit": list(s.on_exit),
+             **({"parent": s.parent} if s.parent else {}),
+             **({"initial": s.initial} if s.initial else {}),
+             "doc": s.doc}
             for s in machine.states
         ],
         "events": [{"name": e.name, "doc": e.doc} for e in machine.events],
