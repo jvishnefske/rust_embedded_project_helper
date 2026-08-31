@@ -1802,3 +1802,70 @@ scenario does not exercise.
 - I wrote this model myself, so it is a model shaped by what I know the tool
   can do. The bugs a stranger's model would find are the ones I cannot
   generate.
+
+## Iteration 35 — the panel only says things that are wrong
+
+**The change.** The worked example — the first screen anybody sees — shipped
+with five warnings, and all five were on decisions it got right. Now every
+document this project ships validates silently, and a test keeps it that way.
+
+**Why this, against who the user is.** Somebody evaluating a modelling tool
+judges its static analysis in the first five minutes, by whether they agree
+with it. Four of these warnings said an event was "ignored in fault, open,
+opening" — you do not reopen a hatch that is already open. One said a cell had
+no default row when its guards were `pos < 1` and `pos >= 1`. A person who
+reads those learns, correctly, that the panel is noise, and stops reading it.
+What that costs is not the noise; it is the errors skipped along with it. The
+findings panel is the whole argument for using a tool rather than writing the
+firmware by hand, and it was arguing against itself on the front page.
+
+**The rule was not applied to its own definition.** `findings.py` says in as
+many words: ERROR means a claim in the model is false; WARNING means the model
+is coherent but INCOMPLETE. A machine that deliberately ignores an event is
+complete. The contract was written and then not held to, which is the same
+shape as iteration 32's finding — a decision made in a docstring and never
+enforced anywhere.
+
+**What replaced each.**
+- `no-default-row` now proves the question is worth asking: two complementary
+  guards mean the set is total. The proof is syntactic and one-sided on
+  purpose — it may miss an exhaustive set, and may never claim one that is
+  not, because a suppression that is wrong is worse than the warning was.
+- `partially-handled-event` is deleted. The editor already had a better answer
+  to it, which is the thing I would not have predicted: the transition matrix
+  shows every state against every event, and a silence reads as a silence
+  rather than as a mistake. The warning was duplicating a view that already
+  existed and presenting it worse.
+
+**What that turned up.** The matrix filtered rows on the declared state alone,
+while the runtime's `rows_for` walks the enclosing states. So in a hierarchical
+machine — the feature added in iteration 30 — a child showed an empty cell and
+a `+ handle` button for an event its parent handles: telling somebody an event
+is ignored where the machine follows it, and inviting a row that silently
+shadows one they could not see. Two implementations of one rule, and only one
+had met a hierarchy. It now marks inherited rows and offers `+ override`.
+
+**What I want falsified by a real user.**
+- I deleted a warning rather than narrowing it. If somebody's real bug is "I
+  forgot to handle `estop` in this one state", nothing now says so, and
+  `terminal-state` only catches it when the state has no exit at all. I think
+  that is unknowable without intent, and I might be wrong.
+- The exhaustiveness proof handles one complementary pair. Real guards are
+  `mode == 1`, `mode == 2`, `mode == 3` with an implicit else, and a range
+  split on three branches; none of those is proven, so those warnings remain.
+- I have never seen this panel on a model I did not write. The false-positive
+  rate I fixed is the one my own examples exposed.
+- `coverage()` is not in the CLI. A reviewer in a pipeline cannot see the
+  matrix, only the editor can, and the matrix is exactly what a state-machine
+  review is.
+
+**What cleaning it up cost, which is the part I did not expect.** Nine tests
+failed -- in the generator, the CLI, the service, the grouping module and the
+browser -- because they used "the shipped example has warnings" as a stand-in
+for "warnings behave like this". The example's untidiness had become
+load-bearing, which means nobody could have cleaned it up without this turning
+red, which is most of why it stayed untidy. They each have their own
+deliberately incomplete model now: the example plus a state nothing reaches,
+which is the smallest true "under design". A test about how findings are
+DISPLAYED should never have had an opinion about whether the flagship model is
+correct.

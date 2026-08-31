@@ -1103,17 +1103,57 @@ class TestTheEditorInABrowser(unittest.TestCase):
         self.assertEqual(self.errors, [])
         page.close()
 
-    def test_a_group_opens_to_show_where(self):
-        page = self.browser.new_page(viewport={"width": 1300, "height": 900})
+    def open_with_findings(self, width=1300):
+        """A model still under design: two states nothing reaches, one of them
+        with no way out either.
+
+        The shipped example validates silently now, which is the point of it
+        being the first thing anybody sees -- so a test about how findings are
+        DISPLAYED has to bring its own, rather than depending on the example
+        being untidy and quietly preventing anyone from tidying it.
+        """
+        page = self.browser.new_page(viewport={"width": width, "height": 900})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
         page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.wait_for_selector(".diagram svg", timeout=15_000)
+        page.evaluate("""() => {
+            const machine = state.doc.machines[0];
+            machine.states.push({name: "orphan_a"}, {name: "orphan_b"});
+            machine.transitions.push(
+                {state: "orphan_a", event: "tick", target: "orphan_a"});
+            touch({rerender: true});
+        }""")
         page.wait_for_selector("#findings .finding", timeout=15_000)
         page.wait_for_timeout(500)
-        group = page.locator("#findings .finding:has-text('partially-handled-event')")
+        return page
+
+    def test_a_group_opens_to_show_where(self):
+        page = self.open_with_findings()
+        group = page.locator("#findings .finding:has-text('unreachable-state')")
         before = page.eval_on_selector_all("#findings .finding.sub", "n => n.length")
         group.click()
         page.wait_for_timeout(300)
         after = page.eval_on_selector_all("#findings .finding.sub", "n => n.length")
         self.assertGreater(after, before, "opening a group showed nothing")
+        page.close()
+
+    def test_the_example_arrives_with_nothing_to_complain_about(self):
+        """The first screen of the first visit.
+
+        Five warnings used to sit under it, every one of them on a decision
+        the example got right. A panel whose advice is wrong five times out of
+        five teaches somebody to skip it, and what that costs is the errors
+        they skip with it.
+        """
+        page = self.open_blocks()
+        page.wait_for_timeout(800)
+        self.assertEqual(
+            [], page.evaluate("() => (state.groups || []).map(g => g.code)"))
+        bar = page.inner_text("#findingsbar")
+        self.assertIn("0 errors, 0 warnings", bar)
+        self.assertIn("nothing to report", bar)
+        self.assertEqual(self.errors, [])
         page.close()
 
     def test_a_first_visit_lands_on_what_is_worth_switching_for(self):
@@ -1156,13 +1196,10 @@ class TestTheEditorInABrowser(unittest.TestCase):
     def test_a_single_finding_does_not_print_its_subject_twice(self):
         """The header already names it; the row underneath was a line of
         nothing, and on a real model there are many of them."""
-        page = self.browser.new_page()
-        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
-        page.wait_for_selector("#findings .finding", timeout=15_000)
-        page.wait_for_timeout(600)
+        page = self.open_with_findings()
         singles = page.evaluate("""() => (state.groups || [])
             .filter(g => g.count === 1).length""")
-        self.assertGreater(singles, 0, "the example should have a lone finding")
+        self.assertGreater(singles, 0, "the premise: there is a lone finding")
         self.assertEqual(
             page.eval_on_selector_all("#findings .finding.sub", "n => n.length"), 0,
             "nothing should be expanded before anyone clicks")
@@ -1644,6 +1681,63 @@ class TestTheEditorInABrowser(unittest.TestCase):
 
         states = page.evaluate("() => state.doc.machines[0].states")
         self.assertEqual(states[0]["parent"], options[1])
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_the_matrix_shows_an_event_a_parent_handles_for_it(self):
+        """Two implementations of one rule, and only one had met a hierarchy.
+
+        `rows_for` on the Python side walks the enclosing states; the browser
+        matrix filtered on the declared state alone. So a child inside a state
+        that handles `stop` showed an empty cell and a "+ handle" button --
+        telling somebody an event is ignored where the machine follows it, and
+        inviting them to add a row that silently shadows one they could not
+        see.
+        """
+        page = self.browser.new_page(viewport={"width": 1400, "height": 1000})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.evaluate("""() => {
+            state.doc = {name: "h", equations: [], machines: [{
+                name: "m", initial: "run",
+                states: [{name: "run", initial: "fast"},
+                         {name: "fast", parent: "run"},
+                         {name: "slow", parent: "run"}],
+                events: [{name: "stop"}, {name: "boost"}],
+                transitions: [
+                    {state: "run", event: "stop", target: "slow"},
+                    {state: "fast", event: "boost", target: "fast"}],
+                variables: [], inputs: []}]};
+            showTab("machines");
+            render();
+        }""")
+        page.wait_for_selector(".matrix table", timeout=15_000)
+
+        cells = page.evaluate("""() => {
+            const table = document.querySelector('.matrix table');
+            const events = [...table.querySelectorAll('thead th')]
+                .slice(1).map(th => th.textContent);
+            const out = {};
+            for (const tr of table.querySelectorAll('tbody tr')) {
+                const name = tr.querySelector('th').textContent;
+                out[name] = {};
+                [...tr.querySelectorAll('td')].forEach((td, i) => {
+                    out[name][events[i]] = td.innerText.replace(/\\s+/g, ' ').trim();
+                });
+            }
+            return out;
+        }""")
+        # `slow` never declares `stop`; it inherits it, and the cell says so.
+        self.assertIn("\u21b3", cells["slow"]["stop"], cells["slow"])
+        self.assertIn("slow", cells["slow"]["stop"])
+        self.assertIn("from run", cells["slow"]["stop"])
+        # Adding a row here shadows the inherited one, and the button says so.
+        self.assertIn("+ override", cells["slow"]["stop"])
+        # An event genuinely nobody handles for `slow` still reads as a hole.
+        self.assertEqual("+ handle", cells["slow"]["boost"])
+        # And a row a state declares itself is not marked inherited.
+        self.assertNotIn("\u21b3", cells["fast"]["boost"])
         self.assertEqual(self.errors, [])
         page.close()
 

@@ -171,6 +171,30 @@ class StateMachine:
     def is_composite(self, name: str) -> bool:
         return bool(self.children(name))
 
+    def coverage(self) -> list[tuple[str, dict[str, str]]]:
+        """What every event does in every state: the classic transition table.
+
+        One row per leaf state, one column per event, and the cell says where
+        the machine goes -- a target, `internal` for a row that acts without
+        moving, or the empty string for silence. Rows a state inherits from an
+        enclosing one count as handled, because at run time they are.
+        """
+        events = [e.name for e in self.events]
+        table: list[tuple[str, dict[str, str]]] = []
+        for leaf in self.leaves():
+            row: dict[str, str] = {}
+            for event in events:
+                rows = self.rows_for(leaf, event)
+                if not rows:
+                    row[event] = ""
+                    continue
+                targets = [r.target or "internal" for r in rows]
+                # Several guarded rows may lead several ways; a reviewer
+                # wants all of them, in the order they are tried.
+                row[event] = " / ".join(dict.fromkeys(targets))
+            table.append((leaf, row))
+        return table
+
     def leaves(self) -> list[str]:
         """The states the machine can actually be IN, in declaration order."""
         return [s.name for s in self.states if not self.is_composite(s.name)]
@@ -334,6 +358,45 @@ def reachable(machine: StateMachine) -> set[str]:
     return seen
 
 
+#: Comparisons that partition the line between them: whatever the operands
+#: are, exactly one of the pair holds. `==`/`!=` is the discrete case.
+_COMPLEMENT = {"<": ">=", ">=": "<", ">": "<=", "<=": ">",
+               "==": "!=", "!=": "=="}
+
+
+def _complementary(a, b) -> bool:
+    """True when `a` and `b` cannot both be false.
+
+    Syntactic and deliberately narrow. It exists to answer one question --
+    "did the author forget the else?" -- soundly enough that a NO is never
+    wrong. `pos < 1` beside `pos >= 1` is a total split and reporting a
+    missing default there is not advice, it is an error in the tool.
+    """
+    if isinstance(a, expr.Unary) and a.op == "!":
+        return a.operand == b
+    if isinstance(b, expr.Unary) and b.op == "!":
+        return b.operand == a
+    return (isinstance(a, expr.Binary) and isinstance(b, expr.Binary)
+            and _COMPLEMENT.get(a.op) == b.op
+            and a.left == b.left and a.right == b.right)
+
+
+def exhaustive(guards: list[str]) -> bool:
+    """Whether some pair of these guards covers every case between them.
+
+    A fully guarded row set is only suspicious when the guards might all be
+    false at once. Two complementary ones mean they cannot be, so there is
+    nothing missing and nothing to say. Anything this cannot prove is treated
+    as not proven, which keeps the finding.
+    """
+    try:
+        parsed = [expr.parse(g) for g in guards]
+    except expr.ExprError:
+        return False
+    return any(_complementary(a, b)
+               for i, a in enumerate(parsed) for b in parsed[i + 1:])
+
+
 def validate_machine(machine: StateMachine) -> list[Finding]:
     """Every check the table makes answerable by inspection."""
     findings: list[Finding] = []
@@ -457,7 +520,8 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
                     f"{len(rows) - position - 1} row(s) after it can never fire",
                 ))
                 break
-        if rows and all(r.guard for r in rows):
+        if rows and all(r.guard for r in rows) and not exhaustive(
+                [r.guard for r in rows if r.guard]):
             findings.append(Finding(
                 "WARNING", "no-default-row", subject,
                 f"every row is guarded, so the event is silently dropped when "
@@ -500,16 +564,14 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
                 "WARNING", "unhandled-event", event.name,
                 "no state handles it, so raising it does nothing",
             ))
-        else:
-            ignored = [
-                leaf for leaf in machine.leaves()
-                if leaf in live and not machine.rows_for(leaf, event.name)
-            ]
-            if ignored and len(ignored) < len(machine.leaves()):
-                findings.append(Finding(
-                    "WARNING", "partially-handled-event", event.name,
-                    f"ignored in {', '.join(sorted(ignored))}",
-                ))
+        # An event handled in some states and not others is not a defect: it
+        # is what a state machine IS. Warning about it fired four times on
+        # this project's own worked example, every one of them on a correct
+        # decision -- you do not reopen an open hatch -- and a panel whose
+        # advice is wrong four times out of five is a panel nobody reads,
+        # which costs the findings that ARE right. The information is real,
+        # so it became `coverage()` and a table, where a reviewer can see the
+        # holes and decide, instead of being told they are mistakes.
 
     written = {
         parse_action(a).target

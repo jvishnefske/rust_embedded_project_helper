@@ -23,15 +23,22 @@ def run(*argv) -> tuple[int, str, str]:
 
 
 class TestValidate(unittest.TestCase):
-    def test_the_example_passes_and_still_reports_its_warnings(self):
+    def test_the_example_passes_with_nothing_to_report(self):
         code, out, _ = run("validate", str(EXAMPLE))
         self.assertEqual(code, 0)
-        self.assertIn("0 error(s)", out)
-        self.assertIn("WARNING", out)
+        self.assertIn("0 error(s), 0 warning(s)", out)
+        self.assertNotIn("WARNING", out)
 
     def test_strict_makes_warnings_fail_the_gate(self):
-        code, _, _ = run("validate", str(EXAMPLE), "--strict")
-        self.assertEqual(code, 1)
+        document = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        document["machines"][0]["states"].append({"name": "orphan"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "doc.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            lenient, out, _ = run("validate", str(path))
+            strict, _, _ = run("validate", str(path), "--strict")
+        self.assertEqual(lenient, 0, out)
+        self.assertEqual(strict, 1)
 
     def test_an_error_fails_without_strict(self):
         document = json.loads(EXAMPLE.read_text(encoding="utf-8"))

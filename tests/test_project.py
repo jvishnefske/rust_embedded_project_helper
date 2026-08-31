@@ -29,6 +29,19 @@ def example() -> SystemDocument:
     return document_from_dict(json.loads(EXAMPLE.read_text(encoding="utf-8")))
 
 
+def incomplete() -> SystemDocument:
+    """The example, plus a state nothing reaches.
+
+    A model under design normally has warnings, and this is the smallest true
+    one. Borrowing the shipped example's own warnings for that -- as this used
+    to -- coupled tests of the generator to whether the example happened to be
+    tidy, and quietly meant nobody could clean it up.
+    """
+    raw = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    raw["machines"][0]["states"].append({"name": "orphan"})
+    return document_from_dict(raw)
+
+
 def codes(findings) -> list[str]:
     return [f.code for f in findings]
 
@@ -158,9 +171,15 @@ class TestGeneration(unittest.TestCase):
     def test_warnings_do_not_block_generation(self):
         """A model under design normally has warnings; blocking on them would
         make the generator something people stop running."""
-        document = example()
-        self.assertTrue(any(f.severity == "WARNING" for f in validate_document(document)))
+        document = incomplete()
+        self.assertTrue(any(f.severity == "WARNING"
+                            for f in validate_document(document)))
         self.assertIn("src/lib.rs", generate_sources(document))
+
+    def test_the_shipped_example_has_nothing_to_warn_about(self):
+        """The other half of the same claim: warnings do not block, and the
+        model this project shows people first does not have any."""
+        self.assertEqual([], validate_document(example()))
 
     def test_output_is_deterministic(self):
         self.assertEqual(generate_sources(example()), generate_sources(example()))

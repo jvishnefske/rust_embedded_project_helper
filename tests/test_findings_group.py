@@ -34,6 +34,17 @@ def sparse_machine(states=20, events=10):
                 if j % 2:
                     row["guard"] = f"count < {j + 1}.0"
                 transitions.append(row)
+                # A few cells with rows stranded behind an unguarded one. Real
+                # machines accumulate these, and they are the case that must
+                # NOT collapse: how many rows are dead differs per cell, so a
+                # group with one shared message would be lying about most of
+                # them.
+                if not row.get("guard") and i % 7 == 0:
+                    for extra in range(1 + (i // 7) % 2):
+                        transitions.append({
+                            "state": f"s{i}", "event": f"e{j}",
+                            "target": f"s{(i + extra) % states}",
+                            "guard": f"count > {extra}.0"})
     return machine_from_dict({
         "name": "big", "initial": "s0",
         "states": [{"name": f"s{i}"} for i in range(states)],
@@ -69,7 +80,7 @@ class TestGrouping(unittest.TestCase):
     def test_a_message_that_differs_per_subject_is_not_collapsed(self):
         """Which event is ignored where is the part worth reading."""
         by_code = {g.code: g for g in group_findings(self.findings)}
-        self.assertIsNone(by_code["partially-handled-event"].shared_message)
+        self.assertIsNone(by_code["unreachable-row"].shared_message)
 
     def test_grouping_keeps_errors_first(self):
         mixed = [
@@ -99,7 +110,11 @@ class TestTheCommandLineReport(unittest.TestCase):
     def test_a_flat_report_would_be_one_line_per_finding(self):
         findings = validate_machine(sparse_machine())
         text, errors, warnings = self.report(findings)
-        self.assertEqual((errors, warnings), (0, len(findings)))
+        # The tally counts findings, not groups: grouping is presentation, and
+        # a report that said "3" here would be hiding forty-four of them.
+        self.assertEqual(errors + warnings, len(findings))
+        self.assertEqual(errors,
+                         sum(1 for f in findings if f.severity == "ERROR"))
         self.assertLess(len(text.splitlines()), len(findings) // 2,
                         "grouping did not shorten the report")
 

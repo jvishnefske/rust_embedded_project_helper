@@ -65,8 +65,22 @@ class TestRowOrder(unittest.TestCase):
         findings = validate_machine(machine)
         self.assertIn("unreachable-row", codes(findings))
 
-    def test_an_all_guarded_cell_can_drop_the_event(self):
-        self.assertIn("no-default-row", codes(validate_machine(door())))
+    def test_guards_that_split_the_line_are_not_a_missing_default(self):
+        """`pos < 1` beside `pos >= 1` leaves no case uncovered, so asking
+        whether the author forgot the else is not advice: it is wrong."""
+        self.assertNotIn("no-default-row", codes(validate_machine(door())))
+
+    def test_an_all_guarded_cell_that_really_can_drop_the_event(self):
+        """Change one bound and the cell has a hole in it again."""
+        machine = door(transitions=[
+            {"state": "closed", "event": "cmd_open", "target": "opening"},
+            {"state": "opening", "event": "tick", "target": "opening",
+             "guard": "pos < 1"},
+            {"state": "opening", "event": "tick", "target": "open",
+             "guard": "pos >= 2"},
+            {"state": "open", "event": "cmd_open", "target": "open"},
+        ])
+        self.assertIn("no-default-row", codes(validate_machine(machine)))
 
     def test_a_repeated_guard_shadows(self):
         machine = door(transitions=[

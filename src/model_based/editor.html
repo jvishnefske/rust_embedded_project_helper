@@ -214,6 +214,7 @@ h2 button.fold { background: none; border: 0; color: var(--muted); cursor: point
 h2 .foldtitle { cursor: pointer; }
 h2 .count { color: var(--muted); font-weight: 400; font-size: 12px;
   margin-left: 8px; letter-spacing: 0; text-transform: none; }
+.matrix .row.inherited { opacity: .65; font-style: italic; }
 .diagram { overflow: auto; max-height: 60vh; background: var(--sunken);
            border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
 .diagram svg { display: block; }
@@ -483,7 +484,8 @@ function renderFindings() {
       `${errors} error${errors === 1 ? "" : "s"}, ${warnings} warning${warnings === 1 ? "" : "s"}`),
     h("span", { class: "muted" },
       errors ? "generation is blocked until the errors are gone"
-             : "warnings do not block generation"),
+             : warnings ? "warnings do not block generation"
+                        : "nothing to report"),
   );
   /* Grouped by code, from the server, so this and `mbsys validate` show the
      same shape. A twenty-state machine reports thirty-three copies of the
@@ -1048,9 +1050,31 @@ function renderMachineInputs(machine) {
   );
 }
 
+/* Enclosing states, innermost first -- the same walk `rows_for` makes on the
+   Python side, because a cell that disagrees with the runtime about whether an
+   event is handled is worse than no cell. */
+function ancestorsOf(machine, stateName) {
+  const by = Object.fromEntries((machine.states || []).map((s) => [s.name, s]));
+  const out = [];
+  let at = by[stateName];
+  while (at && at.parent && by[at.parent] && !out.includes(at.parent)) {
+    out.push(at.parent);
+    at = by[at.parent];
+  }
+  return out;
+}
+
 function renderMatrix(machine) {
-  const rowsFor = (stateName, eventName) =>
+  const declaredOn = (stateName, eventName) =>
     machine.transitions.filter((t) => t.state === stateName && t.event === eventName);
+  /* What a state INHERITS. A leaf inside an enclosing state handles every
+     event that state handles, so a blank cell offering "+ handle" was telling
+     somebody an event is ignored where it is not, and inviting them to add a
+     row that shadows one they could not see. */
+  const inheritedBy = (stateName, eventName) =>
+    ancestorsOf(machine, stateName).flatMap((a) => declaredOn(a, eventName));
+  const rowsFor = (stateName, eventName) =>
+    [...declaredOn(stateName, eventName), ...inheritedBy(stateName, eventName)];
 
   const table = h("table", {},
     h("thead", {}, h("tr", {},
@@ -1060,7 +1084,8 @@ function renderMatrix(machine) {
       h("tr", {},
         h("th", { class: "state" }, stateItem.name),
         ...machine.events.map((event) => {
-          const rows = rowsFor(stateItem.name, event.name);
+          const rows = declaredOn(stateItem.name, event.name);
+          const inherited = inheritedBy(stateItem.name, event.name);
           return h("td", {}, h("div", { class: "cell" },
             ...rows.map((row) => h("div", {
               class: "row",
@@ -1073,6 +1098,17 @@ function renderMatrix(machine) {
             },
               row.internal ? "(internal)" : "→ " + row.target,
               row.guard ? h("span", { class: "guard" }, " [" + row.guard + "]") : null)),
+            ...inherited.map((row) => h("div", {
+              class: "row inherited",
+              title: `declared on ${row.state}; this state inherits it`,
+              onclick: () => {
+                const target = document.querySelector(
+                  `[data-row="${machine.transitions.indexOf(row)}"]`);
+                if (target) { target.scrollIntoView({ block: "center" }); target.focus(); }
+              },
+            },
+              "\u21b3 " + (row.internal ? "(internal)" : "\u2192 " + row.target),
+              h("span", { class: "guard" }, ` from ${row.state}`))),
             h("button", {
               class: "add",
               onclick: () => {
@@ -1082,7 +1118,8 @@ function renderMatrix(machine) {
                 });
                 touch({ rerender: true });
               },
-            }, rows.length ? "+ row" : "+ handle"),
+            }, rows.length ? "+ row"
+                           : inherited.length ? "+ override" : "+ handle"),
           ));
         }),
       ))));
@@ -1093,7 +1130,9 @@ function renderMatrix(machine) {
     h("p", { class: "hint" },
       "Every (state, event) pair, including the ones nothing handles. Rows in one " +
       "cell are tried top to bottom and the first whose guard holds wins, so an " +
-      "unguarded row is a default and anything after it is dead."),
+      "unguarded row is a default and anything after it is dead. A row marked " +
+      "\u21b3 is inherited from an enclosing state: the machine follows it here, " +
+      "and a row added in this cell is tried first and shadows it."),
   );
 }
 

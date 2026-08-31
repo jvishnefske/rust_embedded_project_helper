@@ -384,6 +384,44 @@ code whose message differs per subject is not collapsed, because which event
 is ignored where is the part worth reading. Grouping is presentation only: the
 findings list and the exit code are unchanged.
 
+#### Grouping is not the same as being right
+
+Grouping made fifty-two findings readable. It did not make them *true*. The
+worked example — the first screen a first-time reader sees — carried **five
+warnings**, and every one of them was on a decision the example got right:
+
+- Four said an event was `ignored in fault, open, opening`. You do not reopen a
+  hatch that is already open. An event handled in some states and not others is
+  not a defect; it is what a state machine *is*, and warning about it fires on
+  every real machine ever written.
+- One said `opening/tick` has no default row. Its guards are `pos < 1` and
+  `pos >= 1`. Nothing is missing.
+
+`findings.py` already states the contract — ERROR means a claim in the model is
+false, WARNING means the model is coherent but **incomplete** — and neither of
+these was incomplete. A panel whose advice is wrong five times out of five is a
+panel nobody reads, and what that costs is not the noise: it is the errors
+skipped along with it.
+
+So `no-default-row` now proves the question is worth asking. If two guards on a
+cell are complements — `x < k` beside `x >= k`, `e` beside `!e` — the set is
+total and there is nothing to report. The proof is syntactic and one-sided on
+purpose: it may fail to notice an exhaustive set, and it may never claim one
+that is not.
+
+And `partially-handled-event` is gone, because the editor already had a better
+answer to it — the transition table, every state against every event, where
+the silences are visible as silences instead of being called mistakes. It is
+`coverage()` on the Python side, which is the same walk the runtime makes:
+a state nested inside another **inherits** its rows, so those cells are handled
+and the editor's matrix said they were empty. It now marks them `↳ from run`,
+and offers `+ override` rather than `+ handle`, because a row added there
+shadows one you could not previously see.
+
+Every document this project ships now validates silently, and a test keeps it
+that way. It is the cheapest way to hold the panel honest: the examples are the
+only models the project can be held to.
+
 ```sh
 mbsys validate src/model_based/example-system.json
 mbsys expr 'hypot(dx, dy) < tol' -b dx=3 -b dy=4 -b tol=6

@@ -88,10 +88,18 @@ class TestSystem(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn("model-based", response.text)
 
-    def test_the_example_validates_without_errors(self):
+    def test_the_example_validates_silently(self):
+        """It is the first screen anybody sees."""
         body = CLIENT.post("/system/validate", json=self.document()).json()
         self.assertEqual(body["errors"], 0)
-        self.assertGreater(body["warnings"], 0, "an incomplete model still reports")
+        self.assertEqual(body["warnings"], 0, body["findings"])
+
+    def test_a_model_still_under_design_does_report(self):
+        document = self.document()
+        document["machines"][0]["states"].append({"name": "orphan"})
+        body = CLIENT.post("/system/validate", json=document).json()
+        self.assertEqual(body["errors"], 0)
+        self.assertGreater(body["warnings"], 0)
 
     def test_a_finding_names_the_section_that_can_fix_it(self):
         document = self.document()
