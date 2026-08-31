@@ -181,6 +181,37 @@ the complaint that motivated iteration 36.
 
 ---
 
+## External mode goes over declared channels
+
+Monitoring and tuning a running node are carried by the model's **own
+channels** — a `Timer` publishing the declared telemetry message, and a
+declared inbound channel whose fields write block parameters — rather than by
+a debug side-channel of the kind Simulink's External Mode and LabVIEW's
+front-panel binding each invent for themselves.
+
+What that buys:
+
+- **One wire format.** The framing, the fixed-size little-endian layout and
+  the exact saturating conversion are already specified and already tested.
+  A second protocol would be a second thing to keep honest, and the two would
+  disagree in precisely the cases worth watching.
+- **It is not serial-specific.** A node on UDP or MQTT publishes the same
+  message a board on a cable does. The distributed case is the same code.
+- **The tunable surface is reviewable.** Only parameters the binding names get
+  a generated setter, so what a running part will accept is a list in the
+  document and it shows up in a diff.
+
+Corollaries worth keeping:
+
+- **A timer tick publishes unconditionally; an arriving message does not.** A
+  sample is not a state change. Both paths go through one `react`, so the
+  ordering rule — graph, then machine, then publish — has one copy.
+- **Uptime is counted, not read.** The device accumulates a period per tick
+  and so does the oracle, which is why they agree exactly. A hardware clock
+  would be more accurate and would stop the model being able to predict the
+  device, which is the property the whole project rests on.
+- **Decode on the server.** The browser never parses a frame.
+
 ## Interaction rules established so far
 
 - **Click-then-click, not drag.** Arming a port and then clicking the other end.

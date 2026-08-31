@@ -361,6 +361,9 @@ const state = {
   chips: null,
   capabilities: null,
   ledger: null,
+  //: A device being watched: the port, the samples it has sent, and whether
+  //  the reader is still running. Null when nothing is being watched.
+  live: null,
   sources: null,
   compileResult: null,
   bindings: {},
@@ -2906,6 +2909,7 @@ function renderDevice() {
       renderDeviceTelemetry(device),
       renderDeviceTuning(device),
     )),
+    renderLive(),
     renderLedger(),
   );
 }
@@ -3241,6 +3245,215 @@ function renderDeviceTelemetry(device) {
 }
 
 /* ---- the ledger ---- */
+
+/* ---- watching a node that is already running ---- */
+
+//: How much history the live view keeps per signal. A node at 20 Hz fills
+//  this in half a minute, which is about as far back as anybody scrolls while
+//  watching something.
+const LIVE_SAMPLES = 600;
+
+/* Opens the port and reads until told to stop, without flashing anything.
+   The device is already running its own timer; this is only listening. */
+async function startLive(kind) {
+  if (state.live && state.live.running) return;
+  let port = null;
+  if (kind === "serial") {
+    // Chosen before any await, or the click that authorised this is spent.
+    port = new WebSerialPort();
+    try {
+      await port.choose();
+    } catch (error) {
+      state.live = { error: String(error.message || error), samples: [] };
+      render();
+      return;
+    }
+  }
+  state.live = { running: true, kind, samples: [], error: null, port,
+                 frames: 0 };
+  render();
+  try {
+    const device = state.doc.device || {};
+    if (kind === "serial") {
+      port.baud = device.baud || 115200;
+      port.strategy = device.interface || "uart0";
+      await port.open();
+    } else {
+      // The virtual device: the same generated app behind a websocket. The
+      // plan has to be built before there is one to connect to.
+      const plan = await api("/device/plan", state.doc);
+      if (!plan.ok) throw new Error("the build did not get as far as a device");
+      port = new BridgePort(plan.bridge);
+      await port.open();
+    }
+    state.live.port = port;
+    // Start it, then listen. A part already running is only restarted.
+    await port.reset(false);
+    await sleep(250);
+    port.take();
+
+    let pending = [];
+    while (state.live && state.live.running) {
+      const chunk = port.take();
+      if (chunk && chunk.length) pending.push(...chunk);
+      // Whole frames only: a zero ends one, so anything after the last zero
+      // is half a message and waits for the rest.
+      const last = pending.lastIndexOf(0);
+      if (last >= 0) {
+        const whole = pending.slice(0, last + 1);
+        pending = pending.slice(last + 1);
+        await ingest(whole);
+      }
+      await sleep(120);
+    }
+  } catch (error) {
+    if (state.live) state.live.error = String(error.message || error);
+  } finally {
+    if (port) { try { await port.close(); } catch (error) { void error; } }
+    if (state.live) state.live.running = false;
+    render();
+  }
+}
+
+/* Decoded by the server, using the same `cobs_decode` and `decode_message`
+   the verification uses. A second decoder in the browser would be a second
+   thing to keep right, and the two would disagree in exactly the cases worth
+   watching. */
+async function ingest(bytes) {
+  if (!bytes.length) return;
+  const hex = bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = await api("/device/live", { document: state.doc, observed_hex: hex });
+  if (!state.live) return;
+  state.live.fields = body.fields;
+  state.live.samples.push(...body.samples);
+  if (state.live.samples.length > LIVE_SAMPLES) {
+    state.live.samples = state.live.samples.slice(-LIVE_SAMPLES);
+  }
+  state.live.frames += body.samples.length;
+  render();
+}
+
+function stopLive() {
+  if (state.live) state.live.running = false;
+}
+
+/* Sends one tuning frame: the values are encoded by the server, for the same
+   reason the decode is done there. */
+async function sendTuning(values) {
+  const body = await api("/device/tune", { document: state.doc, values });
+  const bytes = Uint8Array.from(body.frame_hex.match(/../g).map((b) => parseInt(b, 16)));
+  if (state.live && state.live.port) await state.live.port.write(bytes);
+  return body;
+}
+
+function renderLive() {
+  const live = state.live;
+  const device = state.doc.device || {};
+  const watchable = !!device.telemetry;
+  const blocked = serialUnavailable();
+
+  const card = h("div", { class: "card", id: "live" },
+    cardHeader("Watch it run",
+      live && live.running
+        ? h("button", { onclick: stopLive }, "Stop")
+        : h("button", {
+            class: blocked ? "" : "primary", disabled: !watchable || !!blocked,
+            title: blocked || (watchable ? "listen to a board already running"
+                                         : "this device publishes no telemetry"),
+            onclick: () => startLive("serial"),
+          }, "Watch a board"),
+      live && live.running ? null : h("button", {
+        class: blocked ? "primary" : "", disabled: !watchable,
+        title: "run a host build of the same firmware and watch that",
+        onclick: () => startLive("bridge"),
+      }, "Watch the virtual device")));
+
+  if (!live) {
+    card.append(h("p", { class: "hint" },
+      "A part that has been flashed is running its own timers. This listens to "
+      + "one without flashing anything: the frames it publishes are decoded by "
+      + "the same code the verification uses, so what you see is what the model "
+      + "is being judged against."));
+    if (device.tuning && Object.keys(device.tuning.fields || {}).length) {
+      card.append(renderTuningControls(device));
+    }
+    return card;
+  }
+  if (live.error) card.append(h("div", { class: "banner err" }, live.error));
+
+  const samples = live.samples || [];
+  const fields = live.fields || [];
+  const latest = samples[samples.length - 1];
+  card.append(h("div", { class: "chips" },
+    h("span", { class: "chip" }, live.running ? "listening" : "stopped"),
+    h("span", { class: "chip" }, `${live.frames} frame${live.frames === 1 ? "" : "s"}`),
+    device.node ? h("span", { class: "chip" }, device.node) : null));
+
+  if (latest) {
+    card.append(h("table", { style: "margin-top:10px" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Field"), h("th", {}, "Now"),
+                      h("th", {}, "Range seen"))),
+      h("tbody", {}, ...fields.map((name) => {
+        const seen = samples.map((s) => s[name]).filter((v) => v !== undefined);
+        const low = Math.min(...seen), high = Math.max(...seen);
+        return h("tr", {},
+          h("td", { class: "mono" }, name),
+          h("td", { class: "mono", "data-live": name }, format(latest[name])),
+          h("td", { class: "muted mono" },
+            seen.length ? `${format(low)} … ${format(high)}` : "—"));
+      }))));
+  } else if (live.running) {
+    card.append(h("p", { class: "hint" }, "Waiting for the first frame\u2026"));
+  }
+
+  if (device.tuning && Object.keys(device.tuning.fields || {}).length) {
+    card.append(renderTuningControls(device));
+  }
+  return card;
+}
+
+/* One control per declared parameter. This is the half of external mode that
+   is not watching: a gain changes on the running part, and nothing is rebuilt
+   or rewritten. */
+function renderTuningControls(device) {
+  state.tuneValues = state.tuneValues || {};
+  const type = messageTypeFor(device.tuning.channel);
+  if (!type) return null;
+  for (const f of type.fields) {
+    if (state.tuneValues[f.name] === undefined) state.tuneValues[f.name] = 0;
+  }
+  return h("div", { style: "margin-top:12px" },
+    h("div", { class: "inline" },
+      ...type.fields.map((f) => h("label", {},
+        h("span", { class: "muted" },
+          `${f.name} \u2192 ${device.tuning.fields[f.name] || "\u2014"}`),
+        numberInput(state.tuneValues, f.name, { blank: 0 }))),
+      h("button", {
+        class: "primary", id: "sendtune",
+        disabled: !(state.live && state.live.running),
+        title: state.live && state.live.running
+          ? "write these to the running part"
+          : "nothing is being watched",
+        onclick: async () => {
+          try {
+            await sendTuning({ ...state.tuneValues });
+          } catch (error) {
+            state.live.error = String(error.message || error);
+            render();
+          }
+        },
+      }, "Send")),
+    h("p", { class: "hint" },
+      "Written to the part as it runs. Nothing is regenerated, recompiled or "
+      + "reflashed \u2014 which is otherwise about a minute, and long enough "
+      + "that nobody tunes a loop that way."),
+  );
+}
+
+function format(value) {
+  if (value === undefined || value === null) return "\u2014";
+  return Number.isInteger(value) ? String(value) : Number(value).toFixed(4);
+}
 
 function renderLedger() {
   const ledger = state.ledger;

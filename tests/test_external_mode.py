@@ -25,8 +25,15 @@ side-channel, so they work on any transport a node can carry.
 """
 
 import json
+import os
+import shutil
+import time
 import unittest
 from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from model_based.service import app as service_app
 
 from model_based.codegen import tunable_setter
 from model_based.device import DeviceError, DeviceRun
@@ -222,3 +229,179 @@ class TestNodeIdentity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDecodingAStream(unittest.TestCase):
+    """What `/device/live` does with bytes that are not whole frames.
+
+    A reader gets whatever happened to be in the buffer, which is not a whole
+    number of messages. The browser holds the tail back until a zero arrives,
+    so the server should never see a partial one -- but "should never" is not
+    a reason for it to do something bad when it does.
+    """
+
+    def setUp(self):
+        self.raw = json.loads(NODE.read_text(encoding="utf-8"))
+        self.client = TestClient(service_app)
+
+    def stream(self, hex_bytes):
+        return self.client.post(
+            "/device/live",
+            json={"document": self.raw, "observed_hex": hex_bytes}).json()
+
+    def whole(self):
+        """Three frames, as the device would send them."""
+        run = oracle()
+        from model_based.verify import cobs_encode, encode_message
+
+        types = self.raw
+        del types
+        message = oracle().channels.types_by_name()["Sample"]
+        names = [c["name"] for c in self.raw["channels"]["channels"]]
+        index = names.index("sensor.sample")
+        out = b""
+        for _ in range(3):
+            values = run.tick("sample")[0]
+            out += cobs_encode(bytes([index]) + encode_message(message, values)) + b"\x00"
+        return out
+
+    def test_whole_frames_decode(self):
+        self.assertEqual(3, len(self.stream(self.whole().hex())["samples"]))
+
+    def test_a_stream_cut_mid_frame_yields_only_the_whole_ones(self):
+        """Not two good frames and one made of whatever was there."""
+        data = self.whole()
+        cut = data[:-4]
+        samples = self.stream(cut.hex())["samples"]
+        self.assertEqual(2, len(samples))
+        self.assertEqual([0, 1], [s["seq"] for s in samples])
+
+    def test_garbage_is_dropped_rather_than_decoded(self):
+        self.assertEqual([], self.stream("ffffff00")["samples"])
+        self.assertEqual([], self.stream("")["samples"])
+
+    def test_a_device_that_publishes_nothing_is_refused_clearly(self):
+        raw = json.loads(NODE.read_text(encoding="utf-8"))
+        raw["device"].pop("telemetry")
+        body = self.client.post("/device/live",
+                                json={"document": raw, "observed_hex": ""})
+        self.assertEqual(422, body.status_code)
+        self.assertIn("nothing to watch", body.json()["detail"])
+
+
+CARGO = os.environ.get("CARGO") or shutil.which("cargo")
+
+
+@unittest.skipIf(CARGO is None, "cargo not on PATH")
+class TestARunningNodeEndToEnd(unittest.TestCase):
+    """The whole point, against the virtual device.
+
+    The simulator links the same `app`, the same state machine and the same
+    wire format as the part; only the peripheral is a pipe. So everything
+    below is true of the firmware too, except what a HAL could get wrong.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from model_based.verify import artifact, build_pipeline, build_root
+
+        cls.raw = json.loads(NODE.read_text(encoding="utf-8"))
+        cls.doc = document()
+        report, _, _ = build_pipeline(cls.doc, cls.doc.device, build=True)
+        if not all(stage.ok for stage in report.stages):
+            raise unittest.SkipTest(
+                "; ".join(f"{s.name}: {s.detail}" for s in report.stages if not s.ok))
+        cls.binary = artifact(build_root(cls.doc, cls.doc.device), "sim")
+        if not cls.binary.exists():
+            raise unittest.SkipTest("no simulator binary was produced")
+        cls.client = TestClient(service_app)
+
+    def setUp(self):
+        from model_based.esp_rom import Application
+
+        self.app = Application(self.binary)
+        self.app.start()
+        self.addCleanup(self.app.stop)
+
+    def watch(self, seconds=0.35):
+        """Whatever the device said on its own, decoded by the server."""
+        time.sleep(seconds)
+        data = b""
+        while True:
+            chunk = self.app.read_available()
+            if not chunk:
+                break
+            data += chunk
+        body = self.client.post(
+            "/device/live",
+            json={"document": self.raw, "observed_hex": data.hex()}).json()
+        return body["samples"]
+
+    def frame(self, channel, values):
+        from model_based.verify import cobs_encode, encode_message
+
+        types = self.doc.channels.types_by_name()
+        names = [c.name for c in self.doc.channels.channels]
+        message = types[
+            next(c.type for c in self.doc.channels.channels if c.name == channel)]
+        payload = bytes([names.index(channel)]) + encode_message(message, values)
+        return cobs_encode(payload) + b"\x00"
+
+    def test_it_reports_without_being_asked_anything(self):
+        """Before this, a node that received no message published nothing.
+
+        There is no stimulus here at all: the device is started and watched.
+        """
+        samples = self.watch()
+        self.assertGreater(len(samples), 4, "a 20 Hz node said almost nothing")
+        self.assertEqual([s["seq"] for s in samples],
+                         list(range(len(samples))), "frames were dropped")
+        stamps = [s["uptime_ms"] for s in samples]
+        self.assertEqual(stamps, [50.0 * (i + 1) for i in range(len(stamps))],
+                         "the device's clock and the model's disagree")
+
+    def test_every_frame_says_which_node_it_came_from(self):
+        names = [n.name for n in self.doc.channels.nodes]
+        expected = names.index(self.doc.device.node)
+        self.assertTrue(all(s["node"] == expected for s in self.watch()))
+
+    def test_a_gain_changes_while_it_runs(self):
+        """External mode, in one test: no rebuild, no reflash.
+
+        Retuning otherwise means regenerating, recompiling and writing the
+        part again -- about a minute, which is long enough that nobody tunes a
+        loop that way.
+        """
+        self.app.write(self.frame("sensor.reading", {"raw": 10.0}))
+        settled = self.watch(1.0)[-1]["filtered"]
+        self.assertAlmostEqual(10.0, settled, delta=0.5,
+                               msg="the filter had not converged, so the ratio "
+                                   "below would be of two moving numbers")
+
+        tune = self.client.post("/device/tune", json={
+            "document": self.raw, "values": {"alpha": 0.2, "gain": 3.0}}).json()
+        self.assertEqual({"alpha": "lp.a", "gain": "trim.k"}, tune["writes"])
+        self.app.write(bytes.fromhex(tune["frame_hex"]))
+        after = self.watch(1.0)[-1]["filtered"]
+
+        self.assertAlmostEqual(3.0, after / settled, delta=0.25,
+                               msg=f"{settled} -> {after} is not a tripled gain")
+
+    def test_a_tuning_frame_moves_no_state(self):
+        """A parameter is not an input: the machine is not told anything
+        happened, because nothing did."""
+        before = self.watch()[-1]["state"]
+        tune = self.client.post("/device/tune", json={
+            "document": self.raw, "values": {"alpha": 0.9, "gain": 1.0}}).json()
+        self.app.write(bytes.fromhex(tune["frame_hex"]))
+        self.assertEqual(before, self.watch()[-1]["state"])
+
+    def test_the_oracle_predicted_what_the_device_said(self):
+        """The claim the whole project rests on, now for a device running on
+        its own clock rather than answering a script."""
+        run = oracle()
+        predicted = [run.tick("sample")[0] for _ in range(5)]
+        observed = self.watch()[:5]
+        self.assertEqual(len(predicted), len(observed))
+        for want, got in zip(predicted, observed):
+            self.assertEqual(want, got)

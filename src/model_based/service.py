@@ -547,8 +547,12 @@ from model_based.verify import (  # noqa: E402
     artifact,
     build_pipeline,
     build_root,
+    cobs_decode,
+    cobs_encode,
     compare_observed,
+    decode_message,
     default_script,
+    encode_message,
     verify as verify_document,
 )
 
@@ -647,6 +651,92 @@ def device_observe(body: ObservedIn) -> dict[str, Any]:
         "rows": rows,
         "matched": sum(1 for row in rows if row["match"]),
         "total": len(rows),
+    }
+
+
+@app.post("/device/live")
+def device_live(body: ObservedIn) -> dict[str, Any]:
+    """Decodes whatever a running device has said, with nothing to compare to.
+
+    `/device/observe` answers "did the part do what the model said". This
+    answers "what is the part doing", which is the question somebody watching
+    a node actually has -- and there is no script behind it, because a node
+    running on its own timer is not answering anything.
+
+    The decode is the same `cobs_decode` and `decode_message` the comparison
+    uses. A second implementation of it in the browser would be a second thing
+    to keep right, and the frames would disagree in exactly the cases worth
+    watching.
+    """
+    document, binding = _device(body.document)
+    if binding.telemetry is None:
+        raise HTTPException(
+            status_code=422,
+            detail="this device publishes no telemetry, so there is nothing to watch")
+    try:
+        observed = bytes.fromhex(body.observed_hex)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="observed_hex is not hex") from None
+
+    assert document.channels is not None
+    topics = document.channels.channels_by_name()
+    types = document.channels.types_by_name()
+    telemetry = types[topics[binding.telemetry.channel].type]
+
+    samples: list[dict[str, Any]] = []
+    for frame in observed.split(b"\x00"):
+        if not frame:
+            continue
+        try:
+            decoded = cobs_decode(frame)
+        except Exception:  # noqa: BLE001 - a partial frame is not an error
+            continue
+        if len(decoded) > 1:
+            try:
+                samples.append(decode_message(telemetry, decoded[1:]))
+            except Exception:  # noqa: BLE001 - ditto, mid-frame
+                continue
+    return {
+        "samples": samples,
+        "fields": [f.name for f in telemetry.fields],
+        "channel": binding.telemetry.channel,
+        "node": binding.node,
+    }
+
+
+class TuneIn(BaseModel):
+    document: dict[str, Any]
+    values: dict[str, float] = Field(
+        default_factory=dict,
+        description="tuning message field -> the value to send")
+
+
+@app.post("/device/tune")
+def device_tune(body: TuneIn) -> dict[str, Any]:
+    """The bytes that write a parameter on a running device.
+
+    Encoded here rather than in the browser for the same reason the decode is:
+    the wire layout is fixed, little-endian and checked, and a second encoder
+    would be a second thing that could be wrong about it.
+    """
+    document, binding = _device(body.document)
+    if binding.tuning is None:
+        raise HTTPException(
+            status_code=422,
+            detail="this device accepts no tuning; nothing can be written to it")
+    assert document.channels is not None
+    topics = document.channels.channels_by_name()
+    types = document.channels.types_by_name()
+    channel = topics[binding.tuning.channel]
+    message = types[channel.type]
+    index = [c.name for c in document.channels.channels].index(channel.name)
+    values = {f.name: float(body.values.get(f.name, 0.0)) for f in message.fields}
+    payload = bytes([index]) + encode_message(message, values)
+    return {
+        "frame_hex": (cobs_encode(payload) + b"\x00").hex(),
+        "values": values,
+        "writes": {field: target
+                   for field, target in binding.tuning.fields.items()},
     }
 
 

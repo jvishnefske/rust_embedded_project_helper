@@ -1332,6 +1332,71 @@ a table of every frame the device sent against the frame the model says it
 should have sent. In the browser the flashing is done by the page itself, over
 Web Serial to a real board or over a WebSocket bridge to a virtual one.
 
+### External mode: watching a node run, and changing it while it does
+
+The two established toolchains both make this the centrepiece of their
+hardware story — LabVIEW binds a front panel to a running RT target, Simulink's
+External Mode logs signals and tunes parameters without a rebuild. Two vendors
+of opposite heritage arriving at the same feature is the strongest evidence
+there is that the domain requires it.
+
+Three things had to be true here and were not.
+
+**A timer had to tick.** `Timer` was in the schema, in the validator and in
+codegen — `on_<event>` and `<EVENT>_HZ` were both emitted — and the firmware's
+`main` was `loop { read a byte; push it }`. It never called them. So a control
+law ran only when a message happened to arrive, telemetry published only when
+a transition fired, and a node holding a steady reading said nothing at all,
+which is most of what a sensor does. `main` now drives every declared timer
+off `esp_hal::time::Instant`, advancing by a period rather than from *now* so
+a late tick does not drag the schedule.
+
+A tick publishes whether or not the machine moved. A sample is not a state
+change, and a device that spoke only when something happened would be
+indistinguishable from one that had stopped. Arriving messages keep the old
+rule; both go through one `react`, so no caller can hand the machine a stale
+output.
+
+The same assumption was buried in two more places, both found by writing a
+model that used a timer: `uncaused-compute` reported *nothing raises 'sample'*
+when a timer plainly did, and `_message_field_type` raised `StopIteration`
+looking for the message binding a timer-driven law does not have.
+
+**Tuning had to be possible.** Every parameter is a literal in a `const fn`
+constructor, so retuning a gain meant a rebuild and a reflash — about a minute,
+long enough that nobody tunes a loop that way. A `tuning` binding names an
+ordinary inbound channel whose fields write block parameters instead of raising
+events:
+
+```json
+"tuning": { "channel": "sensor.tune",
+            "fields": { "alpha": "lp.a", "gain": "trim.k" } }
+```
+
+It therefore inherits the framing, the fixed-size layout and the exact
+saturating conversion the wire already has, and it works on any transport a
+node can carry rather than only down a cable. Only what is named gets a
+setter: a part that accepted a write to anything would have a surface nobody
+could review, and this way it is a list in the document and it is in the diff.
+
+**A frame had to say where it came from.** `node` and `uptime_ms` join `state`
+and `seq` as runtime variables. Several sensors reporting on one topic is the
+ordinary shape of a sensor network and was reported as *publishers a subscriber
+cannot tell apart*; carrying `node` is exactly what makes it able to, so the
+warning no longer fires when the message does. Uptime is accumulated a period
+at a time rather than read from a clock, so the oracle counts the same periods
+in the same order and the two agree exactly — including as they drift, which a
+hardware clock would not.
+
+`examples/sensor-node.json` is a probe, two edge nodes and a collector. **Watch
+it run** in the Device pane opens the port without flashing anything and shows
+each field with the range it has been seen in; the frames are decoded by the
+same `cobs_decode` and `decode_message` the verification uses, because a second
+decoder in the browser would be a second thing to keep right and the two would
+disagree in exactly the cases worth watching. A test drives the whole of it
+against the virtual device: a node publishing on its own timer, with its gain
+changed from 1.0 to 3.0 while running.
+
 ### Asking for the board before building it
 
 `navigator.serial.requestPort()` needs transient user activation, and the

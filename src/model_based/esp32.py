@@ -720,8 +720,10 @@ fn main() -> ! {{
     )
 
 
-def generate_sim_bin(document: SystemDocument) -> str:
+def generate_sim_bin(document: SystemDocument, binding: DeviceBinding) -> str:
     crate = document.crate_name
+    if binding.timers:
+        return _ticking_sim_bin(document, binding)
     return (
         _HEADER
         + f'''//! The host simulator: the same app, over stdin and stdout.
@@ -753,6 +755,81 @@ fn main() {{
     while let Ok(1) = input.read(&mut byte) {{
         app.push(byte[0], &mut StdoutSink);
     }}
+}}
+'''
+    )
+
+
+def _ticking_sim_bin(document: SystemDocument, binding: DeviceBinding) -> str:
+    """The simulator for a model with timers.
+
+    Reading stdin blocks, and a node that only speaks when spoken to is the
+    thing timers exist to stop -- so the read moves to a thread and the main
+    loop polls it between ticks. The device does this with a non-blocking
+    peripheral read; the shape is the same and so is the order.
+    """
+    crate = document.crate_name
+    init = "".join(
+        f"    // {t.event}: every {t.period_ms:g} ms.\n"
+        f"    let mut due_{t.event} = Instant::now();\n"
+        f"    let every_{t.event} = Duration::from_micros({round(t.period_ms * 1000)});\n"
+        for t in binding.timers
+    )
+    tick = "".join(
+        f"        if Instant::now() >= due_{t.event} {{\n"
+        f"            due_{t.event} += every_{t.event};\n"
+        f"            app.on_{t.event}(&mut StdoutSink);\n"
+        f"        }}\n"
+        for t in binding.timers
+    )
+    return (
+        _HEADER
+        + f'''//! The host simulator: the same app, over stdin and stdout.
+//!
+//! This is not a second implementation of the device. It links the same
+//! `app`, the same generated state machine and the same wire format; only the
+//! UART is replaced. What it cannot tell you about is the HAL.
+
+use std::io::{{Read, Write}};
+use std::sync::mpsc::{{channel, RecvTimeoutError}};
+use std::time::{{Duration, Instant}};
+
+use {crate}::app::{{App, Sink}};
+
+struct StdoutSink;
+
+impl Sink for StdoutSink {{
+    fn write(&mut self, bytes: &[u8]) {{
+        let mut out = std::io::stdout();
+        let _ = out.write_all(bytes);
+        // Flushed per frame: a host waiting on a reply must not wait on a
+        // buffer as well, or a passing model looks like a hung device.
+        let _ = out.flush();
+    }}
+}}
+
+fn main() {{
+    // stdin blocks, and the timers must not wait on it.
+    let (tx, rx) = channel::<u8>();
+    std::thread::spawn(move || {{
+        let mut byte = [0u8; 1];
+        let mut input = std::io::stdin();
+        while let Ok(1) = input.read(&mut byte) {{
+            if tx.send(byte[0]).is_err() {{
+                return;
+            }}
+        }}
+    }});
+
+    let mut app = App::new();
+{init}
+    loop {{
+        match rx.recv_timeout(Duration::from_millis(1)) {{
+            Ok(byte) => app.push(byte, &mut StdoutSink),
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {{}}
+        }}
+{tick}    }}
 }}
 '''
     )
@@ -877,7 +954,7 @@ def firmware_sources(
     sources["src/framing.rs"] = generate_framing_rs(largest + 1)
     sources["src/app.rs"] = generate_app_rs(document, binding)
     sources["src/bin/firmware.rs"] = generate_firmware_bin(document, binding)
-    sources["src/bin/sim.rs"] = generate_sim_bin(document)
+    sources["src/bin/sim.rs"] = generate_sim_bin(document, binding)
 
     modules = sorted(
         name[len("src/"):-len(".rs")] for name in sources

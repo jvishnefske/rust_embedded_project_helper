@@ -1043,6 +1043,89 @@ class TestTheEditorInABrowser(unittest.TestCase):
             .filter(b => b.kind === 'MotorMix').length"""))
         page.close()
 
+    SENSOR = ROOT / "examples" / "sensor-node.json"
+
+    def open_sensor_device(self):
+        page = self.browser.new_page(viewport={"width": 1400, "height": 1000})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.evaluate("(text) => { state.doc = JSON.parse(text); "
+                      "showTab('device'); touch({rerender: true}); }",
+                      self.SENSOR.read_text(encoding="utf-8"))
+        page.wait_for_selector("#live", timeout=20_000)
+        return page
+
+    def test_the_tunable_surface_is_a_list_somebody_wrote_down(self):
+        """A part that accepted a write to anything would have a surface
+        nobody could review. This is where the list is written."""
+        page = self.open_sensor_device()
+        rows = page.eval_on_selector_all(
+            "#tuning tbody tr",
+            """n => n.map(r => [r.querySelector('td').textContent,
+                                r.querySelector('select').value])""")
+        self.assertEqual([["alpha", "lp.a"], ["gain", "trim.k"]], rows)
+        # Every parameter of every block is offered, and nothing else.
+        options = page.eval_on_selector_all(
+            "#tuning tbody tr select option", "n => n.map(o => o.value)")
+        self.assertIn("lp.initial", options, "a parameter it could tune")
+        self.assertNotIn("lp.nosuch", options)
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_nothing_can_be_sent_while_nothing_is_being_watched(self):
+        """A tuning frame with no port is a button that lies."""
+        page = self.open_sensor_device()
+        self.assertTrue(page.locator("#sendtune").is_disabled())
+        page.close()
+
+    def test_a_node_with_no_telemetry_cannot_be_watched(self):
+        page = self.open_sensor_device()
+        page.evaluate("() => { state.doc.device.telemetry = null; "
+                      "touch({rerender: true}); }")
+        page.wait_for_timeout(400)
+        self.assertTrue(
+            page.locator("#live button:has-text('Watch a board')").is_disabled())
+        page.close()
+
+    def test_watching_the_virtual_device_shows_what_it_is_doing(self):
+        """The whole of external mode's first half, without hardware.
+
+        The virtual device links the same app, the same state machine and the
+        same wire format as the part; only the peripheral is a pipe. Nothing
+        is sent to it here -- it is publishing on its own timer, which before
+        this iteration it could not do at all.
+        """
+        page = self.open_sensor_device()
+        page.click("#live button:has-text('Watch the virtual device')")
+        # The first build of an esp-hal project is a minute or so; later ones
+        # are cached on the document's digest.
+        page.wait_for_function(
+            "() => state.live && state.live.samples.length > 4", timeout=240_000)
+        samples = page.evaluate("() => state.live.samples")
+        self.assertEqual([s["seq"] for s in samples],
+                         list(range(samples[0]["seq"],
+                                    samples[0]["seq"] + len(samples))),
+                         "frames were dropped between the device and the page")
+        stamps = [s["uptime_ms"] for s in samples]
+        self.assertEqual([b - a for a, b in zip(stamps, stamps[1:])],
+                         [50.0] * (len(stamps) - 1))
+        names = [n["name"] for n in json.loads(
+            self.SENSOR.read_text(encoding="utf-8"))["channels"]["nodes"]]
+        self.assertTrue(all(s["node"] == names.index("sensor_a") for s in samples))
+
+        # And it is on the page, not just in the state.
+        shown = page.inner_text("#live")
+        self.assertIn("listening", shown)
+        self.assertIn("uptime_ms", shown)
+        self.assertIn("sensor_a", shown)
+        self.assertFalse(page.locator("#sendtune").is_disabled(),
+                         "a watched device can be tuned")
+        page.evaluate("() => stopLive()")
+        page.wait_for_timeout(300)
+        self.assertEqual(self.errors, [])
+        page.close()
+
     def test_a_wire_can_be_drawn_on_the_diagram(self):
         """Connections were four dropdowns a row, a hundred and two times.
 

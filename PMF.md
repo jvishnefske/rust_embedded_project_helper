@@ -1993,3 +1993,67 @@ second editor. Nineteen fields reachable, seventeen deferred with reasons.
   either way. I believe that is right, because it stays straight-line code the
   optimiser sees whole. Somebody looking at generated firmware for a
   three-hundred-block model may disagree.
+
+## Iteration 38 — external mode, over the model's own channels
+
+**The change.** A node can be watched while it runs, and changed while it
+runs. `Watch it run` in the Device pane opens the port without flashing
+anything and shows every telemetry field with the range it has been seen in;
+a tuning control writes a declared parameter to the running part.
+
+**Why this, and why the intersection is the right lens.** Asking what Simulink
+has that this does not produces a backlog. Asking what the two established
+toolchains **independently converged on** produces a specification: two
+vendors, opposite heritage (instrumentation versus numerical computing),
+different languages, arriving at the same feature means the domain requires
+it. External mode is the clearest thing in both — LabVIEW binds a front panel
+to a running RT target, VeriStand's workspace has live channels and tuning
+knobs, Simulink logs signals and tunes without a rebuild — and it was the
+clearest thing missing here.
+
+**The gap was worse than "not built yet".** `Timer` was in the schema, in the
+validator and in codegen; `on_<event>` and `<EVENT>_HZ` were both emitted; and
+`main` was a byte pump that never called them. A node holding a steady reading
+published nothing at all, which is most of what a sensor does. That is the
+same shape as iteration 32 (`catalogue(extra=…)` with no caller) and iteration
+35 (a warning contract not applied to itself), and it is now the fourth time
+this project has found a capability that was designed, documented, validated
+and unreachable. The pattern is specific: the design is written down in the
+place a reader would look, so reading does not find it. Only using it does.
+
+**Two more places had the same assumption baked in**, and both surfaced within
+minutes of writing a model that used a timer: `uncaused-compute` reported
+"nothing raises 'sample'" when a timer plainly did, and `_message_field_type`
+raised StopIteration looking for a message binding a timer-driven law does not
+have. Neither was reachable before, because no document could exercise a timer.
+
+**The design call I would defend hardest.** All of this goes over the model's
+declared channels rather than a debug side-channel. Both incumbents invent a
+private protocol for external mode; doing the same here would have been easier
+and would have produced a second wire format to keep honest, serial-only, with
+its own encoder and decoder. Instead: a timer publishing the declared telemetry
+message, and a declared inbound channel whose fields name block parameters.
+The framing, the fixed-size layout and the exact saturating conversion are all
+already specified and already tested, and a node on UDP or MQTT gets the same
+thing a board on a cable does — which is what makes this a sensor-network
+feature rather than a single-board one.
+
+**Uptime is counted, not read.** The device accumulates one period per tick and
+so does the oracle. A hardware clock would be more accurate and would stop the
+model being able to predict the device exactly, which is the property the whole
+project rests on. Being wrong in the same way is worth more here than being
+right in different ways.
+
+**What I want falsified by a real user.**
+- Only I have watched this. The whole live path is tested against the virtual
+  device; the real-board half needs somebody to click through Web Serial, and
+  Chromium will not do it unattended.
+- The live view is a table of fields. The intersection feature both stacks
+  actually have is values **on the diagram** — LabVIEW probes, Simulink port
+  displays — and I have the geometry for it (`portRow`) and did not do it.
+- Nothing plots the live trace beside the modelled one yet, which is the thing
+  that would make "the model predicts the device" visible rather than asserted.
+- One node. `node` and `uptime_ms` exist so several can be merged into one
+  timeline, and nothing merges them.
+- 120 ms polling with a round trip to the server per batch. Fine at 20 Hz;
+  I do not know where it stops being fine.
