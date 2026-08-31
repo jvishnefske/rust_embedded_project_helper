@@ -632,6 +632,67 @@ mbsys check doc.json                     # 0 if every requirement is met
 mbsys check doc.json --scenario step-up  # just one of them
 ```
 
+#### Reviewing a change, which is what a `.slx` cannot do at all
+
+`check` answers "is this model right". A reviewer is asking something else:
+"is this *change* right". That is the worst part of using Simulink in a team —
+a `.slx` is a binary blob, so `git diff` prints *binary files differ* and the
+model becomes the one artefact in the repository nobody reviews. Teams buy a
+comparison tool for it, or they stop reviewing models.
+
+Storing the model as JSON gets a legible diff, and a legible diff is still
+only half an answer. This is the whole textual change that broke a safety
+requirement:
+
+```diff
+-      "params": { "lo": -1.0, "hi": 1.0 }
++      "params": { "lo": -100.0, "hi": 100.0 }
+```
+
+Nothing in those two lines mentions an actuator. `mbsys review` runs both
+versions and says what they did:
+
+```
+$ mbsys review before.json after.json
+REGRESSIONS
+  step-up/within-actuator-range: met -> NOT MET
+      verifies REQ-COMMAND-LIMIT
+      command = 1.001000165939331 at t=0.95, where `fabs(x) <= 1.0` is false
+  ...
+BEHAVIOUR NO CHECK WATCHES
+  hard-over/sat: moved by up to 15.38  (no check watches this)
+WHAT CHANGED
+  ~ block diagram.blocks[sat].params.hi: 1 -> 100
+```
+
+It exits non-zero when a requirement is worse off than it was, so it belongs
+in a pipeline beside the tests:
+
+```yaml
+- run: git show "$BASE_SHA:model.json" > /tmp/before.json
+- run: mbsys review /tmp/before.json model.json
+```
+
+Three things it says that a text diff cannot:
+
+- **Which requirement broke, where, and on which sample.** Running the model
+  is the only way to know, and this tool already has the scenarios and the
+  checks to run it against.
+- **Coverage that was lost.** Deleting the check that verifies a requirement
+  makes every remaining judgement pass — the build goes *greener* while the
+  model becomes less verified. That is reported as a regression and fails the
+  gate, because a green build cannot catch it.
+- **Behaviour nothing was watching.** A signal that moved with no check on it
+  is either a missing check or an unintended change, and it is exactly what
+  a reviewer needs in order to make the judgement the exit code deliberately
+  does not make for them. Retuning a gain passes, and still says what moved.
+
+Identity, not position: reordering the file is not a change, and renaming
+something reads as a removal and an addition, because that is what it is to
+everything downstream. The structural half walks the canonical document
+generically, so a field added to the schema is reviewable the day it exists
+rather than the day somebody remembers to teach the reviewer about it.
+
 #### A window anchored to an event, not to the clock
 
 `start: 0.85` was chosen because the thermostat switched at 0.80. Change the

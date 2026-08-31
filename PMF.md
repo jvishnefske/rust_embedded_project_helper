@@ -1670,3 +1670,68 @@ the pane was already too long.
 - Nothing ships a library of these. The tool now says "write your own", which
   is a worse first-run experience than "here are thirty", and I do not know
   whether an evaluator reads that as power or as absence.
+
+## Iteration 33 — reviewing a change, not a model
+
+**The change.** `mbsys review BEFORE AFTER`: what a change to the model did.
+Two halves — what changed, in the model's vocabulary rather than the
+document's, and what that did to the verdicts and to the signals nothing was
+watching. Exits non-zero when a requirement is worse off than it was, so it
+sits in a pipeline beside the tests.
+
+**Why this, against who the user is.** An embedded team reviews code. The
+worst part of using Simulink in a team is that they cannot review the model:
+a `.slx` is a binary blob, `git diff` prints *binary files differ*, and the
+model becomes the one artefact in the repository that nobody reads before it
+merges. Teams buy a comparison tool for this or give up. It is a scar every
+controls engineer who has worked on a team has, and it is *the* argument for
+a text-based model — which this project has been making since the first
+commit, in the README, as a claim.
+
+Storing JSON gets a legible diff and that is only half. The whole textual
+change that broke a safety requirement is `"hi": 1.0` becoming `"hi": 100.0`.
+Nothing in that line mentions an actuator. Naming REQ-COMMAND-LIMIT requires
+*running* the model, which needs the scenarios and the checks — so this is
+something this tool can say and no diff tool for any modelling language can,
+because the diff tools do not have a simulator and the simulators do not
+review changes.
+
+**The three things it says that a diff cannot.**
+- Which requirement broke, in which scenarios, at which sample and value.
+- **Coverage that was lost.** Delete the check verifying a requirement and
+  every remaining judgement passes: the build goes *greener* while the model
+  becomes less verified. Reported as a regression and fails the gate, because
+  a green build cannot catch it. This is the case I would not have thought to
+  handle if I had started from "diff two files".
+- Behaviour nothing was watching. A signal that moved with no check on it is
+  either a missing check or an unintended change. Retuning a gain passes the
+  gate and still says what moved — the judgement is deliberately the
+  reviewer's, and a tool that failed the build over a tuning change would be
+  switched off within a week.
+
+**What I made myself get right.** Identity, not position: reordering is not a
+change, and the editor rewrites the whole document on every save, so a
+position-based diff would have made every review of an editor-saved file
+useless. A rename reads as a removal and an addition because that is what it
+is downstream. And a transition, which has no id, is identified by
+state/event/target so that editing a guard is an edit rather than a deletion
+and an insertion — falling back to add/remove when two transitions share that
+key, which is how a guard-ordered machine is written. The structural walk is
+generic over the canonical document, so a field added to the schema is
+reviewable the day it exists rather than the day I remember to teach the
+reviewer about it. That is the iteration-30 lesson applied before it bit.
+
+**What I want falsified by a real user.**
+- I believe review is the differentiator. It may be that teams evaluating this
+  never get as far as caring, and the thing that decides it is still the first
+  five minutes.
+- The output is text for a terminal. A pull request wants a comment, and I
+  have not written the thing that posts one; the YAML in the README is two
+  lines and untested against a real Actions runner.
+- "Behaviour no check watches" lists every internal signal that moved. On the
+  six-block example that is eight lines. On a real model it could be hundreds,
+  and the signal-to-noise of that section is the thing most likely to make
+  someone stop reading.
+- Nothing reviews a change *in the editor*, which is where the change is being
+  made. Showing "what your unsaved edits did" against the loaded document is
+  the obvious next step and I deliberately did not half-build it.

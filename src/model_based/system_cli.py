@@ -157,6 +157,35 @@ def cmd_check(args) -> int:
     return 1 if failed else 0
 
 
+def cmd_review(args) -> int:
+    """What a change to the model did. The pull-request gate.
+
+    `check` answers "is this model right"; this answers "is this CHANGE
+    right", which is a different question and the one a reviewer is actually
+    asking. It is the half of model-based development that Simulink cannot do
+    at all -- a `.slx` is a binary blob, so the model becomes the one file in
+    the repository nobody reviews -- and it is the reason for storing a model
+    as text in the first place.
+
+    Exits non-zero when a requirement is worse off than it was, so it can sit
+    in a pipeline beside the tests. A change that alters behaviour without
+    breaking a requirement is reported and passes: that is a judgement for the
+    reviewer, not for the exit code.
+    """
+    from model_based.review import render, review
+
+    result = review(_load(args.before), _load(args.after))
+    sys.stdout.write(render(result))
+    sys.stdout.flush()
+    if result.regressions:
+        print(f"\n{len(result.regressions)} requirement judgement(s) worse "
+              "than before", file=sys.stderr)
+    elif result.unwatched:
+        print(f"\nnote: {len(result.unwatched)} signal(s) changed that no "
+              "check watches", file=sys.stderr)
+    return 0 if result.ok else 1
+
+
 def cmd_simulate(args) -> int:
     """Run the model and print the trace, as CSV.
 
@@ -626,6 +655,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scenario", action="append", default=[], metavar="ID",
                    help="only this scenario; repeatable (default: all of them)")
     p.set_defaults(func=cmd_check)
+
+    p = sub.add_parser(
+        "review", help="what a change to the model did (the pull-request gate)")
+    p.add_argument("before", type=Path, help="the document as it was, e.g. "
+                                             "`git show main:model.json > /tmp/before.json`")
+    p.add_argument("after", type=Path, help="the document as proposed")
+    p.set_defaults(func=cmd_review)
 
     p = sub.add_parser(
         "simulate", help="run the block diagram and print the trace as CSV")

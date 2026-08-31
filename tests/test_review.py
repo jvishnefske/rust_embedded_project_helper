@@ -1,0 +1,261 @@
+"""Reviewing a CHANGE to a model, rather than a model.
+
+This is the half of model-based development that a `.slx` cannot do at all: a
+binary model means `git diff` says "binary files differ", so the model becomes
+the one artefact in the repository nobody reviews. Storing it as JSON gets a
+legible diff, and a legible diff is still only half the answer -- `lo: -1.0 ->
+-100.0` is one line either way, and that it breaks a safety requirement is the
+entire content of the review.
+
+Every test here is about that gap: the difference between what the text says
+changed and what the model says it did.
+"""
+
+import copy
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from model_based.project import document_from_dict
+from model_based.review import render, review
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / "src" / "model_based" / "example-system.json"
+
+
+def raw():
+    return json.loads(EXAMPLE.read_text(encoding="utf-8"))
+
+
+def edited(mutate):
+    after = copy.deepcopy(raw())
+    mutate(after)
+    return after
+
+
+def compare(after_raw, before_raw=None):
+    return review(document_from_dict(before_raw or raw()),
+                  document_from_dict(after_raw))
+
+
+def block(document, block_id):
+    return next(b for b in document["blocks"]["blocks"] if b["id"] == block_id)
+
+
+class TestWhatAChangeDid(unittest.TestCase):
+    def test_widening_a_saturation_limit_names_the_requirement_it_breaks(self):
+        """Two changed numbers; one broken safety requirement.
+
+        This is the regression this whole module exists for. The textual diff
+        is two lines about `hi` and `lo` and says nothing about actuators; the
+        review has to name REQ-COMMAND-LIMIT, the scenarios, and the sample.
+        """
+        def widen(document):
+            block(document, "sat")["params"].update({"hi": 100.0, "lo": -100.0})
+
+        result = compare(edited(widen))
+        self.assertFalse(result.ok)
+        broken = result.regressions
+        self.assertTrue(broken)
+        self.assertEqual({v.verifies for v in broken}, {"REQ-COMMAND-LIMIT"})
+        # Every scenario, not just the one somebody happened to look at.
+        self.assertEqual({v.scenario for v in broken},
+                         {"step-up", "step-down", "hard-over"})
+        for verdict in broken:
+            self.assertIs(verdict.before, True)
+            self.assertIs(verdict.after, False)
+            self.assertIn("is false", verdict.message,
+                          "the sample that broke it is the useful part")
+        text = render(result)
+        self.assertIn("REGRESSIONS", text)
+        self.assertIn("REQ-COMMAND-LIMIT", text)
+        self.assertIn("params.hi", text)
+
+    def test_a_prose_change_moves_nothing(self):
+        """Rewording a requirement is a real change and no behaviour at all.
+
+        A review that cried wolf over a comma would be turned off within a
+        week, which is the failure mode of most such tools.
+        """
+        def reword(document):
+            document["requirements"][0]["text"] = "Stays in range."
+
+        result = compare(edited(reword))
+        self.assertTrue(result.ok)
+        self.assertEqual([], result.verdicts)
+        self.assertEqual([], result.signals)
+        self.assertEqual(1, len(result.changes), result.changes)
+        self.assertIn("text", result.changes[0].path)
+
+    def test_reordering_the_file_is_not_a_change(self):
+        """Identity, not position.
+
+        A tool that reported a reordering as a rewrite would make every review
+        of a machine-edited document useless, and the editor rewrites the
+        whole document on every save.
+        """
+        def shuffle(document):
+            document["blocks"]["blocks"].reverse()
+            document["blocks"]["connections"].reverse()
+            document["checks"].reverse()
+
+        result = compare(edited(shuffle))
+        self.assertEqual([], result.changes, [str(c) for c in result.changes])
+        self.assertTrue(result.ok)
+
+    def test_deleting_a_check_is_a_regression_though_nothing_turns_red(self):
+        """The one a green build cannot catch.
+
+        Removing the check that verifies a requirement makes every remaining
+        judgement pass. The build is greener than it was and the model is less
+        verified, which is exactly the change a reviewer must be told about.
+        """
+        def delete(document):
+            document["checks"] = [c for c in document["checks"]
+                                  if c["id"] != "responds-to-a-step"]
+
+        result = compare(edited(delete))
+        self.assertFalse(result.ok, "losing coverage is not an improvement")
+        lost = result.regressions
+        self.assertTrue(lost)
+        for verdict in lost:
+            self.assertEqual("responds-to-a-step", verdict.check)
+            self.assertIs(verdict.before, True)
+            self.assertIsNone(verdict.after)
+        self.assertIn("absent", render(result))
+
+    def test_a_tuning_change_passes_and_still_reports_what_moved(self):
+        """Not every behaviour change is a regression.
+
+        Retuning a gain is the most ordinary edit there is. It must not fail
+        the gate -- that judgement is the reviewer's -- but the signals that
+        moved with nothing watching them are what the reviewer needs in order
+        to make it.
+        """
+        def retune(document):
+            block(document, "kp")["params"]["k"] = 2.4
+
+        result = compare(edited(retune))
+        self.assertTrue(result.ok)
+        self.assertEqual([], result.verdicts)
+        self.assertTrue(result.unwatched)
+        moved = {s.signal for s in result.signals}
+        self.assertIn("command", moved)
+        self.assertIn("BEHAVIOUR NO CHECK WATCHES", render(result))
+        # `command` is watched, so it is not in the part a reviewer is being
+        # warned about -- otherwise the warning means nothing.
+        self.assertNotIn("command", {s.signal for s in result.unwatched})
+
+    def test_a_rename_reads_as_a_removal_and_an_addition(self):
+        """Because that is what it is to everything downstream."""
+        def rename(document):
+            document["requirements"][0]["id"] = "REQ-RANGE"
+
+        result = compare(edited(rename))
+        verbs = {(c.verb, c.path) for c in result.changes}
+        self.assertIn(("removed", "requirement[REQ-COMMAND-LIMIT]"), verbs)
+        self.assertIn(("added", "requirement[REQ-RANGE]"), verbs)
+
+    def test_only_errors_this_change_introduced_are_reported(self):
+        """A review that blamed a change for a pre-existing error would be
+        unreadable until somebody fixed an unrelated thing."""
+        shadow = {"name": "Gain", "inputs": ["u"], "outputs": ["y"], "step": "u"}
+
+        introduced = compare(edited(lambda d: d.update(blockKinds=[shadow])))
+        self.assertEqual(["shadows-stock-block"],
+                         [f.code for f in introduced.introduced])
+        self.assertFalse(introduced.ok)
+
+        before = edited(lambda d: d.update(blockKinds=[shadow]))
+        after = copy.deepcopy(before)
+        block(after, "kp")["params"]["k"] = 2.4
+        carried = compare(after, before)
+        self.assertEqual([], carried.introduced,
+                         "the error was already there before this change")
+
+
+class TestThingsWithNoName(unittest.TestCase):
+    """A transition has no id, and is still the same transition after an edit."""
+
+    THERMOSTAT = ROOT / "examples" / "thermostat.json"
+
+    def thermostat(self):
+        return json.loads(self.THERMOSTAT.read_text(encoding="utf-8"))
+
+    def test_editing_a_guard_reads_as_an_edit_not_a_replacement(self):
+        before = self.thermostat()
+        after = copy.deepcopy(before)
+        for transition in after["machines"][0]["transitions"]:
+            if transition.get("guard") == "filtered > deadband":
+                transition["guard"] = "filtered > deadband * 3.0"
+
+        result = review(document_from_dict(before), document_from_dict(after))
+        self.assertEqual(1, len(result.changes), [str(c) for c in result.changes])
+        change = result.changes[0]
+        self.assertEqual("changed", change.verb)
+        self.assertIn("heating/sample/idle", change.path)
+        self.assertTrue(change.path.endswith(".guard"), change.path)
+
+        # And it is a real regression, which is the point of naming it well.
+        self.assertEqual(["REQ-HYSTERESIS"],
+                         [v.verifies for v in result.regressions])
+
+    def test_an_ambiguous_key_falls_back_rather_than_guessing(self):
+        """Two transitions may share state, event and target and differ only
+        by guard -- that is how a guard-ordered machine is written. The key is
+        then not a key, and pretending otherwise would pair the wrong two."""
+        before = self.thermostat()
+        transitions = before["machines"][0]["transitions"]
+        first = next(t for t in transitions if t.get("guard"))
+        twin = dict(first, guard="filtered > 99.0")
+        before["machines"][0]["transitions"] = [*transitions, twin]
+        after = copy.deepcopy(before)
+        after["machines"][0]["transitions"][-1]["guard"] = "filtered > 98.0"
+
+        result = review(document_from_dict(before), document_from_dict(after))
+        verbs = sorted(c.verb for c in result.changes)
+        self.assertEqual(["added", "removed"], verbs,
+                         [str(c) for c in result.changes])
+
+
+class TestTheCommand(unittest.TestCase):
+    def run_review(self, before, after):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for name, document in (("before", before), ("after", after)):
+                path = Path(tmp) / f"{name}.json"
+                path.write_text(json.dumps(document), encoding="utf-8")
+                paths.append(str(path))
+            return subprocess.run(
+                [sys.executable, "-m", "model_based.system_cli", "review", *paths],
+                capture_output=True, text=True, timeout=300,
+                cwd=ROOT, env={"PYTHONPATH": "src", "PATH": "/usr/bin:/bin"})
+
+    def test_a_broken_requirement_fails_the_gate(self):
+        def widen(document):
+            block(document, "sat")["params"]["hi"] = 100.0
+
+        proc = self.run_review(raw(), edited(widen))
+        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("REQ-COMMAND-LIMIT", proc.stdout)
+
+    def test_an_ordinary_change_passes_the_gate(self):
+        def retune(document):
+            block(document, "kp")["params"]["k"] = 2.4
+
+        proc = self.run_review(raw(), edited(retune))
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn("WHAT CHANGED", proc.stdout)
+        self.assertIn("no check watches", proc.stderr)
+
+    def test_no_change_says_so(self):
+        proc = self.run_review(raw(), raw())
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        self.assertIn("Nothing changed.", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
