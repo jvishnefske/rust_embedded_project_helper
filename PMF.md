@@ -1932,3 +1932,64 @@ another factor of five" question left open in iteration 34.
 - Deleting a wire is still a table row. Clicking a wire to remove it is the
   obvious next thing and I did not do it, because a single click that destroys
   something needs more thought than I gave this.
+
+## Iteration 37 — composites: a subgraph used as a block
+
+**The change.** `composites` in the document: a named subgraph with inputs,
+outputs and parameters, instantiated by naming it as a block's `kind` and
+expanded into the flat graph before anything else runs. The Blocks pane edits
+one with the same cards as the model.
+
+**Why this, against who the user is.** A block graph was flat, and
+`examples/attitude.json` is what that costs: 71 blocks expressing about twenty
+distinct ones, because three axes are three hand-written copies of one PID.
+Every real Simulink model has subsystems in it. A tool without them turns
+somebody's three-hundred-block model into three hundred blocks rather than into
+sixty, and that is not "harder" — it is the point at which they close the tab.
+It is also the answer to the question iteration 34 left open, which I could not
+answer then: *what survives another factor of five?*
+
+**The design call, made in DESIGN.md before building.** Expand before
+scheduling. The scheduler, the generator, the interpreter and the verifier are
+unchanged and cannot be wrong about composites, because none of them knows
+composites exist. The alternative — a per-port feedthrough summary carried
+through the scheduler — means re-deriving the one rule the whole schedule rests
+on, for a second kind of node. Writing the analysis down first was worth it;
+every hard part it named turned out to be the hard part.
+
+**The test that makes it a feature rather than a second model.**
+`examples/attitude-composed.json` is the same controller as the flat one,
+written as 8 instances of 2 composites, and the two generate **byte-identical
+Rust**. If they did not, a composite would be a second way to say the same
+thing and somebody would have to know which one their board was running. It
+took two attempts to make them equal, and both differences were mine: a block I
+had named `thr` instead of `thr_filt`, and `0.0 - kd / dt` where the flat model
+had `-kd / dt` — which differ by the sign of zero.
+
+**Where I broke my own habit, deliberately.** `document.blocks` is now the
+EXPANDED graph, and the authored form lives in `source_blocks`. The obvious
+design was to keep `blocks` as authored and call `expand()` at each consumer —
+and there are about twenty-eight of them. Iteration 32 swept for exactly that
+class of miss, found three, and still missed a fourth that iteration 34 caught
+by accident. A consumer cannot forget an expansion it never performs.
+
+**And the register earned its keep again.** Adding composites put 36 new fields
+in front of `test_editor_reaches_the_schema`, which failed the build. Deferring
+them all as "authored as text" would have been the exact trap the register was
+built to prevent. What made it cheap instead was noticing that a composite has
+the same shape as the model — inputs, outputs, blocks, connections — so the
+Blocks pane edits either, and stepping into one is a switch rather than a
+second editor. Nineteen fields reachable, seventeen deferred with reasons.
+
+**What I want falsified by a real user.**
+- Instances are created from the Blocks table, not the diagram. So the flow is
+  still "add a row, pick the kind", and the thing I fixed last iteration
+  (wiring) is now the easy half of a two-part job.
+- Nothing warns that editing a composite changes every instance. That is both
+  what makes it worth having and what makes it dangerous, and `mbsys review`
+  would say so after the fact but the editor does not say so during.
+- I cannot see, from inside a composite, which instances use it.
+- Expansion means the generated `step` is as long as the flat graph — 381 lines
+  either way. I believe that is right, because it stays straight-line code the
+  optimiser sees whole. Somebody looking at generated firmware for a
+  three-hundred-block model may disagree.

@@ -162,10 +162,60 @@ REACHABLE = {
     "kinds[].output_expr": "Block kinds card, state row, 'outputs'",
     "kinds[].updates": "Block kinds card, state row, '+ state'",
     "kinds[].rate_transition": "Block kinds card, 'crosses rates'",
+
+    # Composites: the Blocks pane edits one by switching which graph it is on.
+    # A composite has the same shape as the model -- inputs, outputs, blocks,
+    # connections -- so the same cards edit either, which is why none of this
+    # needed a second editor.
+    "composites": "Editing card, the composite chips",
+    "composites[].name": "Editing card chip, then the Name field",
+    "composites[].doc": "Editing card, the description beside the chip",
+    "composites[].inputs": "the Inputs field, while editing a composite",
+    "composites[].outputs": "the Outputs field, while editing a composite",
+    "composites[].params": "the Parameters field, while editing a composite",
+    "composites[].blocks": "Blocks card, while editing a composite",
+    "composites[].blocks[].id": "Blocks card, while editing a composite",
+    "composites[].blocks[].kind": "Blocks card, while editing a composite",
+    "composites[].blocks[].params": "Blocks card -- a text field there, not a "
+                                    "number, because a parameter inside a "
+                                    "composite may be an expression over its own",
+    "composites[].blocks[].rate_hz": "Blocks card, while editing a composite",
+    "composites[].connections": "Connections card, or drawn on the diagram",
+    "composites[].connections[].source": "Connections card, or the diagram",
+    "composites[].connections[].source[].block": "Connections card, or the diagram",
+    "composites[].connections[].source[].port": "Connections card, or the diagram",
+    "composites[].connections[].target": "Connections card, or the diagram",
+    "composites[].connections[].target[].block": "Connections card, or the diagram",
+    "composites[].connections[].target[].port": "Connections card, or the diagram",
 }
 
 #: Fields nobody can set, and the reason that is acceptable for now.
 DEFERRED = {
+    # `blocks` is the EXPANDED graph and `source_blocks` is what was written.
+    # The editor edits the document as JSON and never sees either name: it
+    # edits `blocks` in the file, which is the authored form. These fields
+    # exist so two dozen Python consumers cannot accidentally compute with a
+    # model that is not the one on disk.
+    "source_blocks": "the authored graph, kept for serialisation; the editor "
+                     "edits the same thing under `blocks` in the document",
+    "source_blocks[].name": "see source_blocks",
+    "source_blocks[].inputs": "see source_blocks",
+    "source_blocks[].outputs": "see source_blocks",
+    "source_blocks[].stimulus": "see source_blocks",
+    "source_blocks[].blocks": "see source_blocks",
+    "source_blocks[].blocks[].id": "see source_blocks",
+    "source_blocks[].blocks[].kind": "see source_blocks",
+    "source_blocks[].blocks[].params": "see source_blocks",
+    "source_blocks[].blocks[].rate_hz": "see source_blocks",
+    "source_blocks[].connections": "see source_blocks",
+    "source_blocks[].connections[].source": "see source_blocks",
+    "source_blocks[].connections[].source[].block": "see source_blocks",
+    "source_blocks[].connections[].source[].port": "see source_blocks",
+    "source_blocks[].connections[].target": "see source_blocks",
+    "source_blocks[].connections[].target[].block": "see source_blocks",
+    "source_blocks[].connections[].target[].port": "see source_blocks",
+    "composite_error": "what went wrong expanding a composite; reported as a "
+                       "finding, never authored",
     "kinds[].state_fields": "derived from `updates` -- a state field exists "
                             "because something writes it, so authoring the "
                             "two separately could only disagree",

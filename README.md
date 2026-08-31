@@ -286,6 +286,60 @@ that feeds in a deliberately broken block and asserts `E0425`.
 If blocks ever need to be *Rust crates* contributed by third parties, that is
 the point where `inventory` earns its keep — and the recommendation would flip.
 
+#### A subgraph used as a block
+
+A block graph was **flat**, and `examples/attitude.json` is what that costs: 71
+blocks expressing about twenty distinct ones, because the three axes are three
+hand-written copies of one PID and the four motors are four copies of one
+mixing chain. Every real Simulink model has subsystems in it, so a tool without
+them turns somebody's three-hundred-block model into three hundred blocks
+rather than into sixty.
+
+A `composites` entry is a named subgraph — inputs, outputs, parameters, blocks,
+connections — instantiated by naming it as a block's `kind`:
+
+```json
+{ "id": "roll", "kind": "RateAxis",
+  "params": { "kp": 0.14, "ki": 0.09, "kd": 0.004, "dt": 0.002,
+              "band": 0.02, "iclamp": 0.3 } }
+```
+
+**A composite is expanded before anything runs.** The scheduler, the generator,
+the interpreter and the verifier never see one: `roll` becomes `roll_db`,
+`roll_filt`, `roll_err` and so on, and the Kahn ordering, the
+direct-feedthrough rule and the generated `step` are exactly what they were.
+The alternative — carrying a per-port feedthrough summary for a composite
+through the scheduler — means re-deriving the one rule the whole schedule rests
+on, for a second kind of node.
+
+`examples/attitude-composed.json` is the same controller written as **8
+instances of 2 composites**, and a test asserts the two documents generate
+**byte-identical Rust**. That equality is the point: a composite is a way of
+writing the model, not a second model, and nobody has to know which one their
+board is running.
+
+An inner parameter may be an **expression over the composite's own**:
+
+```json
+{ "id": "d", "kind": "Gain", "params": { "k": "-kd / dt" } }
+```
+
+evaluated once at expansion, in the same language as everything else. Without
+it two instances could only differ by numbers somebody worked out by hand,
+which is most of the reason to write the chain out three times in the first
+place.
+
+The editor edits a composite with the *same cards* as the model, because a
+composite has the same shape. Stepping into one is a switch at the top of the
+Blocks pane, not a second editor — the diagram draws its interior with its
+ports as the boundary, and the parameter cells become text because a parameter
+in there is an expression.
+
+A composite that contains itself is refused rather than unrolled; there is no
+finite expansion, and picking a depth would generate a model nobody wrote. An
+expansion that fails is one finding, and the block-graph checks are skipped
+rather than reporting the composite as an unknown kind twenty times.
+
 ### At the size a real model is
 
 Every worked model here was six blocks or fewer, and a tool that becomes

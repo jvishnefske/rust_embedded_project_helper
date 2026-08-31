@@ -99,7 +99,47 @@ confirmation, and neither exists yet.
 
 ---
 
-## Subflows: the biggest open idea
+## Composites (done, iteration 37)
+
+Built as analysed below, and the analysis held: **expand before scheduling**.
+`composite.py` turns every instance into its contents before anything else runs,
+so the scheduler, the generator, the simulator and the verifier are unchanged
+and cannot be wrong about composites, because none of them knows composites
+exist.
+
+The proof is `examples/attitude-composed.json`: the same controller as
+`examples/attitude.json`, written as **8 instances of 2 composites instead of
+71 hand-written blocks**, generating **byte-identical Rust**. That equality is
+a test, and it is the thing that makes a composite a way of *writing* the model
+rather than a second model.
+
+Two decisions worth keeping:
+
+- **`document.blocks` is the EXPANDED graph.** The authored form lives in
+  `source_blocks` and is read only when saving. The alternative -- leaving
+  `blocks` as authored and calling `expand()` at each of ~28 consumers -- is
+  how the last extension point ended up half-wired (iteration 32 swept for
+  exactly that and still missed one). A consumer cannot forget an expansion it
+  never performs.
+- **An inner parameter may be an expression over the composite's own.**
+  `-kd / dt` for a derivative gain, evaluated once at expansion in the same
+  language as everything else. Without it, two instances can only differ by
+  numbers somebody worked out by hand, and the composite stops being worth
+  having.
+
+The editor edits a composite with the *same cards* as the model, because a
+composite has the same shape -- inputs, outputs, blocks, connections. Stepping
+into one is a switch, not a second editor.
+
+### Still open
+
+- A composite instance cannot be created from the diagram, only from the
+  Blocks table.
+- There is no way to see, from inside a composite, which instances use it.
+- Nothing warns that editing a composite changes every instance of it, which
+  is both what makes it worth having and what makes it dangerous.
+
+## The original analysis
 
 A block graph here is **flat**. In `examples/attitude.json` the three axes are
 three hand-written copies of the same PID, and the four motors are four copies
@@ -111,7 +151,9 @@ open by iteration 34: *what survives another factor of five?* A production
 attitude controller with mode logic, failsafes and sensor fusion is several
 hundred blocks flat, and perhaps sixty composed.
 
-It is not a small feature, and the hard parts are specific to this project:
+It was not a small feature, and the hard parts were specific to this project.
+Recorded as written, because each of these calls was made on the reasoning
+below rather than after the fact:
 
 - **Scheduling across the boundary.** The schedule is a Kahn ordering over the
   whole graph, and direct feedthrough is per-port. A composite is
@@ -134,8 +176,8 @@ It is not a small feature, and the hard parts are specific to this project:
   These are different things and conflating them would break the property that
   a kind can be evaluated as well as emitted.
 
-Until it exists, a realistic model is written by a script, which is exactly the
-complaint that motivated iteration 36.
+Before it existed a realistic model was written by a script, which is exactly
+the complaint that motivated iteration 36.
 
 ---
 

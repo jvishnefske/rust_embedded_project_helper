@@ -348,6 +348,11 @@ const state = {
   //: Which finding groups the reader has opened, by code.
   //: A wire in the air: the port a connection is being drawn from, if any.
   wiring: null,
+  //: Which graph the Blocks pane is editing: null for the model itself, or
+  //  the name of one of its composites. A composite has the same shape as the
+  //  model -- inputs, outputs, blocks, connections -- which is why one pane
+  //  can edit either.
+  editing: null,
   openFindings: new Set(),
   //: Cards the reader has folded or unfolded by hand, by title. A card not
   //  named here folds on size alone.
@@ -1525,7 +1530,7 @@ function blankGraph() {
    document at the moment there is a block to put in it. */
 let draftGraph = null;
 function graphOf() {
-  const graph = state.doc.blocks
+  const graph = editingComposite() || state.doc.blocks
     || (draftGraph = draftGraph || blankGraph());
   graph.blocks = graph.blocks || [];
   graph.connections = graph.connections || [];
@@ -1536,7 +1541,9 @@ function graphOf() {
 }
 
 function attachGraph(graph) {
-  state.doc.blocks = graph;
+  // A composite is already inside the document; only the model's own graph
+  // may be a draft that has not been attached yet.
+  if (!editingComposite()) state.doc.blocks = graph;
   draftGraph = null;
 }
 
@@ -1544,11 +1551,39 @@ function documentKinds() {
   return (state.doc.blockKinds = state.doc.blockKinds || []);
 }
 
+function documentComposites() {
+  return (state.doc.composites = state.doc.composites || []);
+}
+
+/* The composite being edited, if any. Falls back to the model when the name
+   no longer names anything -- deleting one should not leave the pane pointing
+   at nothing. */
+function editingComposite() {
+  if (!state.editing) return null;
+  const found = documentComposites().find((c) => c.name === state.editing);
+  if (!found) state.editing = null;
+  return found || null;
+}
+
 /* The stock catalogue the service reported, plus whatever this document
    defines. One lookup, so a kind somebody wrote is offered, drawn and wired
    exactly like a builtin -- which is the whole claim. */
 function allKinds() {
   const merged = { ...(state.kinds || {}) };
+  /* A composite is instantiated exactly like a kind, and the diagram, the
+     tables and the port handles all ask the same question of both: what are
+     its ports and parameters. What differs is how it is DEFINED, which is
+     none of their business. */
+  for (const composite of documentComposites()) {
+    if (!composite.name || composite.name === state.editing) continue;
+    merged[composite.name] = {
+      doc: composite.doc || "",
+      inputs: composite.inputs || [],
+      outputs: composite.outputs || [],
+      params: composite.params || [],
+      stateful: false, direct_feedthrough: true, composite: true,
+    };
+  }
   for (const kind of documentKinds()) {
     if (!kind.name) continue;
     merged[kind.name] = {
@@ -1946,7 +1981,12 @@ function renderBlockTable(graph) {
             ? h("div", { class: "params" }, ...kind.params.map((name) =>
                 h("label", { class: "param" },
                   h("span", { class: "muted" }, name),
-                  numberInput(block.params, name, { blank: 0 }))))
+                  // Inside a composite a parameter may be an expression over
+                  // the composite's own -- `-kd / dt` for a derivative gain --
+                  // which is the whole reason two instances can differ.
+                  editingComposite()
+                    ? textInput(block.params, name, { placeholder: "0" })
+                    : numberInput(block.params, name, { blank: 0 }))))
             : h("span", { class: "muted" }, "—")),
           h("td", { style: "width:104px" }, numberInput(block, "rate_hz", { blank: null })),
           h("td", { class: "shrink" }, removeButton(graph.blocks, index)));
@@ -2162,15 +2202,22 @@ function renderScheduleCard(graph) {
 
 function renderBlocks() {
   const graph = graphOf();
+  const composite = editingComposite();
   ensureSchedule(graph);
-  ensureTrace(graph);
+  if (!composite) ensureTrace(graph);
   $("pane").replaceChildren(
+    renderWhichGraph(),
     h("div", { class: "card" },
       cardHeader(graph.name || "model"),
       h("div", { class: "grid2", style: "margin-bottom:12px" },
         ...field("Name", textInput(graph, "name")),
         ...field("Inputs", nameListInput(graph, "inputs"), "comma separated"),
         ...field("Outputs", nameListInput(graph, "outputs"), "comma separated"),
+        ...(composite
+          ? field("Parameters", nameListInput(composite, "params"),
+                  "an instance supplies these; a block below may use any of "
+                  + "them as an expression")
+          : []),
       ),
       h("div", { id: "diagram" }, renderDiagram(graph)),
       h("p", { class: "hint" },
@@ -2183,13 +2230,71 @@ function renderBlocks() {
     ),
     // What the model does, then what it is made of. Somebody arriving wants
     // evidence before they want a parameter table, and the evidence is the
-    // diagram, the trace and the verdicts.
-    renderScope(graph),
-    h("div", { id: "checks" }, renderRequirements(), renderCheckEditor()),
+    // diagram, the trace and the verdicts. A composite has none of that: it
+    // is not run on its own, and requirements are about the system.
+    ...(composite ? [] : [
+      renderScope(graph),
+      h("div", { id: "checks" }, renderRequirements(), renderCheckEditor()),
+    ]),
     renderBlockTable(graph),
     renderConnectionTable(graph),
-    renderKindEditor(),
+    ...(composite ? [] : [renderKindEditor()]),
     h("div", { id: "schedcard" }, renderScheduleCard(graph)),
+  );
+}
+
+/* Which graph the pane is editing. A composite has the same shape as the model
+   -- inputs, outputs, blocks, connections -- so the same cards edit either,
+   and stepping into one is a switch rather than a second editor. */
+function renderWhichGraph() {
+  const composites = documentComposites();
+  const here = editingComposite();
+  const chip = (label, name, title) => h("button", {
+    class: `chip ${state.editing === name ? "s0" : "off"}`, title,
+    onclick: () => { state.editing = name; state.wiring = null; render(); },
+  }, label);
+
+  return h("div", { class: "card", id: "whichgraph" },
+    cardHeader("Editing",
+      h("span", { class: "sub" }, here ? "a composite" : "the model"),
+      h("button", {
+        class: "icon",
+        onclick: () => {
+          const name = `Part${composites.length + 1}`;
+          composites.push({ name, inputs: ["u"], outputs: ["y"], params: [],
+                            blocks: [], connections: [] });
+          state.editing = name;
+          touch({ rerender: true });
+        },
+      }, "+ New composite")),
+    h("div", { class: "chips" },
+      chip(state.doc.name || "the model", null, "the system itself"),
+      ...composites.map((c) => chip(c.name, c.name,
+        `${(c.inputs || []).length} in, ${(c.outputs || []).length} out`)),
+      here ? h("button", {
+        class: "icon",
+        onclick: () => {
+          const used = ((state.doc.blocks || {}).blocks || [])
+            .some((b) => b.kind === here.name);
+          if (used) return;
+          state.doc.composites = composites.filter((c) => c !== here);
+          state.editing = null;
+          touch({ rerender: true });
+        },
+        title: ((state.doc.blocks || {}).blocks || [])
+          .some((b) => b.kind === here.name)
+          ? "a block in the model is an instance of this" : "remove it",
+      }, "\u00d7 remove") : null),
+    h("p", { class: "hint" }, here
+      ? "A composite is a subgraph used as a block. It is expanded into the "
+        + "model before anything is scheduled, generated or verified, so the "
+        + "firmware is the same as if you had written every block out by hand "
+        + "-- and a block below may take any of the parameters above as an "
+        + "expression, which is what makes two instances differ."
+      : "A composite is a subgraph used as a block: define one here, then place "
+        + "it in the model as many times as you like. Three axes of a rate "
+        + "controller are one composite and three instances, rather than three "
+        + "copies of the same fourteen blocks."),
   );
 }
 

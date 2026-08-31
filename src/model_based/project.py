@@ -47,6 +47,13 @@ from model_based.channels import (
     validate_channels,
 )
 from model_based.codegen import generate_lib_rs as generate_blocks_rs
+from model_based.composite import (
+    Composite,
+    CompositeError,
+    composite_from_dict,
+    composite_to_dict,
+    expand,
+)
 from model_based.device import (
     DeviceBinding,
     device_from_dict,
@@ -109,10 +116,29 @@ class SystemDocument:
     #: paths as a builtin. So a contributed block is simulated, checked and
     #: generated on the day it is written rather than trusted.
     kinds: list[BlockKind] = field(default_factory=list)
+    #: Subgraphs used as blocks. See `composite.py`: they are expanded into
+    #: `blocks` at load, so nothing downstream knows they exist.
+    composites: list[Composite] = field(default_factory=list)
+    #: The block graph AS WRITTEN, when it differs from `blocks` because a
+    #: composite was expanded. Serialisation reads this; nothing else should.
+    #:
+    #: `blocks` is deliberately the FLAT graph rather than the authored one.
+    #: Sweeping two dozen consumers to call an `expand` they could each forget
+    #: is how the last extension point ended up half-wired, and a consumer that
+    #: forgets this one would schedule, generate and verify a model that is not
+    #: the one on disk.
+    source_blocks: BlockGraph | None = None
+    #: What went wrong expanding a composite, if anything. Kept rather than
+    #: raised for the same reason a malformed kind is: the editor saves what
+    #: somebody is halfway through writing.
+    composite_error: str | None = None
     #: Kinds that did not parse, kept verbatim so that saving a document does
     #: not silently delete what somebody was in the middle of typing. They are
     #: reported by `validate_document` and are absent from `catalogue`.
     malformed_kinds: list[dict[str, Any]] = field(default_factory=list)
+
+    def composites_by_name(self) -> dict[str, Composite]:
+        return {c.name: c for c in self.composites}
 
     def catalogue(self) -> dict[str, BlockKind]:
         """The stock catalogue extended with this document's own kinds."""
@@ -143,6 +169,7 @@ class SystemDocument:
 
 def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
     kinds, malformed = _kinds_from_dict(doc)
+    composites, bad_composite = _composites_from_dict(doc)
     blocks = doc.get("blocks")
     graph = None
     if blocks:
@@ -174,7 +201,6 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         equations=[equation_from_dict(e) for e in doc.get("equations", [])],
         machines=_machines_from_dict(doc),
         channels=system_from_dict(doc["channels"]) if doc.get("channels") else None,
-        blocks=graph,
         device=device_from_dict(doc["device"]) if doc.get("device") else None,
         requirements=[Requirement(r["id"], r.get("text", ""))
                       for r in doc.get("requirements", [])],
@@ -182,7 +208,36 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         scenarios=_scenarios_from_dict(doc, graph),
         kinds=kinds,
         malformed_kinds=malformed,
+        composites=composites,
+        **_expanded(graph, composites, bad_composite),
     )
+
+
+def _composites_from_dict(doc: dict[str, Any]) -> tuple[list[Composite], str | None]:
+    out: list[Composite] = []
+    for raw in doc.get("composites", []):
+        try:
+            out.append(composite_from_dict(raw))
+        except (CompositeError, KeyError, TypeError, AttributeError) as error:
+            return out, str(error)
+    return out, None
+
+
+def _expanded(graph, composites, already: str | None) -> dict[str, Any]:
+    """The flat graph, and the authored one when they differ."""
+    if graph is None or not composites:
+        return {"blocks": graph, "composite_error": already}
+    if already is not None:
+        return {"blocks": graph, "source_blocks": graph,
+                "composite_error": already}
+    try:
+        flat = expand(graph, {c.name: c for c in composites})
+    except (CompositeError, GraphError) as error:
+        # Unexpandable: everything downstream sees the graph as written, which
+        # reports the composite as an unknown block kind. Loud, and true.
+        return {"blocks": graph, "source_blocks": graph,
+                "composite_error": str(error)}
+    return {"blocks": flat, "source_blocks": graph}
 
 
 def _kinds_from_dict(doc: dict[str, Any]) -> tuple[list[BlockKind], list[dict]]:
@@ -266,8 +321,10 @@ def document_to_dict(document: SystemDocument) -> dict[str, Any]:
     if document.kinds or document.malformed_kinds:
         out["blockKinds"] = ([kind_to_dict(k) for k in document.kinds]
                              + list(document.malformed_kinds))
-    if document.blocks is not None:
-        graph = document.blocks
+    if document.composites:
+        out["composites"] = [composite_to_dict(c) for c in document.composites]
+    graph = document.source_blocks or document.blocks
+    if graph is not None:
         out["blocks"] = {
             "name": graph.name,
             "inputs": list(graph.inputs),
@@ -294,6 +351,52 @@ def _prefixed(domain: str, findings: list[Finding]) -> list[Finding]:
     return [
         Finding(f.severity, f.code, f"{domain}:{f.subject}", f.message) for f in findings
     ]
+
+
+def validate_composites(document: SystemDocument) -> list[Finding]:
+    """What is wrong with the subgraphs this document uses as blocks.
+
+    An expansion that failed is reported here rather than raised at load,
+    because the editor saves what somebody is halfway through writing. When it
+    fails, `blocks` is the graph as WRITTEN, so every other check will also
+    report the composite as an unknown block kind -- which is loud, and true.
+    """
+    findings: list[Finding] = []
+    if document.composite_error:
+        findings.append(Finding(
+            "ERROR", "bad-composite", "composites", document.composite_error))
+
+    seen: set[str] = set()
+    for composite in document.composites:
+        subject = f"composites:{composite.name}"
+        if composite.name in seen:
+            findings.append(Finding(
+                "ERROR", "duplicate-composite", subject,
+                "two composites share a name, so which one an instance means "
+                "depends on the order they are stored in"))
+        seen.add(composite.name)
+        if composite.name in BUILTIN or composite.name in {k.name for k in document.kinds}:
+            findings.append(Finding(
+                "ERROR", "composite-shadows-kind", subject,
+                f"{composite.name} is also a block kind, and a block naming it "
+                "would mean whichever the expander reached first"))
+        # A port nothing inside is wired to is a wire that goes nowhere: the
+        # instance offers it, and connecting to it silently does nothing.
+        wired_in = {c.source.port for c in composite.connections if c.source.block is None}
+        wired_out = {c.target.port for c in composite.connections if c.target.block is None}
+        for port in composite.inputs:
+            if port not in wired_in:
+                findings.append(Finding(
+                    "WARNING", "composite-port-unused", f"{subject}/{port}",
+                    "nothing inside reads this input, so a wire into it goes "
+                    "nowhere"))
+        for port in composite.outputs:
+            if port not in wired_out:
+                findings.append(Finding(
+                    "ERROR", "composite-output-undriven", f"{subject}/{port}",
+                    "nothing inside drives this output, so an instance would "
+                    "produce a signal that does not exist"))
+    return findings
 
 
 def validate_kinds(document: SystemDocument) -> list[Finding]:
@@ -363,6 +466,16 @@ def validate_document(
     findings: list[Finding] = []
     findings += _prefixed("equations", validate_equations(document.equations))
     findings += validate_kinds(document)
+    findings += validate_composites(document)
+    if document.composite_error:
+        # `blocks` is the graph as written, so every check below would report
+        # the composite as an unknown block kind and bury the one finding that
+        # explains why. One cause, one message.
+        findings.append(Finding(
+            "WARNING", "blocks-unchecked", "blocks",
+            "the block graph was not checked, because a composite in it could "
+            "not be expanded"))
+        return sort_findings(findings)
 
     seen: set[str] = set()
     for machine in document.machines:

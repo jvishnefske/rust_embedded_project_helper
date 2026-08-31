@@ -957,6 +957,92 @@ class TestTheEditorInABrowser(unittest.TestCase):
         """The handle for one port, addressed the way the wire is."""
         return page.locator(f'.diagram circle.hit[data-port="{side}:{block or ""}.{name}"]')
 
+    COMPOSED = ROOT / "examples" / "attitude-composed.json"
+
+    def open_composed(self):
+        page = self.browser.new_page(viewport={"width": 1400, "height": 1000})
+        self.errors = []
+        page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        page.goto(f"http://127.0.0.1:{self.port}/editor", wait_until="networkidle")
+        page.evaluate("(text) => { state.doc = JSON.parse(text); "
+                      "state.sim = {scenario: 'roll-step', show: []}; "
+                      "showTab('blocks'); touch({rerender: true}); }",
+                      self.COMPOSED.read_text(encoding="utf-8"))
+        page.wait_for_selector("#whichgraph", timeout=20_000)
+        page.wait_for_timeout(600)
+        return page
+
+    def test_a_composite_is_one_block_in_the_model(self):
+        """Eight instances where the flat model has seventy-one blocks.
+
+        An instance has to be drawn, wired and parameterised exactly like a
+        builtin, because how it is DEFINED is none of the diagram's business.
+        """
+        page = self.open_composed()
+        drawn = page.eval_on_selector_all(
+            ".diagram text.gid", "n => n.map(t => t.textContent)")
+        self.assertIn("roll", drawn)
+        self.assertIn("m1", drawn)
+        self.assertNotIn("roll_p", drawn, "the interior is not in this view")
+        # Its ports come from the composite, so a wire can be drawn to one.
+        self.assertTrue(page.locator(
+            '.diagram circle.hit[data-port="in:roll.gyro"]').count())
+        kinds = page.eval_on_selector_all(
+            ".card:has-text('BLOCKS') tbody tr select option", "n => n.map(o => o.value)")
+        self.assertIn("RateAxis", kinds)
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_stepping_into_a_composite_edits_it_with_the_same_cards(self):
+        """A composite has the shape of the model -- inputs, outputs, blocks,
+        connections -- so this is a switch, not a second editor."""
+        page = self.open_composed()
+        page.click("#whichgraph .chip:has-text('RateAxis')")
+        page.wait_for_timeout(800)
+
+        self.assertEqual("RateAxis", page.evaluate("() => state.editing"))
+        drawn = page.eval_on_selector_all(
+            ".diagram text.gid", "n => n.map(t => t.textContent)")
+        for inner in ("db", "filt", "err", "acc", "cmd", "gyro", "demand"):
+            self.assertIn(inner, drawn)
+        # The scope and the verdicts are about the system, and a composite is
+        # not run on its own.
+        self.assertEqual(0, page.locator(".card:has-text('SCOPE')").count())
+        self.assertEqual(0, page.locator("#requirements").count())
+
+        # A parameter inside a composite is an expression over its own.
+        values = page.eval_on_selector_all(
+            ".card:has-text('BLOCKS') tbody input.mono", "n => n.map(i => i.value)")
+        self.assertIn("band", values, values[:12])
+        self.assertIn("-kd / dt", values, values[:20])
+
+        page.click("#whichgraph .chip:has-text('attitude')")
+        page.wait_for_timeout(600)
+        self.assertIsNone(page.evaluate("() => state.editing"))
+        self.assertTrue(page.locator(".card:has-text('SCOPE')").count())
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_editing_a_composite_changes_every_instance(self):
+        """That is what makes it worth having, and what makes it dangerous."""
+        page = self.open_composed()
+        page.click("#whichgraph .chip:has-text('MotorMix')")
+        page.wait_for_timeout(600)
+        page.evaluate("""() => {
+            const graph = graphOf();
+            graph.blocks.find(b => b.id === "lim").params.hi = 0.9;
+            touch({rerender: true});
+        }""")
+        page.wait_for_timeout(500)
+        limits = page.evaluate("""() => state.doc.composites
+            .find(c => c.name === 'MotorMix').blocks
+            .find(b => b.id === 'lim').params.hi""")
+        self.assertEqual(0.9, limits)
+        # Four instances, one definition: the document says it once.
+        self.assertEqual(4, page.evaluate("""() => state.doc.blocks.blocks
+            .filter(b => b.kind === 'MotorMix').length"""))
+        page.close()
+
     def test_a_wire_can_be_drawn_on_the_diagram(self):
         """Connections were four dropdowns a row, a hundred and two times.
 
