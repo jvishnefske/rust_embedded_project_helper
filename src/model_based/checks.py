@@ -390,7 +390,7 @@ def telemetry_overflow(document, trace, machine) -> list[Finding]:
 
 
 def verify(graph, scenarios, checks, *, known=None, machine=None,
-           period=None, document=None) -> Verification:
+           period=None, document=None, kinds=None) -> Verification:
     """Run every scenario and judge every check that applies to it.
 
     A check with no applicable scenario is reported rather than skipped: a
@@ -406,13 +406,21 @@ def verify(graph, scenarios, checks, *, known=None, machine=None,
     from model_based.graph import GraphError
     from model_based.simulate import run_scenario
 
+    # The document's own block kinds, not just the stock nine. Taken from the
+    # document when there is one, so that a caller cannot forget: this is the
+    # gate a pipeline runs, and a gate that cannot resolve half the diagram
+    # reports every scenario as unrunnable.
+    if kinds is None and document is not None:
+        kinds = document.catalogue()
+
     by_scenario: dict[str, list[CheckResult]] = {}
     findings: list[Finding] = []
     ran: set[str] = set()
 
     for scenario in scenarios:
         try:
-            trace = run_scenario(graph, scenario, machine=machine, period=period)
+            trace = run_scenario(graph, scenario, machine=machine,
+                                 period=period, kinds=kinds)
         except (ExprError, GraphError, BlockError) as exc:
             # Reported, not raised: one unrunnable scenario must not hide the
             # verdicts of every other one.
@@ -440,6 +448,15 @@ def verify(graph, scenarios, checks, *, known=None, machine=None,
             continue
         if any(name in universe for name in check.scenarios):
             continue  # left out of this run on purpose, not unrunnable
+        if not check.scenarios:
+            # It applies to everything and still did not run, which means no
+            # scenario ran at all. Saying "applies only to <nothing>" would
+            # send somebody hunting a scenarios list that is not the problem.
+            findings.append(Finding(
+                "ERROR", "check-never-runs", check.id,
+                "no scenario ran, so this check was never judged. A check "
+                "nothing runs is not a check that passed."))
+            continue
         findings.append(Finding(
             "ERROR", "check-never-runs", check.id,
             f"applies only to {', '.join(check.scenarios)}, none of which "

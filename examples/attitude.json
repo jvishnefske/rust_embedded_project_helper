@@ -1,0 +1,1641 @@
+{
+  "name": "attitude",
+  "equations": [],
+  "machines": [],
+  "requirements": [
+    {
+      "id": "REQ-MOTOR-RANGE",
+      "text": "No motor is ever commanded outside 0 to 1."
+    },
+    {
+      "id": "REQ-NO-WINDUP",
+      "text": "The integrator cannot wind up beyond its clamp."
+    },
+    {
+      "id": "REQ-ROLL-TRACKS",
+      "text": "A roll rate command is followed within 100 ms."
+    },
+    {
+      "id": "REQ-YAW-BOUNDED",
+      "text": "The yaw demand stays within the actuator range."
+    },
+    {
+      "id": "REQ-IDLE-STILL",
+      "text": "With no stick and no rotation, every motor sits at throttle."
+    }
+  ],
+  "checks": [
+    {
+      "id": "m1-range",
+      "signal": "m1",
+      "expect": "x >= 0.0 && x <= 1.0",
+      "verifies": "REQ-MOTOR-RANGE"
+    },
+    {
+      "id": "m2-range",
+      "signal": "m2",
+      "expect": "x >= 0.0 && x <= 1.0",
+      "verifies": "REQ-MOTOR-RANGE"
+    },
+    {
+      "id": "m3-range",
+      "signal": "m3",
+      "expect": "x >= 0.0 && x <= 1.0",
+      "verifies": "REQ-MOTOR-RANGE"
+    },
+    {
+      "id": "m4-range",
+      "signal": "m4",
+      "expect": "x >= 0.0 && x <= 1.0",
+      "verifies": "REQ-MOTOR-RANGE"
+    },
+    {
+      "id": "roll-integrator-clamped",
+      "signal": "roll_iclamp",
+      "expect": "fabs(x) <= 0.3",
+      "verifies": "REQ-NO-WINDUP"
+    },
+    {
+      "id": "roll-follows",
+      "signal": "roll_demand",
+      "expect": "x > 0.05",
+      "verifies": "REQ-ROLL-TRACKS",
+      "scenarios": [
+        "roll-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "yaw-bounded",
+      "signal": "yaw_demand",
+      "expect": "fabs(x) <= 1.0",
+      "verifies": "REQ-YAW-BOUNDED"
+    },
+    {
+      "id": "idle-motors",
+      "signal": "m1",
+      "expect": "fabs(x - 0.4) < 0.05",
+      "verifies": "REQ-IDLE-STILL",
+      "start": 0.2,
+      "scenarios": [
+        "hover"
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "roll-step",
+      "stimulus": {
+        "roll_cmd": "t < 0.05 ? 0.0 : 0.5",
+        "throttle": "0.4"
+      },
+      "steps": 400,
+      "dt": 0.002
+    },
+    {
+      "id": "hover",
+      "stimulus": {
+        "throttle": "0.4"
+      },
+      "steps": 400,
+      "dt": 0.002
+    },
+    {
+      "id": "gust",
+      "stimulus": {
+        "throttle": "0.5",
+        "roll_gyro": "0.8 * sin(30.0 * t)",
+        "pitch_gyro": "0.5 * sin(21.0 * t)"
+      },
+      "steps": 400,
+      "dt": 0.002
+    }
+  ],
+  "blockKinds": [
+    {
+      "name": "Lowpass",
+      "doc": "one-pole IIR: y += a * (u - y)",
+      "inputs": [
+        "u"
+      ],
+      "outputs": [
+        "y"
+      ],
+      "params": [
+        "a",
+        "initial"
+      ],
+      "output": "y",
+      "updates": [
+        {
+          "field": "y",
+          "expr": "y + a * (u - y)"
+        }
+      ]
+    },
+    {
+      "name": "Deadband",
+      "doc": "ignores stick noise around centre",
+      "inputs": [
+        "u"
+      ],
+      "outputs": [
+        "y"
+      ],
+      "params": [
+        "width"
+      ],
+      "step": "fabs(u) < width ? 0.0 : u"
+    }
+  ],
+  "blocks": {
+    "name": "attitude",
+    "inputs": [
+      "roll_cmd",
+      "roll_gyro",
+      "pitch_cmd",
+      "pitch_gyro",
+      "yaw_cmd",
+      "yaw_gyro",
+      "throttle"
+    ],
+    "outputs": [
+      "roll_demand",
+      "pitch_demand",
+      "yaw_demand",
+      "m1",
+      "m2",
+      "m3",
+      "m4"
+    ],
+    "blocks": [
+      {
+        "id": "roll_db",
+        "kind": "Deadband",
+        "params": {
+          "width": 0.02
+        }
+      },
+      {
+        "id": "roll_filt",
+        "kind": "Lowpass",
+        "params": {
+          "a": 0.2,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "roll_err",
+        "kind": "Sub"
+      },
+      {
+        "id": "roll_p",
+        "kind": "Gain",
+        "params": {
+          "k": 0.14
+        }
+      },
+      {
+        "id": "roll_acc",
+        "kind": "Integrator",
+        "params": {
+          "dt": 0.002,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "roll_iclamp",
+        "kind": "Saturate",
+        "params": {
+          "lo": -0.3,
+          "hi": 0.3
+        }
+      },
+      {
+        "id": "roll_i",
+        "kind": "Gain",
+        "params": {
+          "k": 0.09
+        }
+      },
+      {
+        "id": "roll_prev",
+        "kind": "UnitDelay",
+        "params": {
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "roll_delta",
+        "kind": "Sub"
+      },
+      {
+        "id": "roll_d",
+        "kind": "Gain",
+        "params": {
+          "k": -2.0
+        }
+      },
+      {
+        "id": "roll_dfilt",
+        "kind": "Lowpass",
+        "params": {
+          "a": 0.15,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "roll_pi",
+        "kind": "Sum"
+      },
+      {
+        "id": "roll_pid",
+        "kind": "Sum"
+      },
+      {
+        "id": "roll_out",
+        "kind": "Saturate",
+        "params": {
+          "lo": -1.0,
+          "hi": 1.0
+        }
+      },
+      {
+        "id": "pitch_db",
+        "kind": "Deadband",
+        "params": {
+          "width": 0.02
+        }
+      },
+      {
+        "id": "pitch_filt",
+        "kind": "Lowpass",
+        "params": {
+          "a": 0.2,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "pitch_err",
+        "kind": "Sub"
+      },
+      {
+        "id": "pitch_p",
+        "kind": "Gain",
+        "params": {
+          "k": 0.14
+        }
+      },
+      {
+        "id": "pitch_acc",
+        "kind": "Integrator",
+        "params": {
+          "dt": 0.002,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "pitch_iclamp",
+        "kind": "Saturate",
+        "params": {
+          "lo": -0.3,
+          "hi": 0.3
+        }
+      },
+      {
+        "id": "pitch_i",
+        "kind": "Gain",
+        "params": {
+          "k": 0.09
+        }
+      },
+      {
+        "id": "pitch_prev",
+        "kind": "UnitDelay",
+        "params": {
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "pitch_delta",
+        "kind": "Sub"
+      },
+      {
+        "id": "pitch_d",
+        "kind": "Gain",
+        "params": {
+          "k": -2.0
+        }
+      },
+      {
+        "id": "pitch_dfilt",
+        "kind": "Lowpass",
+        "params": {
+          "a": 0.15,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "pitch_pi",
+        "kind": "Sum"
+      },
+      {
+        "id": "pitch_pid",
+        "kind": "Sum"
+      },
+      {
+        "id": "pitch_out",
+        "kind": "Saturate",
+        "params": {
+          "lo": -1.0,
+          "hi": 1.0
+        }
+      },
+      {
+        "id": "yaw_db",
+        "kind": "Deadband",
+        "params": {
+          "width": 0.02
+        }
+      },
+      {
+        "id": "yaw_filt",
+        "kind": "Lowpass",
+        "params": {
+          "a": 0.2,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "yaw_err",
+        "kind": "Sub"
+      },
+      {
+        "id": "yaw_p",
+        "kind": "Gain",
+        "params": {
+          "k": 0.22
+        }
+      },
+      {
+        "id": "yaw_acc",
+        "kind": "Integrator",
+        "params": {
+          "dt": 0.002,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "yaw_iclamp",
+        "kind": "Saturate",
+        "params": {
+          "lo": -0.3,
+          "hi": 0.3
+        }
+      },
+      {
+        "id": "yaw_i",
+        "kind": "Gain",
+        "params": {
+          "k": 0.12
+        }
+      },
+      {
+        "id": "yaw_prev",
+        "kind": "UnitDelay",
+        "params": {
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "yaw_delta",
+        "kind": "Sub"
+      },
+      {
+        "id": "yaw_d",
+        "kind": "Gain",
+        "params": {
+          "k": -0.0
+        }
+      },
+      {
+        "id": "yaw_dfilt",
+        "kind": "Lowpass",
+        "params": {
+          "a": 0.15,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "yaw_pi",
+        "kind": "Sum"
+      },
+      {
+        "id": "yaw_pid",
+        "kind": "Sum"
+      },
+      {
+        "id": "yaw_out",
+        "kind": "Saturate",
+        "params": {
+          "lo": -1.0,
+          "hi": 1.0
+        }
+      },
+      {
+        "id": "thr_filt",
+        "kind": "Lowpass",
+        "params": {
+          "a": 0.1,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "m1_r",
+        "kind": "Gain",
+        "params": {
+          "k": 1.0
+        }
+      },
+      {
+        "id": "m1_p",
+        "kind": "Gain",
+        "params": {
+          "k": -1.0
+        }
+      },
+      {
+        "id": "m1_y",
+        "kind": "Gain",
+        "params": {
+          "k": 1.0
+        }
+      },
+      {
+        "id": "m1_rp",
+        "kind": "Sum"
+      },
+      {
+        "id": "m1_rpy",
+        "kind": "Sum"
+      },
+      {
+        "id": "m1_sum",
+        "kind": "Sum"
+      },
+      {
+        "id": "m1_lim",
+        "kind": "Saturate",
+        "params": {
+          "lo": 0.0,
+          "hi": 1.0
+        }
+      },
+      {
+        "id": "m2_r",
+        "kind": "Gain",
+        "params": {
+          "k": -1.0
+        }
+      },
+      {
+        "id": "m2_p",
+        "kind": "Gain",
+        "params": {
+          "k": -1.0
+        }
+      },
+      {
+        "id": "m2_y",
+        "kind": "Gain",
+        "params": {
+          "k": -1.0
+        }
+      },
+      {
+        "id": "m2_rp",
+        "kind": "Sum"
+      },
+      {
+        "id": "m2_rpy",
+        "kind": "Sum"
+      },
+      {
+        "id": "m2_sum",
+        "kind": "Sum"
+      },
+      {
+        "id": "m2_lim",
+        "kind": "Saturate",
+        "params": {
+          "lo": 0.0,
+          "hi": 1.0
+        }
+      },
+      {
+        "id": "m3_r",
+        "kind": "Gain",
+        "params": {
+          "k": -1.0
+        }
+      },
+      {
+        "id": "m3_p",
+        "kind": "Gain",
+        "params": {
+          "k": 1.0
+        }
+      },
+      {
+        "id": "m3_y",
+        "kind": "Gain",
+        "params": {
+          "k": 1.0
+        }
+      },
+      {
+        "id": "m3_rp",
+        "kind": "Sum"
+      },
+      {
+        "id": "m3_rpy",
+        "kind": "Sum"
+      },
+      {
+        "id": "m3_sum",
+        "kind": "Sum"
+      },
+      {
+        "id": "m3_lim",
+        "kind": "Saturate",
+        "params": {
+          "lo": 0.0,
+          "hi": 1.0
+        }
+      },
+      {
+        "id": "m4_r",
+        "kind": "Gain",
+        "params": {
+          "k": 1.0
+        }
+      },
+      {
+        "id": "m4_p",
+        "kind": "Gain",
+        "params": {
+          "k": 1.0
+        }
+      },
+      {
+        "id": "m4_y",
+        "kind": "Gain",
+        "params": {
+          "k": -1.0
+        }
+      },
+      {
+        "id": "m4_rp",
+        "kind": "Sum"
+      },
+      {
+        "id": "m4_rpy",
+        "kind": "Sum"
+      },
+      {
+        "id": "m4_sum",
+        "kind": "Sum"
+      },
+      {
+        "id": "m4_lim",
+        "kind": "Saturate",
+        "params": {
+          "lo": 0.0,
+          "hi": 1.0
+        }
+      }
+    ],
+    "connections": [
+      {
+        "source": {
+          "block": null,
+          "port": "roll_cmd"
+        },
+        "target": {
+          "block": "roll_db",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": null,
+          "port": "roll_gyro"
+        },
+        "target": {
+          "block": "roll_filt",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_db",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_err",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_err",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_err",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_p",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_err",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_acc",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_acc",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_iclamp",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_iclamp",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_i",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_prev",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_delta",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_prev",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_delta",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_delta",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_d",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_d",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_dfilt",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_p",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_pi",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_i",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_pi",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_pi",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_pid",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_dfilt",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_pid",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_pid",
+          "port": "y"
+        },
+        "target": {
+          "block": "roll_out",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_out",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "roll_demand"
+        }
+      },
+      {
+        "source": {
+          "block": null,
+          "port": "pitch_cmd"
+        },
+        "target": {
+          "block": "pitch_db",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": null,
+          "port": "pitch_gyro"
+        },
+        "target": {
+          "block": "pitch_filt",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_db",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_err",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_err",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_err",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_p",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_err",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_acc",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_acc",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_iclamp",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_iclamp",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_i",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_prev",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_delta",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_prev",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_delta",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_delta",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_d",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_d",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_dfilt",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_p",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_pi",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_i",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_pi",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_pi",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_pid",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_dfilt",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_pid",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_pid",
+          "port": "y"
+        },
+        "target": {
+          "block": "pitch_out",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_out",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "pitch_demand"
+        }
+      },
+      {
+        "source": {
+          "block": null,
+          "port": "yaw_cmd"
+        },
+        "target": {
+          "block": "yaw_db",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": null,
+          "port": "yaw_gyro"
+        },
+        "target": {
+          "block": "yaw_filt",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_db",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_err",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_err",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_err",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_p",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_err",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_acc",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_acc",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_iclamp",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_iclamp",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_i",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_prev",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_delta",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_prev",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_delta",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_delta",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_d",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_d",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_dfilt",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_p",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_pi",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_i",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_pi",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_pi",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_pid",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_dfilt",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_pid",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_pid",
+          "port": "y"
+        },
+        "target": {
+          "block": "yaw_out",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_out",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "yaw_demand"
+        }
+      },
+      {
+        "source": {
+          "block": null,
+          "port": "throttle"
+        },
+        "target": {
+          "block": "thr_filt",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_r",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_p",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_y",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "m1_r",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_rp",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m1_p",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_rp",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "m1_rp",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_rpy",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m1_y",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_rpy",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "thr_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_sum",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m1_rpy",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_sum",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "m1_sum",
+          "port": "y"
+        },
+        "target": {
+          "block": "m1_lim",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "m1_lim",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "m1"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_r",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_p",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_y",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "m2_r",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_rp",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m2_p",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_rp",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "m2_rp",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_rpy",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m2_y",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_rpy",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "thr_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_sum",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m2_rpy",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_sum",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "m2_sum",
+          "port": "y"
+        },
+        "target": {
+          "block": "m2_lim",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "m2_lim",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "m2"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_r",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_p",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_y",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "m3_r",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_rp",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m3_p",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_rp",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "m3_rp",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_rpy",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m3_y",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_rpy",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "thr_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_sum",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m3_rpy",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_sum",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "m3_sum",
+          "port": "y"
+        },
+        "target": {
+          "block": "m3_lim",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "m3_lim",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "m3"
+        }
+      },
+      {
+        "source": {
+          "block": "roll_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_r",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "pitch_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_p",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "yaw_out",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_y",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "m4_r",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_rp",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m4_p",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_rp",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "m4_rp",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_rpy",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m4_y",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_rpy",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "thr_filt",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_sum",
+          "port": "a"
+        }
+      },
+      {
+        "source": {
+          "block": "m4_rpy",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_sum",
+          "port": "b"
+        }
+      },
+      {
+        "source": {
+          "block": "m4_sum",
+          "port": "y"
+        },
+        "target": {
+          "block": "m4_lim",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "m4_lim",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "m4"
+        }
+      }
+    ]
+  }
+}

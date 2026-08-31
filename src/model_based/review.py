@@ -27,7 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from model_based.checks import verify
+from model_based.checks import applicable, verify
 from model_based.findings import Finding
 from model_based.project import (
     SystemDocument,
@@ -117,6 +117,12 @@ class SignalChange:
     signal: str
     peak: float
     watched: bool
+    #: True when this signal is a model OUTPUT rather than an internal wire.
+    #: A change propagates: on a seventy-block diagram one gain moves fifty
+    #: signals, and listing all of them is a wall of text saying "arithmetic
+    #: works". What an output does is the model's contract with the rest of
+    #: the firmware, and it is the only part that escapes.
+    exported: bool = False
 
     def __str__(self) -> str:
         seen = "" if self.watched else "  (no check watches this)"
@@ -140,7 +146,19 @@ class Review:
 
     @property
     def unwatched(self) -> list[SignalChange]:
-        return [s for s in self.signals if not s.watched]
+        """Signals that leave the model and that nothing judges.
+
+        Deliberately not every unwatched signal. An internal wire moves
+        because the wire feeding it moved, which is arithmetic rather than
+        news; an OUTPUT moving with no check on it is a hole in what the
+        build would catch, which is the thing a reviewer has to decide about.
+        """
+        return [s for s in self.signals if s.exported and not s.watched]
+
+    @property
+    def reportable(self) -> list[SignalChange]:
+        """The signals worth naming: what left the model, and what is judged."""
+        return [s for s in self.signals if s.exported or s.watched]
 
     @property
     def ok(self) -> bool:
@@ -312,7 +330,7 @@ def _signal_changes(before: SystemDocument, after: SystemDocument) -> list[Signa
     """
     if before.blocks is None or after.blocks is None:
         return []
-    watched = {c.signal for c in after.checks}
+    exported = set(after.blocks.outputs or ())
     out: list[SignalChange] = []
     shared = {s.id: s for s in before.scenarios}
     for scenario in after.scenarios:
@@ -326,11 +344,17 @@ def _signal_changes(before: SystemDocument, after: SystemDocument) -> list[Signa
                                period=after.control_period())
         except Exception:  # noqa: BLE001 - reported by the verdict half
             continue
+        # Scenario by scenario: a check scoped to other scenarios is not
+        # watching anything here, and counting it would claim coverage this
+        # run does not have.
+        watched = {c.signal for c in after.checks
+                   if applicable(c, scenario.id)}
         for name in sorted(set(was.series) & set(now.series)):
             a, b = was.series[name], now.series[name]
             peak = max((abs(x - y) for x, y in zip(a, b)), default=0.0)
             if peak > 1e-9:
-                out.append(SignalChange(scenario.id, name, peak, name in watched))
+                out.append(SignalChange(scenario.id, name, peak,
+                                        name in watched, name in exported))
     return out
 
 
@@ -354,14 +378,17 @@ def render(result: Review) -> str:
         lines.append("ERRORS THIS CHANGE INTRODUCES")
         lines += [f"  {f.code}: {f.subject}: {f.message}" for f in result.introduced]
         lines.append("")
-    if result.unwatched:
-        lines.append("BEHAVIOUR NO CHECK WATCHES")
-        lines += [f"  {s}" for s in result.unwatched]
+    named = result.reportable
+    if named:
+        lines.append("BEHAVIOUR THAT LEAVES THE MODEL")
+        lines += [f"  {s}" for s in named]
+        rest = len(result.signals) - len(named)
+        if rest:
+            lines.append(f"  and {rest} internal signal(s) downstream of these")
         lines.append("")
-    watched = [s for s in result.signals if s.watched]
-    if watched:
-        lines.append("BEHAVIOUR A CHECK WATCHES")
-        lines += [f"  {s}" for s in watched]
+    elif result.signals:
+        lines.append(f"{len(result.signals)} internal signal(s) moved; no "
+                     "output and no checked signal did")
         lines.append("")
     if result.changes:
         lines.append("WHAT CHANGED")

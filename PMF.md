@@ -1735,3 +1735,70 @@ reviewer about it. That is the iteration-30 lesson applied before it bit.
 - Nothing reviews a change *in the editor*, which is where the change is being
   made. Showing "what your unsaved edits did" against the loaded document is
   the obvious next step and I deliberately did not half-build it.
+
+## Iteration 34 — the size a real model is
+
+**The change.** A three-axis rate controller with mixing, checked in as
+`examples/attitude.json`: 71 blocks, 102 connections, two block kinds it
+defines itself, four filter loops, five requirements, eight checks, three
+scenarios. Plus the three bugs writing it exposed, and the fold that makes the
+Blocks pane usable at that size.
+
+**Why this, against who the user is.** Every worked model in this project was
+six blocks. A controls engineer evaluating it opens their own model, which is
+not six blocks, and finds out in the first minute what I would not have found
+out at all. A tool that becomes unusable at real size is a demo, and the way
+that failure hides is that every test on the small models passes. I have spent
+several iterations adding capability without ever asking whether the tool
+survives being used.
+
+**A correction to my own framing.** I started this iteration believing nothing
+had been tested above six blocks. That was wrong: there is already a
+seventy-block *diagram* fixture in the browser tests, with a docstring making
+exactly this argument, and it found real layout bugs when it was written. What
+had never been big was the *document* — the checks, the requirements, the
+scenarios, the CLI, the review. The picture had been taken seriously and the
+rest had not.
+
+**What writing one model found, in an afternoon.**
+- A one-pole filter is `y += a * (u - y)`. The validation I added in iteration
+  32 rejected it: I counted output port names as a naming collision, and an
+  output never enters a body's namespace. The first filter anybody would write
+  was refused by a rule I wrote two iterations earlier and tested only against
+  kinds I invented to pass it.
+- `mbsys check` — the gate, the thing a pipeline runs — resolved the graph
+  against the stock nine whatever the document defined. So a document could
+  validate, generate and compile, and not be verifiable. I *swept* for this in
+  iteration 32, found three such sites, and missed this one.
+- `mbsys review` printed 63 lines of propagation for a one-line change. I
+  predicted this failure in iteration 33's own notes and could not test it,
+  because there was no model big enough to show it.
+
+**The fold, which is the actual UI change.** The Blocks pane was 14.2 screens,
+4168 px of it connection table. Lists that grow without bound now fold, with
+their count in the header — a fold may hide the rows, never how many. The
+diagram, the trace and the verdicts do not fold, because somebody who has just
+opened a real model is trying to understand it, not edit it. 14.2 screens to
+4.5, and nothing folds on a small model.
+
+**What held up better than I expected.** The diagram at 71 blocks is legible:
+columns are the schedule order, stateful blocks outlined, feedback dashed. It
+renders in 0.4 s, generates 381 lines of Rust, compiles in under a second, and
+verifies 20/20. The merged requirements card from iteration 31 reads well with
+five requirements — including `not asked in roll-step` on the one this
+scenario does not exercise.
+
+**What I want falsified by a real user.**
+- 71 blocks is my guess at "real". A production attitude controller with mode
+  logic, failsafes and sensor fusion is several hundred, and I do not know
+  which of these conclusions survives another factor of five.
+- The fold threshold is 16 rows, picked because it is about a screen. Somebody
+  who is *editing* rather than reading will be opening the same three cards
+  every session and may hate it.
+- `mbsys review` takes 3.3 s on this model because it runs every scenario four
+  times — twice for verdicts and twice for signals. That is fine in CI and
+  wrong in an editor, and it is the reason I still have not put review in the
+  browser.
+- I wrote this model myself, so it is a model shaped by what I know the tool
+  can do. The bugs a stranger's model would find are the ones I cannot
+  generate.

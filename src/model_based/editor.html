@@ -208,6 +208,12 @@ footer .findings { overflow: auto; padding: 0 16px 12px; }
 /* ---------- block diagram ---------- */
 /* Capped, because a diagram is a view of the model and a big model must not
    push everything below it off the page. It scrolls in both directions. */
+h2.folder { align-items: baseline; }
+h2 button.fold { background: none; border: 0; color: var(--muted); cursor: pointer;
+  font-size: 12px; padding: 0 6px 0 0; line-height: 1; }
+h2 .foldtitle { cursor: pointer; }
+h2 .count { color: var(--muted); font-weight: 400; font-size: 12px;
+  margin-left: 8px; letter-spacing: 0; text-transform: none; }
 .diagram { overflow: auto; max-height: 60vh; background: var(--sunken);
            border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
 .diagram svg { display: block; }
@@ -333,6 +339,9 @@ const state = {
   groups: [],
   //: Which finding groups the reader has opened, by code.
   openFindings: new Set(),
+  //: Cards the reader has folded or unfolded by hand, by title. A card not
+  //  named here folds on size alone.
+  folded: new Map(),
   sim: { scenario: null, show: null },
   chips: null,
   capabilities: null,
@@ -583,6 +592,42 @@ function removeButton(list, index, options = {}) {
 
 function cardHeader(title, ...extra) {
   return h("h2", {}, title, h("span", { class: "grow" }), ...extra);
+}
+
+/* How many rows a card shows before it is more screen than anybody reads.
+   A seventy-block model puts four thousand pixels of connection table under
+   the diagram; the tables are how you EDIT the model and the diagram, the
+   trace and the verdicts are how you understand it, so the ones that grow
+   without bound fold and the evidence does not. */
+const FOLD_ABOVE = 16;
+
+function isFolded(title, count) {
+  const chosen = state.folded.get(title);
+  return chosen === undefined ? count > FOLD_ABOVE : chosen;
+}
+
+/* A header for a card that can be folded. `count` is what it is counting, so
+   a folded card still says how much is inside it -- "Connections 102" is the
+   only thing a fold may not take away. */
+function foldingHeader(title, count, noun, ...extra) {
+  const folded = isFolded(title, count);
+  return h("h2", { class: "folder" },
+    h("button", {
+      class: "fold",
+      title: folded ? "show them" : "fold this away",
+      onclick: () => { state.folded.set(title, !folded); render(); },
+    }, folded ? "\u25b8" : "\u25be"),
+    h("span", { class: "foldtitle", onclick: () => {
+      state.folded.set(title, !folded); render();
+    } }, title),
+    h("span", { class: "count" }, `${count} ${noun}${count === 1 ? "" : "s"}`),
+    h("span", { class: "grow" }),
+    ...extra);
+}
+
+/* The body of a foldable card: present when open, absent when folded. */
+function folded(title, count, ...body) {
+  return isFolded(title, count) ? [] : body.filter(Boolean);
 }
 
 /* ================================================================== *
@@ -1719,7 +1764,7 @@ function nameListInput(graph, key) {
 function renderBlockTable(graph) {
   const names = Object.keys(allKinds());
   return h("div", { class: "card" },
-    cardHeader("Blocks", h("button", {
+    foldingHeader("Blocks", graph.blocks.length, "block", h("button", {
       class: "icon",
       onclick: () => {
         graph.blocks.push({ id: `b${graph.blocks.length + 1}`, kind: names[0] || "Gain", params: {} });
@@ -1727,6 +1772,7 @@ function renderBlockTable(graph) {
         touch({ rerender: true });
       },
     }, "+ Add")),
+    ...folded("Blocks", graph.blocks.length,
     graph.blocks.length ? h("table", {},
       h("thead", {}, h("tr", {},
         h("th", {}, "Id"), h("th", {}, "Kind"), h("th", {}, "Parameters"),
@@ -1753,7 +1799,7 @@ function renderBlockTable(graph) {
       "Leave the rate blank to run on the base clock. A block declared slower " +
       "runs on every Nth tick and holds its output in between; crossing between " +
       "two rates needs a ZeroOrderHold, which is the one place the handover is " +
-      "written down instead of assumed."),
+      "written down instead of assumed.")),
   );
 }
 
@@ -1785,7 +1831,7 @@ function endpointPort(graph, endpoint, role) {
 
 function renderConnectionTable(graph) {
   return h("div", { class: "card" },
-    cardHeader("Connections", h("button", {
+    foldingHeader("Connections", graph.connections.length, "wire", h("button", {
       class: "icon",
       onclick: () => {
         graph.connections.push({
@@ -1795,6 +1841,7 @@ function renderConnectionTable(graph) {
         touch({ rerender: true });
       },
     }, "+ Add")),
+    ...folded("Connections", graph.connections.length,
     graph.connections.length ? h("table", {},
       h("thead", {}, h("tr", {},
         h("th", { colspan: 2 }, "From"), h("th", { colspan: 2 }, "To"), h("th", {}))),
@@ -1806,7 +1853,7 @@ function renderConnectionTable(graph) {
         h("td", { class: "shrink" }, removeButton(graph.connections, index)))))
     ) : h("p", { class: "hint" },
       "`(model)` on the left is one of the inputs above; on the right, one of " +
-      "the outputs."),
+      "the outputs.")),
   );
 }
 
@@ -1936,8 +1983,9 @@ function renderScheduleCard(graph) {
     update: "stores for the next tick",
   };
   return h("div", { class: "card" },
-    cardHeader("Schedule",
+    foldingHeader("Schedule", emitted.length, "line",
       meta.base_rate ? h("span", { class: "sub" }, `base clock ${meta.base_rate} Hz`) : null),
+    ...folded("Schedule", emitted.length,
     h("ol", { class: "schedule" }, ...emitted.map((entry) =>
       h("li", {}, h("span", { class: "mono" }, entry.block),
         h("span", { class: "muted" }, " ", PHASE[entry.phase] || entry.phase),
@@ -1950,7 +1998,7 @@ function renderScheduleCard(graph) {
       "One line per line of the generated `step`, from the same call the " +
       "generator makes rather than a second implementation of it. A stateful " +
       "block appears twice — read at the top, written at the bottom — which is " +
-      "what lets a loop close without an algebraic loop."),
+      "what lets a loop close without an algebraic loop.")),
   );
 }
 
@@ -2350,7 +2398,7 @@ function renderCheckEditor() {
   const applies = new Set(checksHere().map((c) => c.id));
 
   return h("div", { class: "card", id: "checkeditor" },
-    cardHeader("Checks", h("button", {
+    foldingHeader("Checks", doc.checks.length, "check", h("button", {
       class: "icon",
       onclick: () => {
         doc.checks.push({
@@ -2362,6 +2410,7 @@ function renderCheckEditor() {
         touch({ rerender: true });
       },
     }, "+ Add")),
+    ...folded("Checks", doc.checks.length,
     doc.checks.length ? h("table", {},
       h("thead", {}, h("tr", {},
         h("th", {}, "Check"), h("th", {}, "Verifies"), h("th", {}, "Watches"),
@@ -2410,7 +2459,7 @@ function renderCheckEditor() {
       "`eventually` is at least one \u2014 which is what \"reaches ready within " +
       "200 ms\" means and a for-all check cannot say. A window that starts " +
       "`after` something happens follows the model when the stimulus is " +
-      "retimed; one pinned to the clock does not, and goes wrong quietly."),
+      "retimed; one pinned to the clock does not, and goes wrong quietly.")),
   );
 }
 

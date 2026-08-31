@@ -126,13 +126,15 @@ class TestWhatAChangeDid(unittest.TestCase):
             self.assertIsNone(verdict.after)
         self.assertIn("absent", render(result))
 
-    def test_a_tuning_change_passes_and_still_reports_what_moved(self):
-        """Not every behaviour change is a regression.
+    def test_a_tuning_change_passes_and_reports_only_what_leaves_the_model(self):
+        """Not every behaviour change is a regression, and most are not news.
 
         Retuning a gain is the most ordinary edit there is. It must not fail
-        the gate -- that judgement is the reviewer's -- but the signals that
-        moved with nothing watching them are what the reviewer needs in order
-        to make it.
+        the gate -- that judgement is the reviewer's. And a change propagates:
+        every signal downstream of the gain moves, which on a real diagram is
+        fifty lines saying "arithmetic works". What the model OUTPUTS is its
+        contract with the rest of the firmware and the only part that escapes,
+        so that is what gets named.
         """
         def retune(document):
             block(document, "kp")["params"]["k"] = 2.4
@@ -140,13 +142,66 @@ class TestWhatAChangeDid(unittest.TestCase):
         result = compare(edited(retune))
         self.assertTrue(result.ok)
         self.assertEqual([], result.verdicts)
-        self.assertTrue(result.unwatched)
+
         moved = {s.signal for s in result.signals}
         self.assertIn("command", moved)
-        self.assertIn("BEHAVIOUR NO CHECK WATCHES", render(result))
-        # `command` is watched, so it is not in the part a reviewer is being
-        # warned about -- otherwise the warning means nothing.
-        self.assertNotIn("command", {s.signal for s in result.unwatched})
+        self.assertIn("sat", moved, "the internal wires did move")
+        # ...and only the output is named, because only it leaves.
+        self.assertEqual(["command"], sorted({s.signal for s in result.reportable}))
+        self.assertEqual([], result.unwatched,
+                         "every output that moved is judged, so there is no hole")
+        text = render(result)
+        self.assertIn("BEHAVIOUR THAT LEAVES THE MODEL", text)
+        self.assertIn("internal signal(s) downstream", text)
+        self.assertNotIn("sat:", text)
+
+    def test_an_output_nothing_judges_is_the_thing_worth_saying(self):
+        """The hole a reviewer has to decide about.
+
+        Exposing an internal signal as an output is an ordinary thing to do --
+        somebody wants it in telemetry. Nothing checks it, so when a gain
+        moves it, the change escapes the model unjudged. No requirement broke,
+        so the gate passes; the review has to say it anyway, because that is
+        the coverage question and a green build cannot ask it.
+        """
+        def expose(document):
+            document["blocks"]["outputs"].append("presat")
+            document["blocks"]["connections"].append(
+                {"source": {"block": "sum", "port": "y"},
+                 "target": {"port": "presat"}})
+
+        # The hole is in the model already; the change is only the gain. An
+        # output added BY this change has no previous value and so cannot have
+        # moved, which is why it has to be there in both.
+        before = edited(expose)
+        after = copy.deepcopy(before)
+        block(after, "kp")["params"]["k"] = 2.4
+        result = compare(after, before)
+        self.assertTrue(result.ok, "nothing broke; this is a coverage warning")
+        holes = {s.signal for s in result.unwatched}
+        self.assertEqual({"presat"}, holes)
+        self.assertIn("(no check watches this)", render(result))
+
+    def test_narrowing_a_check_to_one_scenario_is_lost_coverage(self):
+        """It looks like a tidy-up and it is a reduction in what is verified.
+
+        Scoping the only check on a signal to one scenario leaves the other
+        scenarios unjudged, and every remaining judgement still passes. That
+        is the same shape as deleting the check, and it fails the gate for the
+        same reason.
+        """
+        def narrow(document):
+            for check in document["checks"]:
+                if check["id"] == "within-actuator-range":
+                    check["scenarios"] = ["step-up"]
+
+        result = compare(edited(narrow))
+        self.assertFalse(result.ok)
+        self.assertEqual({"step-down", "hard-over"},
+                         {v.scenario for v in result.regressions})
+        for verdict in result.regressions:
+            self.assertIs(verdict.before, True)
+            self.assertIsNone(verdict.after)
 
     def test_a_rename_reads_as_a_removal_and_an_addition(self):
         """Because that is what it is to everything downstream."""
@@ -249,7 +304,7 @@ class TestTheCommand(unittest.TestCase):
         proc = self.run_review(raw(), edited(retune))
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         self.assertIn("WHAT CHANGED", proc.stdout)
-        self.assertIn("no check watches", proc.stderr)
+        self.assertIn("BEHAVIOUR THAT LEAVES THE MODEL", proc.stdout)
 
     def test_no_change_says_so(self):
         proc = self.run_review(raw(), raw())

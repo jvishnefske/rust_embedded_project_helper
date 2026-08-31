@@ -155,6 +155,54 @@ class TestTheDocumentForm(unittest.TestCase):
         self.assertEqual([], validate_document(document_from_dict({"name": "x"})))
 
 
+class TestNamesInAKind(unittest.TestCase):
+    def test_a_one_pole_filter_may_output_the_state_it_updates(self):
+        """`y += a * (u - y)` is how everybody writes a one-pole filter.
+
+        A body is an expression over inputs, parameters and state; the output
+        is what it evaluates to, and output PORT names never enter that
+        namespace. Counting them as a collision rejected the first filter
+        anybody would write, which is how I found it -- by writing one.
+        """
+        lowpass = {"name": "Lowpass", "inputs": ["u"], "outputs": ["y"],
+                   "params": ["a", "initial"], "output": "y",
+                   "updates": [{"field": "y", "expr": "y + a * (u - y)"}]}
+        doc = document_from_dict({"name": "f", "blockKinds": [lowpass]})
+        self.assertEqual([], validate_document(doc))
+
+    def test_an_input_that_collides_with_a_parameter_is_still_an_error(self):
+        """The namespace that IS shared has to keep failing."""
+        clash = {"name": "Bad", "inputs": ["k"], "outputs": ["y"],
+                 "params": ["k"], "step": "k"}
+        codes = {f.code for f in
+                 validate_document(document_from_dict({"name": "f",
+                                                       "blockKinds": [clash]}))}
+        self.assertIn("block-kind-name-clash", codes)
+
+    def test_the_ci_gate_resolves_the_documents_own_kinds(self):
+        """`mbsys check` ran the graph against the stock nine.
+
+        Every scenario came back "unknown kind", which reports as an
+        unrunnable model rather than as a missing feature -- so a document
+        that validated and generated could not be verified. Found by running
+        the gate on the first model big enough to need a custom kind.
+        """
+        from model_based.checks import Check, Requirement, verify
+
+        doc = document()
+        doc.requirements = [Requirement("REQ-FINITE", "The drive is bounded.")]
+        doc.checks = [Check(id="bounded", signal="drive", expect="fabs(x) <= 10.0",
+                            verifies="REQ-FINITE")]
+        doc.scenarios = [Scenario(id="s", stimulus=dict(doc.blocks.stimulus),
+                                  steps=20, dt=0.05)]
+        result = verify(doc.blocks, doc.scenarios, doc.checks,
+                        known={"s"}, document=doc)
+        self.assertEqual([], [f for f in result.findings if f.severity == "ERROR"],
+                         [str(f) for f in result.findings])
+        self.assertEqual(1, result.total)
+        self.assertEqual([], result.failures)
+
+
 class TestItSimulates(unittest.TestCase):
     def test_a_document_kind_runs_in_the_interpreter(self):
         doc = document()

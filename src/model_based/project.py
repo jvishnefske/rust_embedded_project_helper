@@ -326,9 +326,13 @@ def validate_kinds(document: SystemDocument) -> list[Finding]:
                 "replaces it, so a diagram that looks like every other one "
                 "computes something else",
             ))
-        # A port and a parameter reach the body through the same names, so a
-        # collision makes the body mean whichever the generator binds last.
-        names = [p.name for p in (*kind.inputs, *kind.outputs, *kind.params)]
+        # An input, a parameter and a state field reach the body through the
+        # same names, so a collision makes the body mean whichever the
+        # generator binds last. An OUTPUT does not: a body is an expression
+        # over inputs, parameters and state, and the output is what it
+        # evaluates to. Counting output names here rejected `y += a * (u - y)`
+        # -- which is how everybody writes a one-pole filter.
+        names = [p.name for p in (*kind.inputs, *kind.params)]
         names += [f for f, _ in kind.updates]
         for name in sorted({n for n in names if names.count(n) > 1}):
             findings.append(Finding(

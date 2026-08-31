@@ -281,6 +281,38 @@ that feeds in a deliberately broken block and asserts `E0425`.
 If blocks ever need to be *Rust crates* contributed by third parties, that is
 the point where `inventory` earns its keep — and the recommendation would flip.
 
+### At the size a real model is
+
+Every worked model here was six blocks or fewer, and a tool that becomes
+unusable at real size is a demo — the way that failure hides is that every
+test on the small models passes. `examples/attitude.json` is a three-axis rate
+controller with mixing: **71 blocks, 102 connections**, two block kinds it
+defines itself, four filter loops, five requirements and eight checks over
+three scenarios.
+
+Writing it found three bugs in an afternoon, none of which is visible at six
+blocks:
+
+- A one-pole filter is `y += a * (u - y)`, and the validation added with
+  document-defined kinds rejected it. A body is an expression over inputs,
+  parameters and state; an output *port* never enters that namespace, so
+  counting output names as a collision refused the first filter anybody
+  writes.
+- `mbsys check` — the CI gate — resolved the graph against the stock nine
+  whatever the document defined. Every scenario came back "unknown kind", so
+  a document that validated and generated could not be verified.
+- `mbsys review` printed 63 lines of downstream propagation for a one-line
+  change.
+
+What held up: it validates, verifies 20/20 across three scenarios, generates
+381 lines of Rust and compiles in under a second, and the editor draws it in
+0.4 s with the schedule order as the columns. What did not: the Blocks pane
+was **14.2 screens**, four thousand pixels of which was the connection table.
+The lists that grow without bound now fold — saying how much is inside them,
+which is the one thing a fold may not hide — and the diagram, the trace and
+the verdicts do not, because somebody who has just opened a real model is
+trying to understand it rather than edit it. 14.2 screens to 4.5.
+
 ### Direct feedthrough, and algebraic loops
 
 The scheduler is Kahn's algorithm, but an edge is an ordering constraint **only
@@ -686,6 +718,15 @@ Three things it says that a text diff cannot:
   is either a missing check or an unintended change, and it is exactly what
   a reviewer needs in order to make the judgement the exit code deliberately
   does not make for them. Retuning a gain passes, and still says what moved.
+
+**What it names, and what it counts.** A change propagates: one gain in a
+seventy-block model moves fifty signals, and listing them is a wall of text
+saying "arithmetic works". A model's *outputs* are its contract with the rest
+of the firmware and the only part that escapes, so those are named — with
+whether a check applicable *to that scenario* watches them — and the rest is
+a count. On `examples/attitude.json` that is the difference between 66 lines
+and 14, and the 14 contain the one thing worth knowing: under `gust`, the roll
+demand moved and nothing judged it.
 
 Identity, not position: reordering the file is not a change, and renaming
 something reads as a removal and an addition, because that is what it is to

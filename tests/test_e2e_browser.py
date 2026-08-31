@@ -871,7 +871,9 @@ class TestTheEditorInABrowser(unittest.TestCase):
         page.evaluate("(d) => { state.doc = d; state.tab = 'blocks'; render(); }",
                       self.big_document())
         page.wait_for_selector(".diagram svg", timeout=30_000)
-        page.wait_for_selector("ol.schedule li", timeout=30_000)
+        # The schedule of a big model is folded away, so its rows are absent
+        # until somebody asks for them. The header is what is always there.
+        page.wait_for_selector("h2.folder:has-text('Schedule')", timeout=30_000)
         return page
 
     def test_a_seventy_block_model_draws_without_an_error(self):
@@ -882,6 +884,59 @@ class TestTheEditorInABrowser(unittest.TestCase):
         drawn = page.eval_on_selector_all(".diagram text.gid", "n => n.length")
         self.assertEqual(drawn, expected, "every block and boundary port is drawn")
         self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_the_tables_fold_away_at_this_size_and_the_evidence_does_not(self):
+        """Seventy blocks put fourteen screens of table under the diagram.
+
+        The tables are how the model is EDITED; the diagram, the trace and the
+        verdicts are how it is understood, and somebody who has just opened a
+        real model is doing the second. So the lists that grow without bound
+        fold, saying how much is inside them, and everything that answers
+        "what does this model do" stays where it was.
+        """
+        page = self.open_big()
+        folded = page.eval_on_selector_all(
+            "h2.folder", """n => n.map(h => [h.querySelector('.foldtitle').textContent,
+                                             h.querySelector('button.fold').textContent,
+                                             h.querySelector('.count').textContent])""")
+        by_title = {title: (arrow, count) for title, arrow, count in folded}
+        for title in ("Blocks", "Connections", "Schedule"):
+            self.assertIn(title, by_title)
+            arrow, count = by_title[title]
+            self.assertEqual("\u25b8", arrow, f"{title} should start folded")
+            # A fold may hide the rows; it may not hide how many there are.
+            self.assertRegex(count, r"^\d+ \w+s$", title)
+        self.assertEqual(0, page.eval_on_selector_all("ol.schedule li", "n => n.length"))
+
+        # The evidence is untouched.
+        self.assertTrue(page.is_visible(".diagram svg"))
+        self.assertTrue(page.is_visible(".card:has-text('REQUIREMENTS')"))
+
+        pane = page.evaluate("""() => [...document.querySelectorAll('.card')]
+            .filter(c => c.offsetParent)
+            .reduce((a, c) => a + c.getBoundingClientRect().height, 0)""")
+        self.assertLess(pane, 6000, f"{pane}px is still a wall of table")
+
+        # And it opens when asked, which is the other half of a fold.
+        page.click("h2.folder:has-text('Schedule') button.fold")
+        page.wait_for_selector("ol.schedule li", timeout=15_000)
+        self.assertGreater(
+            page.eval_on_selector_all("ol.schedule li", "n => n.length"), 60)
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_a_small_model_hides_nothing(self):
+        """A fold that fires on the example would be a regression dressed up
+        as a feature: eight blocks fit, and hiding them costs a click for
+        nothing."""
+        page = self.open_blocks()
+        arrows = page.eval_on_selector_all(
+            "h2.folder button.fold", "n => n.map(b => b.textContent)")
+        self.assertTrue(arrows)
+        self.assertEqual({"\u25be"}, set(arrows), "nothing should be folded here")
+        self.assertGreater(
+            page.eval_on_selector_all("ol.schedule li", "n => n.length"), 0)
         page.close()
 
     def test_a_big_diagram_does_not_push_the_page_off_the_bottom(self):
