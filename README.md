@@ -93,6 +93,11 @@ fewer than two realisations answered.
 
 ## Layout
 
+`DESIGN.md` holds the decisions that constrain future work — the invariants
+that must not be traded away (chiefly: the model carries no coordinates), what
+was taken from Node-RED and what was deliberately refused, and the shape a
+subflow would have to have. Read it before changing the editor.
+
 | module | what it holds |
 |---|---|
 | `model.py` | the system structure: typed `Element`s joined by typed `Relation`s |
@@ -333,6 +338,8 @@ it sits, computed from the schedule — which is why the diagram doubles as a
 picture of execution order, and why a model diff shows what changed rather than
 what moved. So you can draw a wire; you cannot drag a block, because where it
 sits is a fact about the model rather than a preference about the picture.
+`DESIGN.md` records that as an invariant, along with the rest of what
+Node-RED is worth taking and what it is worth refusing.
 
 Two bugs came out of making it clickable, both invisible while it was a
 picture:

@@ -1,0 +1,178 @@
+# Design notes
+
+`README.md` explains what this project does and why each piece is the way it
+is. `PMF.md` is the running log of what was built and what wants validating.
+This file is for the decisions that constrain future work: the invariants that
+must not be traded away, and the ideas from other tools that were considered
+and deliberately not taken.
+
+It exists because most of these decisions are easy to give away by accident,
+one convenience at a time.
+
+---
+
+## The invariant: the model has no coordinates
+
+A block's position in the diagram is **computed**, not stored. Its column is
+how far down the chain that feeds it it sits; its row is where it falls among
+its peers in that column. Nothing about layout appears in the document.
+
+This is load-bearing in three separate ways, and each is a thing the project
+claims out loud:
+
+- **The diagram is a picture of execution order.** Left to right *is* the
+  schedule. The ordinal in the corner of a block is the line of the generated
+  `step` it occupies. That only works because position is derived from the
+  same `schedule()` call the generator makes. A hand-placed block would make
+  the picture a drawing of somebody's preference instead.
+- **A model diff shows what changed, not what moved.** The pitch is that a
+  model is text a team reviews. Coordinates in the document mean a diff full
+  of coordinates, and a reviewer who learns to skim them learns to skim the
+  file.
+- **A generated diagram cannot drift from the model.** There is no second
+  representation to keep in sync, no "the layout says this and the graph says
+  that".
+
+**So: a wire can be drawn; a block cannot be dragged.** Where a block sits is
+a fact about the model rather than a preference about the picture. Any feature
+that requires storing a position is refused, and if the layout is bad the
+answer is a better layout algorithm.
+
+The known cost: at seventy blocks the long wires from `roll_out` to the four
+mixers cross most of the diagram. That is a real complaint and the fix is
+routing (see *junctions* below), not coordinates.
+
+---
+
+## Node-RED, item by item
+
+Node-RED is the closest widely-used thing to this editor: a browser flow
+editor over a text document. It is worth mining, and worth being explicit
+about where it goes the other way.
+
+### Rejected
+
+**Stored `x`/`y` per node.** Node-RED's `flows.json` carries coordinates for
+every node, which is why its diffs are famously noisy and why merging two
+people's edits is unpleasant. This is the single most tempting thing to copy
+and the one that would cost the most — see the invariant above. Not doing it
+is why our diagram means something Node-RED's cannot.
+
+**Free-form canvas.** Following from the same decision: no empty space to drop
+a block into, because there is no space, only columns the schedule implies.
+
+### Taken, or worth taking
+
+**Drawing wires on the diagram** *(done, iteration 36)*. Node-RED's core
+interaction. Ours is click-then-click rather than drag: fewer moving parts,
+works on touch, and testable without simulating a drag. Landing on an input
+that already has a source replaces it, because the graph refuses an input
+driven twice and replacing is what dropping a wire on an input means
+everywhere else.
+
+**A palette you add blocks from** *(open)*. Adding a block here is "+ Add" in a
+table, then changing a dropdown. Node-RED's searchable, categorised palette is
+the right shape — more so now that a document can define its own block kinds,
+which should appear in the palette beside the stock nine rather than being
+discoverable only as a dropdown entry.
+
+**Editing a block where the block is** *(open)*. Node-RED opens a properties
+panel on the node. Here you find the block's row in a table further down the
+pane. Now that blocks are click targets, the parameters could come to the
+block.
+
+**A dirty indicator** *(open)*. Node-RED tells you there are undeployed
+changes. Here `Save` downloads a file and nothing says whether what is on
+screen matches what is on disk. This matters more than it sounds: the whole
+workflow assumes the document lives in the user's git repository.
+
+**Junctions / link nodes** *(open)*. Node-RED's answer to a wire that crosses
+the whole canvas. Ours is the same problem, and the honest fix given the
+no-coordinates invariant: a wire may be broken into a named hop that the
+layout treats as a boundary. Note this must be *presentation*, derived from
+the graph — the moment a junction is a document object with a position, the
+invariant is gone.
+
+**Deleting a wire by clicking it** *(open)*. Currently a table row. Deferred
+because a single click that destroys something needs an undo or a
+confirmation, and neither exists yet.
+
+---
+
+## Subflows: the biggest open idea
+
+A block graph here is **flat**. In `examples/attitude.json` the three axes are
+three hand-written copies of the same PID, and the four motors are four copies
+of the same mixing chain. That is 71 blocks to express maybe 20 distinct ones.
+
+Node-RED's subflows — a named group of nodes, instantiated many times — are
+the standard answer, and this is most likely the answer to the question left
+open by iteration 34: *what survives another factor of five?* A production
+attitude controller with mode logic, failsafes and sensor fusion is several
+hundred blocks flat, and perhaps sixty composed.
+
+It is not a small feature, and the hard parts are specific to this project:
+
+- **Scheduling across the boundary.** The schedule is a Kahn ordering over the
+  whole graph, and direct feedthrough is per-port. A composite is
+  feedthrough-on-some-ports and not others depending on what is inside it, so
+  either it is inlined before scheduling (simple, and the diagram shows the
+  expansion) or the composite needs a computed per-port feedthrough summary.
+  Inlining is almost certainly right, and it makes the composite a source
+  construct rather than a runtime one — which matches how block kinds already
+  work.
+- **Naming in the trace.** Every signal in a trace is addressed by block id.
+  Two instances of one composite need distinct ids, so instances prefix:
+  `roll/err`, `pitch/err`. Checks, the scope legend and the `data-port`
+  addresses all consume those names.
+- **Generated Rust.** An inlined composite generates the same straight-line
+  `step` it does today, which keeps the no-`dyn`, no-allocation property. A
+  composite as a Rust type would be nicer to read and needs thought about
+  state field naming.
+- **What it is not.** Not a block *kind*. A kind's arithmetic is one
+  expression (see `blockKinds` in the README); a composite is a subgraph.
+  These are different things and conflating them would break the property that
+  a kind can be evaluated as well as emitted.
+
+Until it exists, a realistic model is written by a script, which is exactly the
+complaint that motivated iteration 36.
+
+---
+
+## Interaction rules established so far
+
+- **Click-then-click, not drag.** Arming a port and then clicking the other end.
+  Escape or a background click puts a half-drawn wire down.
+- **Replace, do not refuse.** An input takes one source; landing a second wire
+  on it replaces the first rather than producing an error about being driven
+  twice.
+- **Folds may hide rows, never counts.** A card that folds says how much is
+  inside it. Lists that grow without bound fold above ~16 rows; the diagram,
+  the trace and the verdicts never fold, because somebody who has just opened
+  a model is trying to understand it rather than edit it.
+- **Evidence before parts.** The Blocks pane is diagram, trace, verdicts, then
+  the tables the model is built from.
+
+---
+
+## Rules for working on the editor
+
+**A UI test clicks.** Calling the handler through `page.evaluate` is not
+testing the path a person takes. This has now caused three separate bugs to
+survive a green test — a reset dance that was never dispatched (iterations 24
+and 25) and port handles that were drawn, hit-testable and completely inert
+(iteration 36, because `svg()` stringified `onclick` into an attribute). The
+rule is not "be careful"; it is that the test drives the DOM.
+
+**Every schema field is reachable or deferred in writing.**
+`tests/test_editor_reaches_the_schema.py` walks the dataclasses and fails the
+build for any field that is neither. A capability nobody can reach is not a
+capability, and the register is what stops that being discovered by eye.
+
+**A warning must be about something wrong.** `ERROR` means a claim in the
+model is false; `WARNING` means the model is coherent but incomplete. A fact
+about a design belongs in a view, not in the findings panel — see iteration 35,
+where four of the five warnings on the worked example were on correct
+decisions, and the information they carried already had a better home in the
+transition matrix. Every shipped document validates silently, and a test keeps
+it so.
