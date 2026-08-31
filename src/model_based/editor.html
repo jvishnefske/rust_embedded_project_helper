@@ -214,6 +214,13 @@ h2 button.fold { background: none; border: 0; color: var(--muted); cursor: point
 h2 .foldtitle { cursor: pointer; }
 h2 .count { color: var(--muted); font-weight: 400; font-size: 12px;
   margin-left: 8px; letter-spacing: 0; text-transform: none; }
+.diagram circle.port { fill: var(--panel); stroke: var(--muted); stroke-width: 1.2; }
+.diagram circle.port.out { fill: var(--muted); }
+.diagram circle.port.open { stroke: var(--accent); stroke-width: 2; }
+.diagram circle.port.armed { fill: var(--accent); stroke: var(--accent); stroke-width: 2; }
+.diagram circle.hit { fill: transparent; stroke: none; cursor: crosshair; }
+.diagram.wiring { cursor: crosshair; }
+.diagram g.porthit:hover circle.port { stroke: var(--accent); stroke-width: 2; }
 .matrix .row.inherited { opacity: .65; font-style: italic; }
 .diagram { overflow: auto; max-height: 60vh; background: var(--sunken);
            border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
@@ -339,6 +346,8 @@ const state = {
   trace: null,
   groups: [],
   //: Which finding groups the reader has opened, by code.
+  //: A wire in the air: the port a connection is being drawn from, if any.
+  wiring: null,
   openFindings: new Set(),
   //: Cards the reader has folded or unfolded by hand, by title. A card not
   //  named here folds on size alone.
@@ -1493,7 +1502,11 @@ function svg(tag, props, ...kids) {
   const node = document.createElementNS(SVGNS, tag);
   for (const [key, value] of Object.entries(props || {})) {
     if (value === null || value === undefined || value === false) continue;
-    node.setAttribute(key, value);
+    // Same rule as `h`. Without it `onclick: fn` was stringified into an
+    // attribute, which is an inline handler that builds a function and throws
+    // it away -- so the port handles were live, hit-testable, and inert.
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
   }
   for (const kid of kids.flat(9)) {
     if (kid === null || kid === undefined || kid === false) continue;
@@ -1574,6 +1587,22 @@ const NODE_W = 118, NODE_H = 46, COL_GAP = 60, ROW_GAP = 20, PAD = 14;
 // How far a routed wire runs horizontally before it turns for its lane.
 const LANE_REACH = 40, LANE_BEND = 25;
 
+/* One side of one block: each port's name to the point its wire meets the
+   edge. Several inputs fan out vertically so two wires into a Sum arrive at
+   two different places, which is the only way to see WHICH input a wire
+   feeds. */
+function portRow(node, names, isOutput) {
+  const row = {};
+  names.forEach((name, index) => {
+    row[name] = {
+      x: node.x + (isOutput ? NODE_W : 0),
+      y: node.y + NODE_H / 2 + (index - (names.length - 1) / 2) * 13,
+      name, block: node.block ? node.block.id : null, boundary: node.boundary,
+    };
+  });
+  return row;
+}
+
 function graphLayout(graph) {
   const byId = Object.fromEntries(graph.blocks.map((b) => [b.id, b]));
   const incoming = {};
@@ -1650,19 +1679,31 @@ function graphLayout(graph) {
     });
   });
 
+  /* Where each port sits on a block's edge. Computed once and used both to
+     draw the wires and to place the handles somebody clicks, because a handle
+     that is not where the wire lands is a handle for a different port. */
+  for (const node of nodes) {
+    const kind = node.block ? kindOf(node.block) : null;
+    node.ports = {
+      in: portRow(node, kind ? kind.inputs
+                             : node.key.startsWith("out:") ? [node.id] : [], false),
+      out: portRow(node, kind ? kind.outputs
+                              : node.key.startsWith("in:") ? [node.id] : [], true),
+    };
+  }
+
   const at = Object.fromEntries(nodes.map((n) => [n.key, n]));
   const edges = graph.connections.map((conn) => {
     const from = at[conn.source.block || `in:${conn.source.port}`];
     const to = at[conn.target.block || `out:${conn.target.port}`];
     if (!from || !to) return null;
-    const kind = to.block ? kindOf(to.block) : null;
-    const ports = kind ? kind.inputs : [conn.target.port];
-    const index = Math.max(0, ports.indexOf(conn.target.port));
+    const start = from.ports.out[conn.source.port];
+    const end = to.ports.in[conn.target.port];
     const wire = `${conn.source.block || "(model)"}.${conn.source.port}` +
                  ` → ${conn.target.block || "(model)"}.${conn.target.port}`;
     return {
-      x1: from.x + NODE_W, y1: from.y + NODE_H / 2,
-      x2: to.x, y2: to.y + NODE_H / 2 + (index - (ports.length - 1) / 2) * 13,
+      x1: start ? start.x : from.x + NODE_W, y1: start ? start.y : from.y + NODE_H / 2,
+      x2: end ? end.x : to.x, y2: end ? end.y : to.y + NODE_H / 2,
       direct: to.ci === from.ci + 1,
       delayed: !!(to.stateful || from.stateful),
       label: from.stateful ? `${wire} (last tick's value)`
@@ -1683,7 +1724,14 @@ function graphLayout(graph) {
      right by that much rather than the wire being clipped. */
   const margin = routed.some((edge) => edge.x2 - LANE_REACH < PAD) ? LANE_REACH : 0;
   if (margin) {
-    for (const node of nodes) node.x += margin;
+    for (const node of nodes) {
+      node.x += margin;
+      for (const side of ["in", "out"]) {
+        for (const name of Object.keys(node.ports[side])) {
+          node.ports[side][name].x += margin;
+        }
+      }
+    }
     for (const edge of edges) { edge.x1 += margin; edge.x2 += margin; }
   }
 
@@ -1727,6 +1775,49 @@ function describe(block) {
          (block.rate_hz ? ` at ${block.rate_hz} Hz` : "");
 }
 
+/* Wiring, from the picture.
+
+   Connections were a four-dropdown table row: pick a source block, a source
+   port, a target block, a target port, for every wire. Building a
+   seventy-block model that way is unbearable enough that I wrote a script
+   rather than do it, which is a fair prediction of what somebody evaluating
+   this would do instead.
+
+   Positions are still not in the model -- the diagram remains a view of the
+   schedule, and that is what keeps it diffable -- but the wires are now drawn
+   where wires are drawn. */
+function armPort(side, block, port) {
+  const pending = state.wiring;
+  if (pending && pending.side !== side) {
+    const source = side === "in" ? pending : { block, port };
+    const target = side === "in" ? { block, port } : pending;
+    connect(graphOf(), source, target);
+    state.wiring = null;
+    touch({ rerender: true });
+    return;
+  }
+  // Same side, or nothing pending: this is the new starting point. Clicking
+  // the armed port again puts it down.
+  state.wiring = (pending && pending.side === side && pending.block === block
+                  && pending.port === port)
+    ? null : { side, block, port };
+  paintBlocks(graphOf());
+}
+
+/* One source per input: the graph refuses an input driven twice, so landing a
+   wire on a taken input REPLACES what was there. That is what dropping a wire
+   on an input does everywhere else, and the alternative is an error message
+   for the most ordinary edit there is. */
+function connect(graph, source, target) {
+  const same = (a, b) => (a.block || null) === (b.block || null) && a.port === b.port;
+  graph.connections = graph.connections.filter((c) => !same(c.target, target));
+  graph.connections.push({
+    source: { block: source.block, port: source.port },
+    target: { block: target.block, port: target.port },
+  });
+  attachGraph(graph);
+}
+
 function renderDiagram(graph) {
   if (!graph.blocks.length) {
     return h("p", { class: "hint" }, "No blocks yet: add one below and it appears here.");
@@ -1742,10 +1833,12 @@ function renderDiagram(graph) {
   });
   const { nodes, edges, width, height, delays } = graphLayout(graph);
 
-  return h("div", { class: "diagram" },
+  return h("div", { class: "diagram" + (state.wiring ? " wiring" : "") },
     svg("svg", {
       width, height, viewBox: `0 0 ${width} ${height}`, role: "img",
       "aria-label": `${graph.name || "model"} block diagram`,
+      // Anywhere that is not a port puts the wire down.
+      onclick: () => { if (state.wiring) { state.wiring = null; paintBlocks(graphOf()); } },
     },
       svg("defs", {}, ...["plain", "delayed"].map((sort) =>
         svg("marker", {
@@ -1771,6 +1864,29 @@ function renderDiagram(graph) {
             class: "gord", x: node.x + NODE_W - 9, y: node.y + 17, "text-anchor": "end",
           }, place) : null);
       }),
+      ...nodes.flatMap((node) => Object.entries(node.ports).flatMap(([side, row]) =>
+        Object.values(row).map((port) => {
+          const armed = state.wiring && state.wiring.side === side
+                     && state.wiring.block === port.block
+                     && state.wiring.port === port.name;
+          // Open when a wire is in the air and this is the other end of one.
+          const open = state.wiring && state.wiring.side !== side;
+          return svg("g", { class: "porthit" },
+            svg("circle", {
+              class: `port ${side}${armed ? " armed" : ""}${open ? " open" : ""}`,
+              cx: port.x, cy: port.y, r: armed || open ? 5 : 3.5,
+            }),
+            svg("circle", {
+              class: "hit", cx: port.x, cy: port.y, r: 10,
+              // The port's address, so a click can be aimed at one by name.
+              "data-port": `${side}:${port.block || ""}.${port.name}`,
+              onclick: (event) => { event.stopPropagation(); armPort(side, port.block, port.name); },
+            }, svg("title", {},
+              state.wiring
+                ? (open ? `join to ${port.block || "(model)"}.${port.name}`
+                        : "put this wire down")
+                : `start a wire at ${port.block || "(model)"}.${port.name}`)));
+        }))),
     ),
     h("div", { class: "legend" },
       h("span", {}, svg("svg", { width: 26, height: 8, "aria-hidden": "true" },
@@ -1784,7 +1900,10 @@ function renderDiagram(graph) {
       h("span", {}, svg("svg", { width: 26, height: 12, "aria-hidden": "true" },
         svg("rect", { class: "node stateful", x: 1, y: 1, width: 24, height: 10, rx: 3 })),
         "holds state"),
-      h("span", { class: "muted" }, "hover a wire or a block for detail"),
+      h("span", { class: "muted" }, state.wiring
+        ? `wiring from ${state.wiring.block || "(model)"}.${state.wiring.port} \u2014 `
+          + "click the other end, or Escape"
+        : "click a port to wire it \u00b7 hover a wire or a block for detail"),
     ),
   );
 }
@@ -3653,6 +3772,14 @@ $("findingsbar").addEventListener("click", () => {
       api("/capabilities").catch(() => null),
     ]);
   if (!stored) state.doc = await api("/example");
+  // A half-drawn wire follows the pointer around until it is put down, and
+  // Escape is where everybody's hand goes first.
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.wiring) {
+      state.wiring = null;
+      paintBlocks(graphOf());
+    }
+  });
   render();
   validate();
 })();

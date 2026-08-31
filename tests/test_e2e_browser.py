@@ -953,6 +953,116 @@ class TestTheEditorInABrowser(unittest.TestCase):
         self.assertLess(box["shown"], 900, box)
         page.close()
 
+    def port_handle(self, page, side, block, name):
+        """The handle for one port, addressed the way the wire is."""
+        return page.locator(f'.diagram circle.hit[data-port="{side}:{block or ""}.{name}"]')
+
+    def test_a_wire_can_be_drawn_on_the_diagram(self):
+        """Connections were four dropdowns a row, a hundred and two times.
+
+        I built the seventy-block example with a Python script rather than
+        type them, which is a fair prediction of what somebody evaluating
+        this would do instead of using the editor. Positions are still not in
+        the model -- the diagram is a view of the schedule, which is what
+        keeps it diffable -- but a wire is drawn where wires are drawn.
+        """
+        page = self.open_blocks()
+        page.wait_for_selector(".diagram circle.port", timeout=15_000)
+        self.assertFalse(page.evaluate("() => state.wiring"))
+
+        page.evaluate("() => armPort('out', 'integ', 'y')")
+        page.wait_for_timeout(300)
+        # Only the other end of a wire is offered, so a click cannot make an
+        # output-to-output connection that the graph would then refuse.
+        opened = page.eval_on_selector_all(
+            ".diagram circle.port.open", "n => n.length")
+        self.assertGreater(opened, 0)
+        self.assertEqual(
+            0, page.eval_on_selector_all(".diagram circle.port.out.open",
+                                         "n => n.length"))
+        self.assertIn("wiring from integ.y", page.inner_text(".diagram"))
+
+        before = page.evaluate("() => state.doc.blocks.connections.length")
+        self.port_handle(page, "in", "sat", "u").click()
+        page.wait_for_timeout(600)
+
+        # `sat.u` already had a source, and an input driven twice is an error,
+        # so landing a wire on one replaces what was there.
+        self.assertEqual(before,
+                         page.evaluate("() => state.doc.blocks.connections.length"))
+        self.assertEqual(
+            {"block": "integ", "port": "y"},
+            page.evaluate("""() => state.doc.blocks.connections
+                .find(c => c.target.block === 'sat' && c.target.port === 'u').source"""))
+        self.assertFalse(page.evaluate("() => state.wiring"),
+                         "the wire should be put down once it lands")
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_a_new_wire_reaches_the_table_and_the_schedule(self):
+        """The diagram is not a second model. It edits the one document."""
+        page = self.open_blocks()
+        page.wait_for_selector(".diagram circle.port", timeout=15_000)
+        page.evaluate("""() => {
+            const graph = state.doc.blocks;
+            graph.outputs.push("monitor");
+            touch({rerender: true});
+        }""")
+        page.wait_for_timeout(500)
+        page.evaluate("() => armPort('out', 'err', 'y')")
+        page.wait_for_timeout(300)
+        self.port_handle(page, "in", None, "monitor").click()
+        page.wait_for_function(
+            """() => state.doc.blocks.connections.some(
+                 c => !c.target.block && c.target.port === 'monitor')""",
+            timeout=15_000)
+        rows = page.inner_text(".card:has-text('CONNECTIONS')")
+        self.assertIn("monitor", rows)
+        page.wait_for_function(
+            "() => (state.trace || {}).series && 'monitor' in state.trace.series",
+            timeout=20_000)
+        # An output exists for a moment before the wire that drives it, and a
+        # graph with an undriven output is a 422 -- correctly. The browser logs
+        # every non-2xx as a console error, so only a real page error counts
+        # here; the transient refusal is the server being right.
+        self.assertEqual([e for e in self.errors if e.startswith("pageerror")], [])
+        page.close()
+
+    def test_escape_puts_a_half_drawn_wire_down(self):
+        page = self.open_blocks()
+        page.wait_for_selector(".diagram circle.port", timeout=15_000)
+        page.evaluate("() => armPort('out', 'kp', 'y')")
+        page.wait_for_timeout(300)
+        self.assertTrue(page.evaluate("() => !!state.wiring"))
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        self.assertFalse(page.evaluate("() => state.wiring"))
+        self.assertEqual(
+            0, page.eval_on_selector_all(".diagram circle.port.open", "n => n.length"))
+        page.close()
+
+    def test_a_handle_sits_where_its_wire_lands(self):
+        """A handle somewhere other than the wire is a handle for a port the
+        person did not mean. Both come from the same `portRow`, and this is
+        what says so."""
+        page = self.open_blocks()
+        page.wait_for_selector(".diagram circle.port", timeout=15_000)
+        agree = page.evaluate("""() => {
+            const { nodes, edges } = graphLayout(graphOf());
+            const at = Object.fromEntries(nodes.map(n => [n.key, n]));
+            return graphOf().connections.map((c, i) => {
+                const from = at[c.source.block || `in:${c.source.port}`];
+                const to = at[c.target.block || `out:${c.target.port}`];
+                const start = from.ports.out[c.source.port];
+                const end = to.ports.in[c.target.port];
+                const e = edges[i];
+                return [start.x === e.x1, start.y === e.y1,
+                        end.x === e.x2, end.y === e.y2];
+            }).flat();
+        }""")
+        self.assertTrue(agree and all(agree), agree)
+        page.close()
+
     def test_a_block_holding_state_sits_where_it_is_in_the_chain(self):
         """Pinning them to the left edge is what made this unusable.
 

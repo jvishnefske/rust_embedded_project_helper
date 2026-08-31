@@ -313,6 +313,43 @@ which is the one thing a fold may not hide — and the diagram, the trace and
 the verdicts do not, because somebody who has just opened a real model is
 trying to understand it rather than edit it. 14.2 screens to 4.5.
 
+### Wiring from the picture, without putting the picture in the model
+
+A connection was a table row with four dropdowns: source block, source port,
+target block, target port. I built `examples/attitude.json` — 102 of them —
+with a Python script rather than type them, which is a fair prediction of what
+somebody evaluating this does instead of using the editor.
+
+Every port is now a handle on the diagram. Click one end, click the other, and
+the wire is drawn; landing on an input that already has a source **replaces**
+it, because the graph refuses an input driven twice and that is what dropping
+a wire on an input means everywhere else. Escape or a click on the background
+puts a half-drawn wire down.
+
+What has deliberately **not** changed is that positions are not in the model.
+Node-RED and every other flow editor stores `x`/`y` per node, and pays for it
+with diffs full of coordinates. Here a block's column is how far down the chain
+it sits, computed from the schedule — which is why the diagram doubles as a
+picture of execution order, and why a model diff shows what changed rather than
+what moved. So you can draw a wire; you cannot drag a block, because where it
+sits is a fact about the model rather than a preference about the picture.
+
+Two bugs came out of making it clickable, both invisible while it was a
+picture:
+
+- `/system/validate` returned **500** for any graph with an algebraic loop —
+  which is what a model looks like for the second between unplugging one wire
+  and plugging in the next. A function-level `from model_based.graph import
+  GraphError` made the name local to `validate_document`, so the `except
+  (BlockError, GraphError)` forty lines above raised `UnboundLocalError`
+  instead of catching. The panel that exists to report loops died on them.
+- `svg()` set every prop with `setAttribute`, so `onclick: fn` became a
+  stringified attribute — an inline handler that builds a function and throws
+  it away. The handles were drawn, hit-testable and completely inert. It was
+  nearly missed because the first check called the handler through
+  `page.evaluate` rather than clicking: calling the function is not testing
+  the path.
+
 ### Direct feedthrough, and algebraic loops
 
 The scheduler is Kahn's algorithm, but an edge is an ordering constraint **only

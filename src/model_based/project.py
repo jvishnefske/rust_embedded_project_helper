@@ -445,7 +445,7 @@ def validate_document(
     # contradicts itself: the schedule the generator divides down is not the
     # one the part will run.
     if document.device is not None and document.blocks is not None:
-        from model_based.graph import GraphError, decimation
+        from model_based.graph import decimation
         from model_based.graph import resolve as _resolve
 
         compute = document.device.compute

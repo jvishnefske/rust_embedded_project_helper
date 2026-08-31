@@ -1869,3 +1869,66 @@ deliberately incomplete model now: the example plus a state nothing reaches,
 which is the smallest true "under design". A test about how findings are
 DISPLAYED should never have had an opinion about whether the flagship model is
 correct.
+
+## Iteration 36 — wiring from the picture
+
+**The change.** Every port on the diagram is a handle. Click one end, click the
+other, and the wire is drawn; landing on an input that already has a source
+replaces it. Escape puts a half-drawn wire down.
+
+**Why this, and the evidence is my own behaviour.** A connection was a table
+row with four dropdowns. Building `examples/attitude.json` meant 102 of them,
+and I wrote a Python script rather than type them. That is the strongest
+dogfooding signal this loop has produced: the author would not use the editor
+to build a realistic model, so an evaluator will not either — and "build your
+own model" is where the first real value is, not in the shipped example.
+
+**What I refused, which matters more than what I added.** Node-RED and every
+other flow editor stores x/y per node, and pays for it in diffs full of
+coordinates. Here a block's column is computed from the schedule, which is why
+the diagram doubles as a picture of execution order and why a model diff shows
+what changed rather than what moved. So a wire can be drawn and a block cannot
+be dragged: where it sits is a fact about the model, not a preference about the
+picture. The whole git-native argument depends on that, and it would have been
+easy to give away for a nicer editor.
+
+**Two bugs, both invisible while the diagram was a picture.**
+- `/system/validate` returned 500 for any graph with an algebraic loop — which
+  is what a model looks like for the second between unplugging one wire and
+  plugging in the next. A function-level `from model_based.graph import
+  GraphError` made the name local, so an `except (BlockError, GraphError)`
+  forty lines above raised `UnboundLocalError`. The panel that exists to report
+  loops died on them, and nothing had ever put a loop in front of it because
+  nothing could make one by accident.
+- `svg()` set every prop with `setAttribute`, so `onclick: fn` became a
+  stringified attribute — an inline handler that builds a function and discards
+  it. The handles were drawn, hit-testable and inert.
+
+**And the way I nearly missed the second one.** My first check called
+`armPort()` through `page.evaluate` and reported success. Calling the function
+is not testing the path — the same mistake as iterations 24 and 25, where a
+test called `resetUsbJtag` directly and bypassed the dispatch that was the bug.
+Three iterations of that lesson have not stopped me making it, which suggests
+the rule needs to be "a UI test clicks" rather than "remember to be careful".
+
+**What Node-RED is worth taking, since the comparison came up.** A searchable
+palette to drag blocks from, rather than a dropdown in a table row — more so
+now that a document defines its own kinds. Editing a block's parameters at the
+block instead of in a table below. An explicit dirty indicator, since Save
+downloads a file and nothing says whether what is on screen matches disk. Link
+nodes or junctions, for the long wires that cross half the attitude diagram.
+And subflows: a block graph here is flat, three copies of a PID are three
+copies, and composability is most likely the answer to the "what survives
+another factor of five" question left open in iteration 34.
+
+**What I want falsified by a real user.**
+- Click-then-click rather than drag. I think it is better — fewer moving parts,
+  works on touch, testable without simulating a drag — but everybody arriving
+  from Simulink or Node-RED will try to drag first, and nothing tells them not
+  to except a line in the legend.
+- You still cannot add or delete a block from the diagram, only wire one. So
+  the table is still where a model is built, and this may have made the most
+  ordinary edit pleasant while leaving the second most ordinary one alone.
+- Deleting a wire is still a table row. Clicking a wire to remove it is the
+  obvious next thing and I did not do it, because a single click that destroys
+  something needs more thought than I gave this.

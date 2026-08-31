@@ -181,6 +181,29 @@ class TestGeneration(unittest.TestCase):
         model this project shows people first does not have any."""
         self.assertEqual([], validate_document(example()))
 
+    def test_an_algebraic_loop_is_a_finding_and_not_a_crash(self):
+        """The panel that exists to report loops used to die on them.
+
+        A function-level `from model_based.graph import GraphError` made the
+        name local to `validate_document`, so the `except (BlockError,
+        GraphError)` forty lines above it raised UnboundLocalError instead of
+        catching -- and a graph with a loop, which is what a model looks like
+        for the second between unplugging one wire and plugging in the next,
+        was a 500 from the validator.
+        """
+        raw = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        wires = raw["blocks"]["connections"]
+        raw["blocks"]["connections"] = [
+            c for c in wires
+            if not (c["target"].get("block") == "err" and c["target"]["port"] == "b")
+        ] + [{"source": {"block": "sat", "port": "y"},
+              "target": {"block": "err", "port": "b"}}]
+
+        findings = validate_document(document_from_dict(raw))
+        loops = [f for f in findings if "algebraic loop" in f.message]
+        self.assertEqual(1, len(loops), findings)
+        self.assertEqual("ERROR", loops[0].severity)
+
     def test_output_is_deterministic(self):
         self.assertEqual(generate_sources(example()), generate_sources(example()))
 
