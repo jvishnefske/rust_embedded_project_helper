@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = [ROOT / "src/model_based/example-system.json",
              ROOT / "examples/thermostat.json",
              ROOT / "examples/attitude.json",
-             ROOT / "examples/attitude-composed.json"]
+             ROOT / "examples/attitude-composed.json",
+             ROOT / "examples/sensor-node.json"]
 
 
 def canonical(text: str) -> str:

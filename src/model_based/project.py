@@ -353,6 +353,26 @@ def _prefixed(domain: str, findings: list[Finding]) -> list[Finding]:
     ]
 
 
+def _identified_channels(document: SystemDocument) -> frozenset[str]:
+    """Channels whose message says which node published it.
+
+    A telemetry field whose expression is the runtime's `node` carries the
+    publisher's identity, which is what lets many sensors share one topic --
+    the ordinary shape of a sensor network, and otherwise reported as
+    publishers a subscriber cannot tell apart.
+    """
+    device = document.device
+    if device is None or device.telemetry is None:
+        return frozenset()
+    for source in device.telemetry.fields.values():
+        try:
+            if "node" in expr.variables(expr.parse(source)):
+                return frozenset({device.telemetry.channel})
+        except expr.ExprError:
+            continue
+    return frozenset()
+
+
 def validate_composites(document: SystemDocument) -> list[Finding]:
     """What is wrong with the subgraphs this document uses as blocks.
 
@@ -494,7 +514,9 @@ def validate_document(
 
     if document.channels is not None:
         findings += _prefixed(
-            "channels", validate_channels(document.channels, transport_catalogue)
+            "channels", validate_channels(
+                document.channels, transport_catalogue,
+                identified=_identified_channels(document))
         )
     if document.blocks is not None and document.blocks.blocks:
         from model_based.graph import rates
@@ -710,8 +732,17 @@ def generate_sources(
         sources[f"src/{machine.name}.rs"] = generate_machine_rs(machine)
         modules.append(machine.name)
     if document.blocks is not None and document.blocks.blocks:
+        # Only the parameters the binding declares get a setter, so the
+        # surface a running device will accept a write to is a list somebody
+        # wrote down rather than everything that happens to be a field.
+        tunable = tuple(
+            sorted((document.device.tuning.targets().values())
+                   if document.device is not None
+                   and document.device.tuning is not None else ())
+        )
         sources["src/blocks.rs"] = generate_blocks_rs(
-            document.blocks, blocks or document.catalogue(), crate_attrs=False
+            document.blocks, blocks or document.catalogue(), crate_attrs=False,
+            tunable=tunable,
         )
         modules.append("blocks")
 

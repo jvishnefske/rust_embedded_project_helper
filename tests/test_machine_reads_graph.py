@@ -131,11 +131,24 @@ class TestTheGeneratedCodeAndTheOracleAgree(unittest.TestCase):
         self.document = document_from_dict(json.loads(EXAMPLE.read_text()))
 
     def test_the_firmware_hands_the_outputs_over_before_dispatching(self):
+        """And in one function, so no caller can do one without the other.
+
+        The hand-over used to sit above `if self.machine.dispatch(event)` in
+        `dispatch`. Timers made a second caller necessary -- a tick publishes
+        whether or not the machine moved -- and two copies of an ordering rule
+        is one copy too many, so both go through `react`.
+        """
         source = firmware_sources(self.document, self.document.device)["src/app.rs"]
-        hand_over = source.index("self.machine.command = self.command;")
-        dispatch = source.index("if self.machine.dispatch(event)")
-        self.assertLess(hand_over, dispatch,
+        react = source.index("fn react(&mut self")
+        end = source.index("\n    }", react)
+        body = source[react:end]
+        self.assertIn("self.machine.command = self.command;", body)
+        self.assertLess(body.index("self.machine.command = self.command;"),
+                        body.index("self.machine.dispatch(event)"),
                         "the machine would react to last tick's value")
+        # Nothing else may dispatch: a caller that skipped `react` would hand
+        # the machine a stale output and nothing would say so.
+        self.assertEqual(1, source.count("self.machine.dispatch("), source)
 
     def test_a_machine_with_no_inputs_generates_exactly_what_it_did_before(self):
         """A feature that rewrites models which do not use it is not a feature."""

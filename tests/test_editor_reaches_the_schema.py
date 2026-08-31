@@ -148,6 +148,12 @@ REACHABLE = {
     "device[].telemetry": "Telemetry card",
     "device[].telemetry[].channel": "Telemetry card",
     "device[].telemetry[].fields": "Telemetry card",
+    "device[].node": "Device card, 'Node' -- which participant of the channel "
+                     "system this part is",
+    "device[].tuning": "Tuning card, 'Accept tuning on a channel'",
+    "device[].tuning[].channel": "Tuning card, 'Channel'",
+    "device[].tuning[].fields": "Tuning card, one row per message field, "
+                                "naming the block parameter it writes",
     # Block kinds a document defines: the "Block kinds this model defines" card.
     "kinds": "Block kinds card",
     "kinds[].name": "Block kinds card, 'Name'",

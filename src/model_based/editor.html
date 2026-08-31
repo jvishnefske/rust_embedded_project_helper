@@ -2904,6 +2904,7 @@ function renderDevice() {
       renderDeviceTimers(device),
       renderDeviceCompute(device),
       renderDeviceTelemetry(device),
+      renderDeviceTuning(device),
     )),
     renderLedger(),
   );
@@ -2928,6 +2929,13 @@ function renderDeviceSummary(device) {
             "board plugged in by its own USB socket will flash, verify, and then " +
             "say nothing."),
       ...field("Baud", numberInput(device, "baud", { step: 1, blank: 115200 })),
+      ...field("Node",
+        selectInput(device, "node",
+          ["", ...(((state.doc.channels || {}).nodes) || []).map((n) => n.name)],
+          { rerender: true }),
+        "Which participant of the channel system this part is. A telemetry "
+        + "field can carry `node`, which is what lets several of them report "
+        + "on one topic and still be told apart."),
     ),
     renderChipSupport(device),
     chip ? h("div", { style: "margin-top:10px" },
@@ -3117,6 +3125,75 @@ function renderDeviceTimers(device) {
   );
 }
 
+/* Parameters a running device will accept a new value for.
+
+   Changing a gain otherwise means regenerate, recompile, reflash -- about a
+   minute, which is long enough that nobody tunes a loop that way. This is the
+   live path both LabVIEW and Simulink make the centrepiece of their hardware
+   story, said in the model's own vocabulary: an ordinary inbound channel
+   whose fields name block parameters instead of raising an event. */
+/* The message a channel carries. Both the telemetry card and the tuning card
+   ask this, and two copies of the walk is one too many. */
+function messageTypeFor(name) {
+  const channels = state.doc.channels || {};
+  const channel = (channels.channels || []).find((c) => c.name === name);
+  return channel && (channels.types || []).find((t) => t.name === channel.type);
+}
+
+function renderDeviceTuning(device) {
+  const topics = ((state.doc.channels || {}).channels || []).map((c) => c.name);
+  if (!device.tuning) {
+    return h("div", { class: "card" },
+      cardHeader("Tuning"),
+      h("p", { class: "hint" },
+        "Nothing on this part can be changed while it runs. Every parameter is "
+        + "a literal in the generated constructor, so retuning a gain means a "
+        + "rebuild and a reflash."),
+      h("button", {
+        class: "primary", disabled: !topics.length,
+        title: topics.length ? "" : "there are no channels to carry it",
+        onclick: () => {
+          device.tuning = { channel: topics[0], fields: {} };
+          touch({ rerender: true });
+        },
+      }, "Accept tuning on a channel"));
+  }
+
+  const type = messageTypeFor(device.tuning.channel);
+  const graph = state.doc.blocks || {};
+  // Every parameter of every block, as `<block>.<param>`: what a field may
+  // name, and the whole of it.
+  const targets = [""];
+  for (const block of graph.blocks || []) {
+    const kind = allKinds()[block.kind];
+    for (const param of (kind ? kind.params : Object.keys(block.params || {}))) {
+      targets.push(`${block.id}.${param}`);
+    }
+  }
+
+  return h("div", { class: "card", id: "tuning" },
+    cardHeader("Tuning", deleteButton("stop accepting tuning",
+      () => { device.tuning = null; })),
+    h("div", { class: "grid2" },
+      ...field("Channel",
+        selectInput(device.tuning, "channel", topics, { rerender: true }))),
+    type ? h("table", { style: "margin-top:10px" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Field"), h("th", {}, "Writes"))),
+      h("tbody", {}, ...type.fields.map((f) =>
+        h("tr", {},
+          h("td", { class: "mono", style: "width:150px" }, f.name),
+          h("td", {}, selectInput(device.tuning.fields, f.name,
+            targets.includes(device.tuning.fields[f.name] || "")
+              ? targets : [device.tuning.fields[f.name] || "", ...targets],
+            { rerender: true })))))) : null,
+    h("p", { class: "hint" },
+      "Only what is named here can be written. A part that accepted a write to "
+      + "anything would have a surface nobody could review; this way it is a "
+      + "list in the document, and it is in the diff. Each one generates a "
+      + "setter on the model, and the value takes effect on the next step."),
+  );
+}
+
 function renderDeviceTelemetry(device) {
   const topics = (state.doc.channels.channels || []).map((c) => c.name);
   if (!device.telemetry) {
@@ -3132,14 +3209,12 @@ function renderDeviceTelemetry(device) {
         },
       }, "Add telemetry"));
   }
-  const channel = (state.doc.channels.channels || [])
-    .find((c) => c.name === device.telemetry.channel);
-  const type = channel && (state.doc.channels.types || [])
-    .find((t) => t.name === channel.type);
+  const type = messageTypeFor(device.telemetry.channel);
   const machine = state.doc.machines.find((m) => m.name === device.machine);
+  const runtime = ["state", "seq", "node", "uptime_ms"];
   const known = machine
-    ? [...machine.variables.map((v) => v.name), "state", "seq"].join(", ")
-    : "state, seq";
+    ? [...machine.variables.map((v) => v.name), ...runtime].join(", ")
+    : runtime.join(", ");
 
   return h("div", { class: "card" },
     cardHeader("Telemetry", deleteButton("remove telemetry",

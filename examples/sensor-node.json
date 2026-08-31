@@ -1,0 +1,386 @@
+{
+  "name": "sensor_node",
+  "equations": [],
+  "machines": [
+    {
+      "name": "monitor",
+      "initial": "nominal",
+      "states": [
+        {
+          "name": "nominal"
+        },
+        {
+          "name": "alarm"
+        }
+      ],
+      "events": [
+        {
+          "name": "sample"
+        },
+        {
+          "name": "arrived"
+        }
+      ],
+      "variables": [
+        {
+          "name": "readings",
+          "initial": 0.0,
+          "doc": "raw readings received since start"
+        }
+      ],
+      "inputs": [
+        "filtered"
+      ],
+      "transitions": [
+        {
+          "state": "nominal",
+          "event": "sample",
+          "target": "alarm",
+          "guard": "filtered > 30.0",
+          "doc": "over the limit for one sample is enough to raise it"
+        },
+        {
+          "state": "nominal",
+          "event": "sample",
+          "target": "nominal",
+          "internal": true,
+          "doc": "otherwise stay put: a sample below the limit is the normal case"
+        },
+        {
+          "state": "alarm",
+          "event": "sample",
+          "target": "nominal",
+          "guard": "filtered <= 28.0",
+          "doc": "and two degrees of hysteresis to clear it"
+        },
+        {
+          "state": "alarm",
+          "event": "sample",
+          "target": "alarm",
+          "internal": true,
+          "doc": "still over the limit, or between it and the clearing level"
+        },
+        {
+          "state": "nominal",
+          "event": "arrived",
+          "target": "nominal",
+          "actions": [
+            "readings = readings + 1"
+          ],
+          "internal": true
+        },
+        {
+          "state": "alarm",
+          "event": "arrived",
+          "target": "alarm",
+          "actions": [
+            "readings = readings + 1"
+          ],
+          "internal": true
+        }
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "REQ-ALARM",
+      "text": "A reading above 30 raises the alarm."
+    },
+    {
+      "id": "REQ-FILTER",
+      "text": "The reported value is smoothed, not raw."
+    }
+  ],
+  "checks": [
+    {
+      "id": "alarm-raised",
+      "signal": "state:alarm",
+      "expect": "x > 0.5",
+      "verifies": "REQ-ALARM",
+      "scenarios": [
+        "hot"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "smoothed",
+      "signal": "filtered",
+      "expect": "x <= 40.0",
+      "verifies": "REQ-FILTER"
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "hot",
+      "stimulus": {
+        "raw": "t < 1.0 ? 20.0 : 40.0"
+      },
+      "dt": 0.05,
+      "doc": "a step from room temperature to over the limit",
+      "event": "sample"
+    },
+    {
+      "id": "steady",
+      "stimulus": {
+        "raw": "20.0 + 0.5 * sin(9.0 * t)"
+      },
+      "dt": 0.05,
+      "doc": "a quiet room: the alarm must not chatter",
+      "event": "sample"
+    }
+  ],
+  "channels": {
+    "name": "sensors",
+    "types": [
+      {
+        "name": "Reading",
+        "fields": [
+          {
+            "name": "raw",
+            "ty": "f32"
+          }
+        ]
+      },
+      {
+        "name": "Sample",
+        "fields": [
+          {
+            "name": "node",
+            "ty": "u8"
+          },
+          {
+            "name": "uptime_ms",
+            "ty": "f32"
+          },
+          {
+            "name": "filtered",
+            "ty": "f32"
+          },
+          {
+            "name": "readings",
+            "ty": "u16"
+          },
+          {
+            "name": "state",
+            "ty": "u8"
+          },
+          {
+            "name": "seq",
+            "ty": "u8"
+          }
+        ]
+      },
+      {
+        "name": "Tune",
+        "fields": [
+          {
+            "name": "alpha",
+            "ty": "f32"
+          },
+          {
+            "name": "gain",
+            "ty": "f32"
+          }
+        ]
+      }
+    ],
+    "channels": [
+      {
+        "name": "sensor.reading",
+        "type": "Reading",
+        "transport": "udp",
+        "config": {
+          "port": 5001
+        },
+        "rate_hz": 50.0,
+        "doc": "raw readings from the probes"
+      },
+      {
+        "name": "sensor.sample",
+        "type": "Sample",
+        "transport": "udp",
+        "config": {
+          "port": 5002
+        },
+        "rate_hz": 20.0,
+        "doc": "one conditioned sample per node per period"
+      },
+      {
+        "name": "sensor.tune",
+        "type": "Tune",
+        "transport": "udp",
+        "config": {
+          "port": 5003
+        },
+        "rate_hz": 0.1,
+        "doc": "an operator changing a coefficient on the running nodes"
+      }
+    ],
+    "nodes": [
+      {
+        "name": "collector",
+        "publishes": [
+          "sensor.tune"
+        ],
+        "subscribes": [
+          "sensor.sample"
+        ],
+        "doc": "the host: watches every node and tunes them"
+      },
+      {
+        "name": "probe",
+        "publishes": [
+          "sensor.reading"
+        ],
+        "doc": "the thermistors, reporting raw counts"
+      },
+      {
+        "name": "sensor_a",
+        "publishes": [
+          "sensor.sample"
+        ],
+        "subscribes": [
+          "sensor.reading",
+          "sensor.tune"
+        ]
+      },
+      {
+        "name": "sensor_b",
+        "publishes": [
+          "sensor.sample"
+        ],
+        "subscribes": [
+          "sensor.reading",
+          "sensor.tune"
+        ]
+      }
+    ]
+  },
+  "device": {
+    "chip": "esp32c3",
+    "machine": "monitor",
+    "baud": 115200,
+    "interface": "usb-serial-jtag",
+    "inputs": [
+      {
+        "channel": "sensor.reading",
+        "event": "arrived",
+        "when": "",
+        "doc": "a raw reading; the control law runs on its own period, not on this"
+      }
+    ],
+    "timers": [
+      {
+        "event": "sample",
+        "hz": 20.0,
+        "doc": "the sampling period: filter, judge, and report"
+      }
+    ],
+    "compute": {
+      "on": "sample",
+      "inputs": {
+        "raw": "raw"
+      }
+    },
+    "telemetry": {
+      "channel": "sensor.sample",
+      "fields": {
+        "node": "node",
+        "uptime_ms": "uptime_ms",
+        "filtered": "filtered",
+        "readings": "readings",
+        "state": "state",
+        "seq": "seq"
+      }
+    },
+    "node": "sensor_a",
+    "tuning": {
+      "channel": "sensor.tune",
+      "fields": {
+        "alpha": "lp.a",
+        "gain": "trim.k"
+      }
+    }
+  },
+  "blockKinds": [
+    {
+      "name": "Lowpass",
+      "doc": "one-pole IIR: y += a * (u - y)",
+      "inputs": [
+        "u"
+      ],
+      "outputs": [
+        "y"
+      ],
+      "params": [
+        "a",
+        "initial"
+      ],
+      "output": "y",
+      "updates": [
+        {
+          "field": "y",
+          "expr": "y + a * (u - y)"
+        }
+      ]
+    }
+  ],
+  "blocks": {
+    "name": "conditioning",
+    "inputs": [
+      "raw"
+    ],
+    "outputs": [
+      "filtered"
+    ],
+    "blocks": [
+      {
+        "id": "lp",
+        "kind": "Lowpass",
+        "params": {
+          "a": 0.2,
+          "initial": 0.0
+        }
+      },
+      {
+        "id": "trim",
+        "kind": "Gain",
+        "params": {
+          "k": 1.0
+        }
+      }
+    ],
+    "connections": [
+      {
+        "source": {
+          "block": null,
+          "port": "raw"
+        },
+        "target": {
+          "block": "lp",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "lp",
+          "port": "y"
+        },
+        "target": {
+          "block": "trim",
+          "port": "u"
+        }
+      },
+      {
+        "source": {
+          "block": "trim",
+          "port": "y"
+        },
+        "target": {
+          "block": null,
+          "port": "filtered"
+        }
+      }
+    ]
+  }
+}

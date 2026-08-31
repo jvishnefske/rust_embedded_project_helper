@@ -283,9 +283,15 @@ def bandwidth_bps(channel: Channel, msg: MessageType, transport: Transport) -> f
 
 
 def validate_channels(
-    system: ChannelSystem, catalogue: dict[str, Transport] | None = None
+    system: ChannelSystem, catalogue: dict[str, Transport] | None = None,
+    identified: frozenset[str] = frozenset(),
 ) -> list[Finding]:
-    """Every check worth running over a pubsub topology and its transports."""
+    """Every check worth running over a pubsub topology and its transports.
+
+    ``identified`` names channels whose message says which node sent it. Many
+    sensors reporting on one topic is the ordinary shape of a sensor network,
+    and it is only a problem while a subscriber cannot tell them apart.
+    """
     catalogue = catalogue or transports()
     findings: list[Finding] = []
     try:
@@ -415,12 +421,13 @@ def validate_channels(
                 "no node subscribes to it; the traffic is generated and dropped",
             ))
         transport = catalogue.get(channel.transport)
-        if len(publishers[name]) > 1 and transport is not None:
+        if (len(publishers[name]) > 1 and transport is not None
+                and name not in identified):
             findings.append(Finding(
                 "WARNING", "multiple-publishers", name,
                 f"{len(publishers[name])} publishers ({', '.join(sorted(publishers[name]))}) "
                 f"interleave on one {transport.name} channel; a subscriber cannot "
-                "tell them apart",
+                "tell them apart. Carry `node` in the message and it can",
             ))
         if len(subscribers[name]) > 1 and transport is not None and not transport.multicast:
             findings.append(Finding(

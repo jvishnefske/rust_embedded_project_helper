@@ -490,7 +490,6 @@ def cmd_demo(args) -> int:
     import json as _json
 
     from model_based.equivalence import equivalence
-    from model_based.render import all_renderings
     from model_based.verify import CARGO
 
     document = _load(EXAMPLE)

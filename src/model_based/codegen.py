@@ -20,6 +20,7 @@ from model_based.render import RUST, render
 from model_based.graph import (
     BlockGraph,
     Endpoint,
+    GraphError,
     decimation,
     resolve,
     schedule,
@@ -112,14 +113,27 @@ def _state_init(kind: BlockKind, field: str) -> str:
     return f"{name}: 0.0"
 
 
+def tunable_setter(block: str, param: str) -> str:
+    """The name of the generated setter for one tunable parameter."""
+    return f"set_{block}_{param}"
+
+
 def generate_lib_rs(
-    graph: BlockGraph, catalogue: dict[str, BlockKind], *, crate_attrs: bool = True
+    graph: BlockGraph, catalogue: dict[str, BlockKind], *, crate_attrs: bool = True,
+    tunable: tuple[tuple[str, str], ...] = (),
 ) -> str:
     """The block model as Rust.
 
     ``crate_attrs`` emits the ``#![no_std]`` inner attribute, which is right at
     a crate root and a compile error anywhere else. A larger project embeds
     this as a module and declares ``no_std`` once, at its own root.
+
+    ``tunable`` is the ``(block, parameter)`` pairs a running device will
+    accept a new value for. One named setter is emitted for each, and for
+    nothing else: a model that let anything be written would have a surface
+    nobody could review, and this way the surface is a list somebody wrote
+    down and a reader can find in the diff. `Model`'s block fields stay
+    private, so the setters are the whole of it.
     """
     kinds = resolve(graph, catalogue)
     order = schedule(graph, kinds)
@@ -128,8 +142,6 @@ def generate_lib_rs(
     factors, base_rate, rate_findings = decimation(graph, kinds)
     fatal = [f for f in rate_findings if f.severity == "ERROR"]
     if fatal:
-        from model_based.graph import GraphError
-
         raise GraphError("; ".join(f.message for f in fatal))
     blocks = graph.by_id()
 
@@ -223,9 +235,26 @@ def generate_lib_rs(
     else:
         doc = "    /// One step, emitted in Kahn topological order.\n"
 
+    setters = ""
+    for block, param in tunable:
+        if block not in kinds:
+            raise GraphError(f"no block {block!r} to tune")
+        if not any(p.name == param for p in kinds[block].params):
+            raise GraphError(
+                f"block {block!r} ({kinds[block].name}) has no parameter "
+                f"{param!r}; it has "
+                f"{', '.join(p.name for p in kinds[block].params) or 'none'}")
+        setters += (
+            f"\n    /// Sets `{block}.{param}` on the running model. Takes\n"
+            f"    /// effect on the next `step`.\n"
+            f"    #[inline] pub fn {tunable_setter(block, param)}"
+            f"(&mut self, value: f32) {{ self.b_{block}.{param} = value; }}\n")
+
     out.append(
         "impl Model {\n"
-        f"    pub const fn new() -> Self {{\n        Self {{\n{ctor}\n        }}\n    }}\n\n"
+        f"    pub const fn new() -> Self {{\n        Self {{\n{ctor}\n        }}\n    }}\n"
+        + setters
+        + "\n"
         + doc
         + f"    pub fn step(&mut self, {params}) -> {ret} {{\n"
         + "\n".join(step)

@@ -402,7 +402,6 @@ def verify(graph, scenarios, checks, *, known=None, machine=None,
     checks out, and that is a choice, not a check that never runs.
     """
     from model_based.blocks import BlockError
-    from model_based.expr import ExprError
     from model_based.graph import GraphError
     from model_based.simulate import run_scenario
 

@@ -28,8 +28,15 @@ from typing import Any
 
 from model_based import expr
 from model_based.channels import ChannelSystem, MessageType
+from model_based.codegen import tunable_setter
 from model_based.codegen_sm import camel
-from model_based.device import CHIPS, DeviceBinding, DeviceError, validate_device
+from model_based.device import (
+    CHIPS,
+    RUNTIME_VARIABLES,
+    DeviceBinding,
+    DeviceError,
+    validate_device,
+)
 from model_based.project import SystemDocument, generate_sources
 from model_based.render import RUST, render, rust_float
 
@@ -262,7 +269,14 @@ def _message_field_type(
     document: SystemDocument, binding: DeviceBinding, port: str
 ) -> str:
     assert document.channels is not None and binding.compute is not None
-    raiser = next(i for i in binding.inputs if i.event == binding.compute.on)
+    wanted_field = binding.compute.inputs[port]
+    raiser = next(
+        (i for i in binding.inputs if i.event == binding.compute.on),
+        # Timer-driven: nothing raises it, so take the channel that carries
+        # the field, which is the one the retained sample comes from.
+        next(i for i in binding.inputs
+             if any(f.name == wanted_field for f in
+                    _message_for(document.channels, i.channel).fields)))
     channel = document.channels.channels_by_name()[raiser.channel]
     message = document.channels.types_by_name()[channel.type]
     wanted = binding.compute.inputs[port]
@@ -315,6 +329,26 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
     # One match arm per channel that carries at least one binding, holding the
     # conditions in declaration order -- the same order the oracle uses.
     arms: list[str] = []
+    tuning = binding.tuning
+    if tuning is not None and tuning.channel in by_topic:
+        message = _message_for(channels, tuning.channel)
+        types = {f.name: f.ty for f in message.fields}
+        writes = "".join(
+            f"                    self.blocks.{tunable_setter(block, param)}"
+            f"({_field_as_float(field, types[field])});\n"
+            for field, (block, param) in sorted(tuning.targets().items())
+            if field in types
+        )
+        arms.append(
+            f"            {order[tuning.channel]} => {{\n"
+            f"                // Tuning. This channel writes parameters rather\n"
+            f"                // than raising events, so the model changes and\n"
+            f"                // the machine is not told anything happened.\n"
+            f"                if let Ok(message) = channels::"
+            f"{_rust_type_name(message)}::decode(payload) {{\n"
+            + writes
+            + "                }\n            }\n"
+        )
     for topic in dict.fromkeys(item.channel for item in binding.inputs):
         message = _message_for(channels, topic)
         types = {f.name: f.ty for f in message.fields}
@@ -355,7 +389,10 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
         if runs_graph:
             # The same call the message path makes, reading the retained
             # sample instead of the one that just arrived.
-            body = compute["call"].replace("message.", "self.last.")
+            body = "\n".join(
+                ("        " + line.strip() if line.strip() else line)
+                for line in compute["call"].replace(
+                    "message.", "self.last.").split("\n"))
         timer_block += (
             f"    /// Raised every {timer.period_ms:g} ms by whatever clock you "
             f"have.\n"
@@ -363,8 +400,14 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
             + f"    pub const {timer.event.upper()}_HZ: f32 = "
               f"{rust_float(timer.hz)};\n"
             f"    pub fn on_{timer.event}<S: Sink>(&mut self, sink: &mut S) {{\n"
+            f"        self.uptime_ms += {rust_float(timer.period_ms)};\n"
             + body
-            + f"        self.dispatch({module}::Event::{camel(timer.event)}, sink);\n"
+            + f"        self.react({module}::Event::{camel(timer.event)});\n"
+            + "        // A sample is not a state change. A node reporting a\n"
+              "        // steady reading is the normal case for a sensor, and\n"
+              "        // one that spoke only when something happened would be\n"
+              "        // indistinguishable from one that had stopped.\n"
+            + "        self.publish(sink);\n"
             + "    }\n\n"
         )
 
@@ -386,18 +429,30 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
         outputs = set(document.blocks.outputs) if (
             document.blocks and binding.compute) else set()
 
+        # Which participant this is. A constant, because a part is one node
+        # for its whole life -- and it is in the binary, so a frame can say
+        # where it came from without the host having to know which cable it
+        # was listening to.
+        names = [n.name for n in channels.nodes]
+        ordinal = names.index(binding.node) if binding.node in names else 0
+
         def resolve(name: str) -> str:
             if name == "state":
                 return "(self.machine.state() as u8 as f32)"
             if name == "seq":
                 return "(self.seq as f32)"
+            if name == "node":
+                return f"({ordinal}.0f32)"
+            if name == "uptime_ms":
+                return "self.uptime_ms"
             if name in outputs:
                 return f"self.{name}"
             if name in known:
                 return f"self.machine.{name}"
             raise DeviceError(
                 f"telemetry refers to {name!r}, which is neither a variable of "
-                f"{machine.name!r} nor `state`/`seq`"
+                f"{machine.name!r} nor one of "
+                f"{', '.join(RUNTIME_VARIABLES)}"
             )
 
         assignments = []
@@ -406,9 +461,9 @@ def generate_app_rs(document: SystemDocument, binding: DeviceBinding) -> str:
             value = render(expr.parse(source), RUST, resolve)
             assignments.append(f"            {f.name}: {_float_as_field(value, f.ty)},")
         telemetry_block = (
-            "    /// Publishes the modelled telemetry. Called after every\n"
-            "    /// dispatch that fired, so the host sees one message per\n"
-            "    /// transition and can line them up with the model's own.\n"
+            "    /// Publishes the modelled telemetry: after every dispatch\n"
+            "    /// that fired, and on every timer tick whether it fired or\n"
+            "    /// not. The host lines them up with the model's own.\n"
             "    fn publish<S: Sink>(&mut self, sink: &mut S) {\n"
             f"        let message = channels::{_rust_type_name(message)} {{\n"
             + "\n".join(assignments)
@@ -447,6 +502,11 @@ pub struct App {{
     machine: {module}::{struct},
 {compute_field}{retained}    decoder: Decoder,
     seq: {seq_type},
+    /// Milliseconds since start, accumulated a timer period at a time rather
+    /// than read from a clock. The oracle counts the same periods in the same
+    /// order, so the two agree exactly -- including as they drift, which a
+    /// hardware clock would not.
+    uptime_ms: f32,
 }}
 
 impl App {{
@@ -455,6 +515,7 @@ impl App {{
             machine: {module}::{struct}::new(),
 {compute_init}{retain_init}            decoder: Decoder::new(),
             seq: 0,
+            uptime_ms: 0.0,
         }}
     }}
 
@@ -483,8 +544,17 @@ impl App {{
         }}
     }}
 
-{timer_block}    fn dispatch<S: Sink>(&mut self, event: {module}::Event, sink: &mut S) {{
-{hand_over}        if self.machine.dispatch(event) {{
+{timer_block}    /// Hands the graph's outputs to the machine and lets it react.
+    /// True when a transition fired.
+    fn react(&mut self, event: {module}::Event) -> bool {{
+{hand_over}        self.machine.dispatch(event)
+    }}
+
+    /// An event that ARRIVED. It publishes only when the machine moved, so a
+    /// message that changes nothing produces no frame -- unlike a timer tick,
+    /// which is a sample and is always worth sending.
+    fn dispatch<S: Sink>(&mut self, event: {module}::Event, sink: &mut S) {{
+        if self.react(event) {{
             self.publish(sink);
         }}
     }}
@@ -576,6 +646,32 @@ def generate_firmware_bin(document: SystemDocument, binding: DeviceBinding) -> s
             "//! this output does not go to that socket.\n"
         )
 
+    # The timers the model declares, driven by the chip's own clock. Without
+    # this a `Timer` was a schema entry, a validation rule and a generated
+    # entry point that nothing ever called -- so a control law ran only when a
+    # message happened to arrive, and a node holding steady said nothing at
+    # all.
+    clock_use = ""
+    clock_init = ""
+    clock_tick = ""
+    if binding.timers:
+        clock_use = "\nuse esp_hal::time::{Duration, Instant};"
+        for timer in binding.timers:
+            clock_init += (
+                f"    // {timer.event}: every {timer.period_ms:g} ms.\n"
+                f"    let mut due_{timer.event} = Instant::now();\n"
+                f"    let every_{timer.event} = "
+                f"Duration::from_micros({round(timer.period_ms * 1000)});\n")
+            clock_tick += (
+                f"        if Instant::now() >= due_{timer.event} {{\n"
+                f"            // Advance by exactly one period rather than from\n"
+                f"            // now, so a late tick does not push the whole\n"
+                f"            // schedule back and the model's own count of\n"
+                f"            // elapsed time stays right.\n"
+                f"            due_{timer.event} += every_{timer.event};\n"
+                f"            app.on_{timer.event}(&mut Port(&mut port));\n"
+                f"        }}\n")
+
     return (
         _HEADER
         + f'''#![no_std]
@@ -587,7 +683,7 @@ def generate_firmware_bin(document: SystemDocument, binding: DeviceBinding) -> s
 //! `app`, which the host simulator links against unchanged -- so a bug found
 //! in the simulator is a bug in what runs on the part.
 
-{imports}
+{imports}{clock_use}
 
 use {crate}::app::{{App, Sink}};
 
@@ -616,8 +712,9 @@ fn main() -> ! {{
 {setup}
     let mut app = App::new();
     let mut byte = [0u8; 1];
+{clock_init}
     loop {{
-{read}    }}
+{read}{clock_tick}    }}
 }}
 '''
     )

@@ -731,7 +731,6 @@ def capabilities() -> dict[str, Any]:
     """
     import subprocess as _sp
 
-    from model_based.device import CHIPS
     from model_based.verify import CARGO
 
     def probe(*command: str) -> str | None:

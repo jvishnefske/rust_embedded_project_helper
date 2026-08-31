@@ -211,6 +211,40 @@ class Telemetry:
     fields: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class Tuning:
+    """Parameters a running device will accept a new value for.
+
+    Changing a gain means regenerating, recompiling and reflashing -- about a
+    minute -- which is long enough that nobody tunes a loop that way. Both
+    LabVIEW and Simulink answer this with a live path to the running target,
+    and it is the centrepiece of each one's hardware story.
+
+    This is that path, said in the model's own vocabulary: an ordinary inbound
+    channel whose fields name block parameters instead of raising an event. It
+    therefore inherits the framing, the fixed-size layout and the exact
+    saturating conversion the wire already has, and it works on any transport
+    a node can carry rather than only down a serial cable.
+
+    Only what is named here is tunable. A device that accepted writes to
+    anything would have a surface nobody could review; this way the surface is
+    a list somebody wrote down, and it is in the diff.
+    """
+
+    channel: str
+    #: message field -> ``"<block>.<parameter>"``
+    fields: dict[str, str] = field(default_factory=dict)
+
+    def targets(self) -> dict[str, tuple[str, str]]:
+        """Each field's block and parameter, for the fields that parse."""
+        out: dict[str, tuple[str, str]] = {}
+        for name, target in self.fields.items():
+            block, _, param = target.partition(".")
+            if block and param:
+                out[name] = (block, param)
+        return out
+
+
 #: How the model's messages leave the part.
 #:
 #: ``uart0`` is the peripheral UART on its default pins, which needs a
@@ -237,6 +271,12 @@ class DeviceBinding:
     timers: list[Timer] = field(default_factory=list)
     compute: Compute | None = None
     telemetry: Telemetry | None = None
+    #: Which participant of the channel system this part is. Frames from
+    #: several nodes are one stream to whoever is watching, so a reading is
+    #: only useful if it says where it came from.
+    node: str = ""
+    #: Parameters this device will accept a new value for while running.
+    tuning: Tuning | None = None
 
     @property
     def chip_spec(self) -> Chip:
@@ -252,9 +292,14 @@ class DeviceBinding:
 # Validation
 # --------------------------------------------------------------------------
 
-#: The two names the runtime binds in a telemetry expression, on top of the
+#: The names the runtime binds in a telemetry expression, on top of the
 #: machine's own variables.
-RUNTIME_VARIABLES = ("state", "seq")
+#:
+#: ``node`` and ``uptime_ms`` are what make a reading mean something once more
+#: than one part is reporting: without the first, two nodes publishing the
+#: same message type are indistinguishable, and without the second their
+#: samples cannot be put on one timeline.
+RUNTIME_VARIABLES = ("state", "seq", "node", "uptime_ms")
 
 
 def validate_device(
@@ -342,10 +387,18 @@ def validate_device(
                     ))
             except expr.ExprError as exc:
                 findings.append(Finding("ERROR", "bad-condition", subject, str(exc)))
-        elif channel is not None and not item.when:
+        elif (channel is not None and not item.when
+                and sum(1 for other in binding.inputs
+                        if other.channel == item.channel) > 1):
+            # Only worth saying when the channel carries OTHER bindings: an
+            # unconditional one fires for every message, so its conditional
+            # siblings are reached only by the order they are declared in. A
+            # channel that means one event is not a mistake, and warning about
+            # it fires on the simplest binding anybody could write.
             findings.append(Finding(
                 "WARNING", "unconditional-input", subject,
-                f"every message on {item.channel} raises {item.event}",
+                f"every message on {item.channel} raises {item.event}, so the "
+                "other bindings on it are reached only by declaration order",
             ))
 
     if binding.compute is not None:
@@ -364,11 +417,12 @@ def validate_device(
                 ))
             raiser = next((i for i in binding.inputs
                            if i.event == binding.compute.on), None)
-            if raiser is None:
+            timed = any(t.event == binding.compute.on for t in binding.timers)
+            if raiser is None and not timed:
                 findings.append(Finding(
                     "ERROR", "uncaused-compute", subject,
-                    f"nothing raises {binding.compute.on!r}, so the graph would "
-                    "never run",
+                    f"nothing raises {binding.compute.on!r} -- no message "
+                    "binding and no timer -- so the graph would never run",
                 ))
             for port in blocks.inputs:
                 if port not in binding.compute.inputs:
@@ -583,6 +637,22 @@ class DeviceRun:
             self.graph = BlockRun(blocks, resolve(blocks, kinds or catalogue()))
             self.outputs = {name: 0.0 for name in blocks.outputs}
 
+        #: Which participant this is, as an ordinal, so a telemetry field can
+        #: carry it. Frames from several nodes are one stream to whoever is
+        #: watching, and a reading that cannot say where it came from is not a
+        #: reading.
+        names = [n.name for n in channels.nodes]
+        self.node_ordinal = names.index(binding.node) if binding.node in names else 0
+        #: Milliseconds since the part started, advanced by the timers. The
+        #: device reads a clock; the oracle counts periods, which is the same
+        #: number for a device that keeps up with its own schedule.
+        self.uptime_ms = 0.0
+        #: The last message on the channel the control law reads from. A timer
+        #: raises its event with no message behind it, so the graph runs on the
+        #: freshest sample there is -- the same retention the generated `App`
+        #: does with its `last` field.
+        self.retained: dict[str, float] = {}
+
     def events_for(self, topic: str, message: dict[str, float]) -> list[str]:
         """Which events a message raises, in the order the bindings declare."""
         raised = []
@@ -595,8 +665,67 @@ class DeviceRun:
                 raised.append(item.event)
         return raised
 
+    def tune(self, block: str, param: str, value: float) -> None:
+        """Writes one block parameter, as an inbound tuning frame would.
+
+        `_env` reads a block's parameters afresh every step, so replacing the
+        instance takes effect on the next one -- which is exactly what writing
+        the generated struct's `pub f32` field does on the part.
+        """
+        from dataclasses import replace
+
+        if self.graph is None or block not in self.graph.blocks:
+            raise DeviceError(f"no block {block!r} to tune")
+        instance = self.graph.blocks[block]
+        if param not in instance.params:
+            raise DeviceError(
+                f"block {block!r} has no parameter {param!r}; it has "
+                f"{', '.join(sorted(instance.params)) or 'none'}")
+        self.graph.blocks[block] = replace(
+            instance, params={**instance.params, param: expr.single(float(value))})
+
+    def apply_tuning(self, topic: str, message: dict[str, float]) -> bool:
+        """Applies a tuning frame. True when this topic is the tuning channel."""
+        tuning = self.binding.tuning
+        if tuning is None or tuning.channel != topic:
+            return False
+        for name, (block, param) in tuning.targets().items():
+            if name in message:
+                self.tune(block, param, float(message[name]))
+        return True
+
+    def tick(self, event: str) -> list[dict[str, Any]]:
+        """One timer expiry.
+
+        Unlike a delivered message, a tick publishes whether or not the
+        machine moved. A sample is not a state change: a node reporting a
+        steady reading is the normal case for a sensor, and a device that only
+        spoke when something happened would be indistinguishable from one that
+        had stopped.
+        """
+        timer = next((t for t in self.binding.timers if t.event == event), None)
+        if timer is None:
+            raise DeviceError(
+                f"no timer raises {event!r}; there is "
+                f"{', '.join(t.event for t in self.binding.timers) or 'none'}")
+        self.uptime_ms += timer.period_ms
+        if (self.graph is not None and self.binding.compute is not None
+                and event == self.binding.compute.on):
+            inputs = {
+                port: float(self.retained.get(source, 0.0))
+                for port, source in self.binding.compute.inputs.items()
+            }
+            self.outputs = self.graph.step(**inputs)
+        for name in self.run.machine.inputs:
+            self.run.inputs[name] = float(self.outputs.get(name, 0.0))
+        self.run.dispatch(event)
+        return [self.telemetry()] if self.binding.telemetry is not None else []
+
     def deliver(self, topic: str, message: dict[str, float]) -> list[dict[str, Any]]:
         """Delivers one message and returns the telemetry it produces."""
+        if self.apply_tuning(topic, message):
+            return []
+        self.retained.update({k: float(v) for k, v in message.items()})
         out = []
         for event in self.events_for(topic, message):
             # Graph first, then the machine, then publish -- the order the
@@ -626,6 +755,8 @@ class DeviceRun:
         env.update({name: float(value) for name, value in self.outputs.items()})
         env["state"] = float(self.run.state_ordinal)
         env["seq"] = float(self.seq)
+        env["node"] = float(self.node_ordinal)
+        env["uptime_ms"] = float(self.uptime_ms)
         # The counter lives at the width of the field that carries it, exactly
         # as the generated struct does. Held wider it would saturate at that
         # field's maximum and stop counting, which is the one thing a sequence
@@ -660,6 +791,7 @@ class DeviceRun:
 
 def device_from_dict(doc: dict[str, Any]) -> DeviceBinding:
     telemetry = doc.get("telemetry")
+    tuning = doc.get("tuning")
     return DeviceBinding(
         chip=doc.get("chip", "esp32c3"),
         machine=doc.get("machine", ""),
@@ -683,6 +815,10 @@ def device_from_dict(doc: dict[str, Any]) -> DeviceBinding:
         telemetry=Telemetry(
             channel=telemetry["channel"], fields=dict(telemetry.get("fields", {}))
         ) if telemetry else None,
+        node=doc.get("node", ""),
+        tuning=Tuning(
+            channel=tuning["channel"], fields=dict(tuning.get("fields", {}))
+        ) if tuning else None,
     )
 
 
@@ -709,5 +845,12 @@ def device_to_dict(binding: DeviceBinding) -> dict[str, Any]:
         out["telemetry"] = {
             "channel": binding.telemetry.channel,
             "fields": dict(binding.telemetry.fields),
+        }
+    if binding.node:
+        out["node"] = binding.node
+    if binding.tuning is not None:
+        out["tuning"] = {
+            "channel": binding.tuning.channel,
+            "fields": dict(binding.tuning.fields),
         }
     return out
