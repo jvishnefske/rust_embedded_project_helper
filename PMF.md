@@ -1600,3 +1600,73 @@ minute.
   the same sentence. The distinction is the one that matters -- a hole versus
   a scope somebody chose -- but I am guessing that grey/amber carries it, and
   a person skimming may read both as "fine".
+
+## Iteration 32 — a document defines its own block kinds
+
+**The change.** The stock catalogue is nine linear blocks. A document can now
+carry its own kinds in `blockKinds` — name, ports, parameters, and arithmetic
+in the model's own expression language — and such a kind is first-class: it
+appears in the palette, schedules, simulates, generates `no_std` Rust, and is
+what the device oracle predicts with. Authored in a new Blocks card; reachable
+in `mbsys validate`, `simulate` and `generate` too.
+
+**Why this and not something else.** The person being asked to switch is a
+controls engineer whose first real signal chain starts with a sensor. Converting
+a thermistor's resistance to degrees is `log`, and there was no block in the
+tool that could do it — nor a deadband, nor a rate limiter, nor anything with a
+discontinuity or a transcendental in it. Nine linear blocks is not a component
+library and was never claimed to be one, but the ceiling was hard: the answer
+to "can it do X" was "only if X is one of nine". That is the first objection
+anyone arriving from Simulink raises and the cheapest one to have removed.
+
+**Why it was nearly free, and why that is the point rather than an excuse.**
+The architecture had already decided this. `BlockKind` is data whose body is an
+expression, with a comment saying in as many words that this exists so "a block
+can be contributed by somebody who does not write Rust"; `catalogue(extra=…)`
+takes extensions. **No call site had ever passed one.** The capability was
+designed, argued for in the module docstring, and unreachable — the same class
+of gap as iterations 28–30, one layer down from the editor. What was missing
+was a place in the document to put a kind, and the wiring to every consumer.
+
+**What "end to end" cost, which is the honest part.** Three consumers were
+resolving against the stock catalogue regardless of the document: the CLI's
+`simulate`, `DeviceRun` (so the model-to-silicon comparison would have been
+blind to a custom block), and the browser's requests. And `needs_libm` asked
+the equations and the machines but never the blocks — latent forever, because
+no stock kind calls a transcendental, and immediately fatal once one could.
+The compile test caught it; reading the code would not have.
+
+**What I refused to accept.** A document cannot carry raw Rust, though the
+dataclass supports it. The escape hatch belongs to the stock catalogue, which
+is reviewed as source. A kind that could only be rendered and not evaluated
+would make the plot a guess about the board instead of a prediction of it —
+and a plot that lies about hardware is worse than no custom blocks at all.
+
+**Two properties tested rather than asserted.** The document form can express
+all nine stock kinds, so it is an extension point rather than a crippled
+subset. And a document defining a deadband, a thermistor curve and a rate
+limiter is run for forty steps by the interpreter and by the compiled crate,
+and compared step for step — with `initial` set non-zero, so a generator that
+seeded state with zero fails rather than agreeing by luck. Reverting that
+convention in codegen turns one failure into three.
+
+**Cost to the pane I shortened last iteration.** 3026 px to 3126 -- the new
+card is 100 px while it is empty, and it sits below the connection table
+because nobody defines a block kind before they have placed one. Still below
+the 3306 px it was two iterations ago, but it is a card, and I said last time
+the pane was already too long.
+
+**What I want falsified by a real user.**
+- I believe the ceiling was the objection. It may be that the objection is
+  really "I have 200 blocks in Simulink today", in which case a way to *define*
+  a block is worth much less than a way to *import* one, and nothing here
+  touches that.
+- The card asks for ports as comma-separated names and arithmetic as one
+  expression. That is how somebody who already thinks in expressions would
+  want it; somebody who thinks in diagrams may want to draw the block instead.
+- A stateful kind is explained by a hint about last tick's value and a
+  parameter named `initial`. That is two conventions learned from prose, and
+  it is where I expect a first attempt to go wrong.
+- Nothing ships a library of these. The tool now says "write your own", which
+  is a worse first-run experience than "here are thirty", and I do not know
+  whether an evaluator reads that as power or as absence.

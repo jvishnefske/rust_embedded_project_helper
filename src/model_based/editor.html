@@ -1443,8 +1443,32 @@ function attachGraph(graph) {
   draftGraph = null;
 }
 
+function documentKinds() {
+  return (state.doc.blockKinds = state.doc.blockKinds || []);
+}
+
+/* The stock catalogue the service reported, plus whatever this document
+   defines. One lookup, so a kind somebody wrote is offered, drawn and wired
+   exactly like a builtin -- which is the whole claim. */
+function allKinds() {
+  const merged = { ...(state.kinds || {}) };
+  for (const kind of documentKinds()) {
+    if (!kind.name) continue;
+    merged[kind.name] = {
+      doc: kind.doc || "",
+      inputs: kind.inputs || [],
+      outputs: kind.outputs || [],
+      params: kind.params || [],
+      stateful: !!kind.output,
+      direct_feedthrough: !kind.output,
+      mine: true,
+    };
+  }
+  return merged;
+}
+
 function kindOf(block) {
-  return (state.kinds || {})[block ? block.kind : ""] || null;
+  return allKinds()[block ? block.kind : ""] || null;
 }
 
 /* The order and the rates are the server's answer, not a second
@@ -1456,7 +1480,7 @@ function ensureSchedule(graph) {
   if (key === scheduleKey) return;
   scheduleKey = key;
   if (!graph.blocks.length) { state.schedule = {}; return; }
-  api("/schedule", graph)
+  api("/schedule", { ...graph, kinds: documentKinds() })
     .then((result) => { state.schedule = result; })
     .catch((error) => { state.schedule = { error: error.message || String(error) }; })
     .then(() => { if (state.tab === "blocks") paintBlocks(graphOf()); });
@@ -1693,7 +1717,7 @@ function nameListInput(graph, key) {
 }
 
 function renderBlockTable(graph) {
-  const names = Object.keys(state.kinds || {});
+  const names = Object.keys(allKinds());
   return h("div", { class: "card" },
     cardHeader("Blocks", h("button", {
       class: "icon",
@@ -1786,6 +1810,113 @@ function renderConnectionTable(graph) {
   );
 }
 
+/* The stock catalogue is nine linear blocks, and it is not a component
+   library. A real signal chain starts with something none of them can say --
+   a thermistor curve, a deadband, a rate limiter -- so a document carries its
+   own kinds, written in the same expression language as everything else and
+   rendered to Rust by the same code path as a builtin. */
+function renderKindEditor() {
+  const kinds = documentKinds();
+  const used = new Set((state.doc.blocks || {}).blocks
+    ? state.doc.blocks.blocks.map((b) => b.kind) : []);
+
+  return h("div", { class: "card", id: "kindeditor" },
+    cardHeader("Block kinds this model defines",
+      h("span", { class: "sub" }, `${Object.keys(state.kinds || {}).length} stock`),
+      h("button", {
+        class: "icon",
+        onclick: () => {
+          kinds.push({ name: `Kind${kinds.length + 1}`, inputs: ["u"],
+                       outputs: ["y"], params: [], step: "u" });
+          touch({ rerender: true });
+        },
+      }, "+ Add")),
+    kinds.length ? h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", {}, "Name"), h("th", {}, "In"), h("th", {}, "Out"),
+        h("th", {}, "Parameters"), h("th", {}, "Computes"), h("th", {}))),
+      h("tbody", {}, ...kinds.flatMap((kind, index) => [
+        h("tr", {},
+          h("td", { style: "width:150px" }, h("input", {
+            class: "mono", value: kind.name || "", spellcheck: false,
+            oninput: (event) => { kind.name = event.target.value.trim(); touch(); },
+            onchange: () => render(),
+          })),
+          h("td", { style: "width:130px" }, nameListInput(kind, "inputs")),
+          h("td", { style: "width:110px" }, nameListInput(kind, "outputs")),
+          h("td", { style: "width:150px" }, nameListInput(kind, "params")),
+          h("td", {}, kind.output
+            ? h("span", { class: "muted" }, "holds state, see below")
+            : textInput(kind, "step")),
+          h("td", { class: "shrink" }, used.has(kind.name)
+            ? h("span", { class: "muted", title: "in use by a block" }, "in use")
+            : removeButton(kinds, index))),
+        h("tr", { class: "detail" },
+          h("td", { class: "muted" }, "state"),
+          h("td", { colspan: 4 },
+            h("div", { class: "inline" },
+              h("label", {},
+                h("span", { class: "muted" }, "outputs"),
+                h("input", {
+                  class: "mono", value: kind.output || "", spellcheck: false,
+                  placeholder: "(combinational)", style: "width:120px",
+                  onchange: (event) => {
+                    kind.output = event.target.value.trim();
+                    if (kind.output) {
+                      delete kind.step;
+                      kind.updates = kind.updates && kind.updates.length
+                        ? kind.updates : [{ field: kind.output, expr: "u" }];
+                    } else {
+                      delete kind.output;
+                      delete kind.updates;
+                      kind.step = kind.step || "u";
+                    }
+                    touch({ rerender: true });
+                  },
+                })),
+              ...(kind.output ? (kind.updates = kind.updates || []).map((update, u) =>
+                h("label", {},
+                  h("span", { class: "muted" }, "then"),
+                  textInput(update, "field"),
+                  h("span", { class: "muted" }, "="),
+                  textInput(update, "expr"),
+                  removeButton(kind.updates, u))) : []),
+              h("label", { title: "allowed to have a different rate on each side" },
+                h("input", {
+                  type: "checkbox", checked: !!kind.rate_transition,
+                  onchange: (event) => {
+                    if (event.target.checked) kind.rate_transition = true;
+                    else delete kind.rate_transition;
+                    touch({ rerender: true });
+                  },
+                }),
+                h("span", { class: "muted" }, "crosses rates")),
+              kind.output ? h("button", {
+                class: "icon",
+                onclick: () => {
+                  kind.updates = kind.updates || [];
+                  kind.updates.push({ field: kind.output, expr: "u" });
+                  touch({ rerender: true });
+                },
+              }, "+ state") : null),
+            h("input", {
+              class: "mono", value: kind.doc || "", spellcheck: false,
+              placeholder: "what it is for", style: "margin-top:6px",
+              oninput: (event) => { kind.doc = event.target.value; touch(); },
+            })),
+          h("td", {})),
+      ]))) : null,
+    h("p", { class: "hint" },
+      "A kind's arithmetic is an expression over its inputs, parameters and " +
+      "state, in the same language as everything else here -- so it is " +
+      "simulated by the interpreter AND rendered into the crate, and the " +
+      "plot is about the code that will run. Leave `outputs` blank for a " +
+      "combinational block. Fill it in to hold state: the block then returns " +
+      "last tick's value, which is what lets it close a feedback loop, and a " +
+      "parameter named `initial` seeds it."),
+  );
+}
+
 function renderScheduleCard(graph) {
   const meta = state.schedule || {};
   if (meta.error) {
@@ -1851,6 +1982,7 @@ function renderBlocks() {
     h("div", { id: "checks" }, renderRequirements(), renderCheckEditor()),
     renderBlockTable(graph),
     renderConnectionTable(graph),
+    renderKindEditor(),
     h("div", { id: "schedcard" }, renderScheduleCard(graph)),
   );
 }
@@ -1945,7 +2077,8 @@ function ensureTrace(graph) {
   const timers = ((state.doc.device || {}).timers) || [];
   const on = ((state.doc.device || {}).compute || {}).on;
   const clock = timers.find((t) => !on || t.event === on);
-  const request = { graph, stimulus, scenario: scenario.id,
+  const request = { graph: { ...graph, kinds: documentKinds() },
+                    stimulus, scenario: scenario.id,
                     steps: scenario.steps || 200, dt: scenario.dt ?? null,
                     period: clock && clock.hz ? 1 / clock.hz : null,
                     machine: scenario.event ? machine : null,

@@ -229,6 +229,51 @@ It also means a block can be contributed by somebody who does not write Rust,
 which for a catalogue meant to be extended by control engineers is the
 difference between "a project adds a row" and "a project adds a row of Rust".
 
+#### A document defines its own block kinds
+
+The stock catalogue is nine linear blocks. It is not a component library and
+was never meant to be one — but a real signal chain starts with something none
+of the nine can say, and "our library is bigger" is the first objection anyone
+arriving from Simulink raises. So a document carries its own kinds, in
+`blockKinds`:
+
+```json
+{ "name": "Steinhart", "doc": "NTC thermistor resistance to degrees C",
+  "inputs": ["r"], "outputs": ["c"], "params": ["a", "b"],
+  "step": "1.0 / (a + b * log(r)) - 273.15" }
+```
+
+That is a whole block. It appears in the palette, schedules like a builtin,
+runs in the interpreter, and generates `no_std` Rust through the same code
+path — `libm::logf`, and the crate picks up the `libm` dependency because a
+block needs it, which is a question nothing had to ask while every stock kind
+was arithmetic. A stateful kind names what it `output`s and what it `updates`,
+so it carries no ordering constraint and can close a loop; a parameter named
+`initial` seeds its state:
+
+```json
+{ "name": "RateLimit", "inputs": ["u"], "outputs": ["y"],
+  "params": ["rate", "initial"], "output": "prev",
+  "updates": [{"field": "prev",
+               "expr": "u > prev + rate ? prev + rate : (u < prev - rate ? prev - rate : u)"}] }
+```
+
+The document form deliberately cannot carry raw Rust. The escape hatch exists
+for the stock catalogue, which is reviewed as source; a kind that arrives in a
+document is arithmetic somebody typed, and if it could only be *rendered* then
+the plot would be a guess about the board rather than a prediction of it. Two
+properties are tested rather than asserted: the document form can express
+every one of the nine stock kinds — so it is an extension point and not a
+crippled subset — and a document defining a deadband, a thermistor curve and a
+rate limiter is run for forty steps by the interpreter *and* by the compiled
+crate, and the two are compared step for step.
+
+A kind that redefines a stock one is an error rather than a silent override: a
+diagram that looks like every other diagram and computes something else is the
+worst thing this feature could do quietly. A kind that does not parse is a
+finding and is kept verbatim, because the editor saves what somebody is in the
+middle of typing.
+
 The escape hatch is still backed by the compile oracle — a malformed body fails with a genuine rustc
 diagnostic attached to the model that caused it, which is verified by a test
 that feeds in a deliberately broken block and asserts `E0425`.

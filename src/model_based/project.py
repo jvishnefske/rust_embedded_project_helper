@@ -24,7 +24,13 @@ from pathlib import Path
 from typing import Any
 
 from model_based import expr
-from model_based.blocks import BlockKind, catalogue as block_catalogue
+from model_based.blocks import (
+    BUILTIN,
+    BlockKind,
+    catalogue as block_catalogue,
+    kind_from_dict,
+    kind_to_dict,
+)
 from model_based.simulate import Scenario, scenario_from_dict, scenario_to_dict
 from model_based.checks import (
     Check,
@@ -92,6 +98,25 @@ class SystemDocument:
     #: that the trace someone is looking at and the trace their requirements
     #: are judged against cannot be different runs.
     scenarios: list[Scenario] = field(default_factory=list)
+    #: Block kinds this document defines, on top of the stock catalogue.
+    #:
+    #: The stock catalogue is nine linear blocks. It is not a component
+    #: library and was never meant to be one, and a control engineer's first
+    #: real signal chain starts with something it cannot say -- a thermistor
+    #: curve, a deadband, a unit conversion. Since a kind is already DATA whose
+    #: arithmetic is an expression, a document can carry its own, and the
+    #: expression is rendered to Rust and evaluated in Python by the same code
+    #: paths as a builtin. So a contributed block is simulated, checked and
+    #: generated on the day it is written rather than trusted.
+    kinds: list[BlockKind] = field(default_factory=list)
+    #: Kinds that did not parse, kept verbatim so that saving a document does
+    #: not silently delete what somebody was in the middle of typing. They are
+    #: reported by `validate_document` and are absent from `catalogue`.
+    malformed_kinds: list[dict[str, Any]] = field(default_factory=list)
+
+    def catalogue(self) -> dict[str, BlockKind]:
+        """The stock catalogue extended with this document's own kinds."""
+        return block_catalogue({k.name: k for k in self.kinds})
 
     def control_period(self) -> float | None:
         """Seconds between runs of the schedule, as the deployment states it.
@@ -117,6 +142,7 @@ class SystemDocument:
 
 
 def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
+    kinds, malformed = _kinds_from_dict(doc)
     blocks = doc.get("blocks")
     graph = None
     if blocks:
@@ -154,7 +180,27 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
                       for r in doc.get("requirements", [])],
         checks=[check_from_dict(c) for c in doc.get("checks", [])],
         scenarios=_scenarios_from_dict(doc, graph),
+        kinds=kinds,
+        malformed_kinds=malformed,
     )
+
+
+def _kinds_from_dict(doc: dict[str, Any]) -> tuple[list[BlockKind], list[dict]]:
+    """Block kinds, split into the ones that parsed and the ones that did not.
+
+    Malformed is not an exception here because the editor saves what somebody
+    is typing, and a half-written expression would otherwise make the whole
+    document unloadable. It becomes a finding instead, which is where every
+    other kind of wrongness in this document already goes.
+    """
+    good: list[BlockKind] = []
+    bad: list[dict] = []
+    for raw in doc.get("blockKinds", []):
+        try:
+            good.append(kind_from_dict(raw))
+        except (BlockError, KeyError, TypeError, AttributeError):
+            bad.append(raw)
+    return good, bad
 
 
 def _machines_from_dict(doc: dict[str, Any]) -> list[StateMachine]:
@@ -217,6 +263,9 @@ def document_to_dict(document: SystemDocument) -> dict[str, Any]:
         out["channels"] = system_to_dict(document.channels)
     if document.device is not None:
         out["device"] = device_to_dict(document.device)
+    if document.kinds or document.malformed_kinds:
+        out["blockKinds"] = ([kind_to_dict(k) for k in document.kinds]
+                             + list(document.malformed_kinds))
     if document.blocks is not None:
         graph = document.blocks
         out["blocks"] = {
@@ -247,6 +296,55 @@ def _prefixed(domain: str, findings: list[Finding]) -> list[Finding]:
     ]
 
 
+def validate_kinds(document: SystemDocument) -> list[Finding]:
+    """What is wrong with the block kinds this document defines."""
+    findings: list[Finding] = []
+    for raw in document.malformed_kinds:
+        name = raw.get("name") if isinstance(raw, dict) else None
+        try:
+            kind_from_dict(raw)
+            reason = "it is not a block kind"
+        except Exception as error:  # noqa: BLE001 - the message is the finding
+            reason = str(error)
+        findings.append(Finding(
+            "ERROR", "bad-block-kind", f"blockKinds:{name or '?'}", reason))
+
+    seen: set[str] = set()
+    for kind in document.kinds:
+        subject = f"blockKinds:{kind.name}"
+        if kind.name in seen:
+            findings.append(Finding(
+                "ERROR", "duplicate-block-kind", subject,
+                "two kinds share a name, so which one a block means depends "
+                "on the order they are stored in",
+            ))
+        seen.add(kind.name)
+        if kind.name in BUILTIN:
+            findings.append(Finding(
+                "ERROR", "shadows-stock-block", subject,
+                f"{kind.name} is a stock block kind and this definition "
+                "replaces it, so a diagram that looks like every other one "
+                "computes something else",
+            ))
+        # A port and a parameter reach the body through the same names, so a
+        # collision makes the body mean whichever the generator binds last.
+        names = [p.name for p in (*kind.inputs, *kind.outputs, *kind.params)]
+        names += [f for f, _ in kind.updates]
+        for name in sorted({n for n in names if names.count(n) > 1}):
+            findings.append(Finding(
+                "ERROR", "block-kind-name-clash", subject,
+                f"{name!r} names more than one of this kind's ports, "
+                "parameters and state fields",
+            ))
+        if not kind.stateful and len(kind.outputs) != 1:
+            findings.append(Finding(
+                "ERROR", "block-kind-arity", subject,
+                "a combinational kind computes one expression, so it has "
+                "exactly one output",
+            ))
+    return findings
+
+
 def validate_document(
     document: SystemDocument,
     transport_catalogue: dict[str, Transport] | None = None,
@@ -260,6 +358,7 @@ def validate_document(
     """
     findings: list[Finding] = []
     findings += _prefixed("equations", validate_equations(document.equations))
+    findings += validate_kinds(document)
 
     seen: set[str] = set()
     for machine in document.machines:
@@ -284,7 +383,7 @@ def validate_document(
         from model_based.graph import rates
 
         try:
-            kinds = resolve(document.blocks, blocks or block_catalogue())
+            kinds = resolve(document.blocks, blocks or document.catalogue())
             findings += _prefixed("blocks", rates(document.blocks, kinds)[1])
         except (BlockError, GraphError) as exc:
             findings.append(Finding("ERROR", "bad-graph", "blocks", str(exc)))
@@ -352,7 +451,7 @@ def validate_document(
             try:
                 _, base, _ = decimation(
                     document.blocks, _resolve(document.blocks,
-                                              blocks or block_catalogue()))
+                                              blocks or document.catalogue()))
             except (BlockError, GraphError):
                 break
             if base and timer.hz and abs(base - timer.hz) > 1e-6:
@@ -414,8 +513,35 @@ def needs_libm(document: SystemDocument) -> bool:
     not carry it. Comparisons, arithmetic and the `is_nan` family stay in
     `core`, which is why this is a question rather than a constant.
     """
-    return any(expr.needs_libm(e.ast) for e in document.equations) or any(
-        _machine_needs_libm(m) for m in document.machines
+    return (
+        any(expr.needs_libm(e.ast) for e in document.equations)
+        or any(_machine_needs_libm(m) for m in document.machines)
+        or _blocks_need_libm(document)
+    )
+
+
+def _blocks_need_libm(document: SystemDocument) -> bool:
+    """Whether any block kind the graph uses calls a transcendental.
+
+    Not hypothetical: no stock kind calls one, so this went unasked until a
+    document could define its own -- and a thermistor curve is `log`, which is
+    the first thing anybody writes. The kinds are narrowed to the ones the
+    graph actually instantiates, because a catalogue entry nobody placed emits
+    no code and should not add a dependency. A graph that will not resolve
+    falls back to every kind, since an unused dependency compiles and a
+    missing one does not.
+    """
+    if document.blocks is None:
+        return False
+    kinds = document.catalogue()
+    try:
+        used = set(resolve(document.blocks, kinds).values())
+    except (BlockError, GraphError):
+        used = set(kinds.values())
+    return any(
+        expr.needs_libm(expr.parse(source))
+        for kind in used
+        for source in kind.expressions()
     )
 
 
@@ -468,7 +594,7 @@ def generate_sources(
         modules.append(machine.name)
     if document.blocks is not None and document.blocks.blocks:
         sources["src/blocks.rs"] = generate_blocks_rs(
-            document.blocks, blocks or block_catalogue(), crate_attrs=False
+            document.blocks, blocks or document.catalogue(), crate_attrs=False
         )
         modules.append("blocks")
 

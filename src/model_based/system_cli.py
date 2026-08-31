@@ -203,7 +203,8 @@ def cmd_simulate(args) -> int:
 
     try:
         trace = run_trace(document.blocks, stimulus,
-                          steps=args.steps, dt=args.dt)
+                          steps=args.steps, dt=args.dt,
+                          kinds=document.catalogue())
     except (ExprError, GraphError, BlockError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

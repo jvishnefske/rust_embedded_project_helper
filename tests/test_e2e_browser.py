@@ -666,6 +666,69 @@ class TestTheEditorInABrowser(unittest.TestCase):
         self.assertEqual(self.errors, [])
         page.close()
 
+    def test_a_block_kind_authored_here_reaches_the_plot(self):
+        """The whole point of a document defining its own kind.
+
+        The stock catalogue has no discontinuity in it, so a deadband cannot
+        be built from the nine blocks at all. Writing one has to make it
+        appear in the palette, schedule like a builtin, and change the trace
+        -- if the simulator ignored it there would be nothing to look at, and
+        if the palette ignored it there would be nothing to place.
+        """
+        page = self.open_blocks()
+        page.wait_for_selector("#kindeditor", timeout=15_000)
+        page.click("#kindeditor button:has-text('+ Add')")
+        page.wait_for_timeout(300)
+        page.evaluate("""() => {
+            const kind = state.doc.blockKinds.at(-1);
+            kind.name = "Deadband";
+            kind.inputs = ["u"]; kind.outputs = ["y"]; kind.params = ["width"];
+            kind.step = "fabs(u) < width ? 0.0 : u";
+            touch({ rerender: true });
+        }""")
+        page.wait_for_timeout(300)
+
+        # It is offered exactly like a builtin.
+        options = page.eval_on_selector_all(
+            ".card:has-text('BLOCKS') tbody tr select option",
+            "n => n.map(o => o.value)")
+        self.assertIn("Deadband", options)
+
+        # Placing it where the controller's output is read has to change what
+        # the trace says, and the schedule has to find a place for it.
+        page.evaluate("""() => {
+            const graph = state.doc.blocks;
+            graph.blocks.push({id: "band", kind: "Deadband", params: {width: 0.9}});
+            for (const c of graph.connections) {
+                if (c.source.block === "sat") c.source = {block: "band", port: "y"};
+            }
+            graph.connections.push({source: {block: "sat", port: "y"},
+                                    target: {block: "band", port: "u"}});
+            touch({rerender: true});
+        }""")
+        page.wait_for_function(
+            """() => (state.trace && state.trace.series
+                      && state.trace.series.band !== undefined)""", timeout=20_000)
+        band = page.evaluate("() => state.trace.series.band")
+        self.assertTrue(any(v == 0.0 for v in band),
+                        "the deadband should zero the small values")
+        self.assertTrue(any(abs(v) > 0.9 for v in band), band[:8])
+        self.assertIn("band", page.inner_text("ol.schedule"))
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_a_kind_that_shadows_a_stock_block_is_reported(self):
+        """Silently redefining Gain would make every diagram unreadable."""
+        page = self.open_blocks()
+        page.wait_for_selector("#kindeditor", timeout=15_000)
+        page.evaluate("""() => {
+            state.doc.blockKinds = [{name: "Gain", inputs: ["u"], outputs: ["y"],
+                                     step: "u"}];
+            touch({rerender: true});
+        }""")
+        page.wait_for_selector("text=shadows", timeout=20_000)
+        page.close()
+
     def test_a_requirement_no_check_verifies_is_called_out(self):
         """Silence about an unverified requirement is how it stays that way."""
         page = self.open_blocks()

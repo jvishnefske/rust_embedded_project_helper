@@ -148,10 +148,40 @@ REACHABLE = {
     "device[].telemetry": "Telemetry card",
     "device[].telemetry[].channel": "Telemetry card",
     "device[].telemetry[].fields": "Telemetry card",
+    # Block kinds a document defines: the "Block kinds this model defines" card.
+    "kinds": "Block kinds card",
+    "kinds[].name": "Block kinds card, 'Name'",
+    "kinds[].doc": "Block kinds card, the description under each row",
+    "kinds[].inputs": "Block kinds card, 'In'",
+    "kinds[].inputs[].name": "Block kinds card, 'In' -- a port IS its name",
+    "kinds[].outputs": "Block kinds card, 'Out'",
+    "kinds[].outputs[].name": "Block kinds card, 'Out'",
+    "kinds[].params": "Block kinds card, 'Parameters'",
+    "kinds[].params[].name": "Block kinds card, 'Parameters'",
+    "kinds[].step_expr": "Block kinds card, 'Computes'",
+    "kinds[].output_expr": "Block kinds card, state row, 'outputs'",
+    "kinds[].updates": "Block kinds card, state row, '+ state'",
+    "kinds[].rate_transition": "Block kinds card, 'crosses rates'",
 }
 
 #: Fields nobody can set, and the reason that is acceptable for now.
 DEFERRED = {
+    "kinds[].state_fields": "derived from `updates` -- a state field exists "
+                            "because something writes it, so authoring the "
+                            "two separately could only disagree",
+    "kinds[].inputs[].ty": "every signal in a block graph is f32; the document "
+                           "form has no type field to reach",
+    "kinds[].outputs[].ty": "every signal in a block graph is f32; the document "
+                            "form has no type field to reach",
+    "kinds[].params[].ty": "every parameter is f32; the document form has no "
+                           "type field to reach",
+    "kinds[].step_body": "raw Rust, and a document deliberately cannot carry "
+                         "it: a kind that generated but could not be evaluated "
+                         "would make the plot a guess about the board",
+    "kinds[].output_body": "raw Rust; see kinds[].step_body",
+    "kinds[].update_body": "raw Rust; see kinds[].step_body",
+    "malformed_kinds": "where a kind that did not parse is kept so saving does "
+                       "not delete it; reported as a finding, never authored",
     "machines[].equations": "derived at load from the document's own equations; "
                             "not authored, and never serialised",
     "machines[].states[].doc": "documentation only",

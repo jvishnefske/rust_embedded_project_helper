@@ -550,6 +550,7 @@ class DeviceRun:
         machines: list[StateMachine],
         channels: ChannelSystem,
         blocks: BlockGraph | None = None,
+        kinds: dict | None = None,
     ) -> None:
         machine = next(m for m in machines if m.name == binding.machine)
         self.binding = binding
@@ -579,7 +580,7 @@ class DeviceRun:
             from model_based.blocks import catalogue
             from model_based.graph import BlockRun, resolve
 
-            self.graph = BlockRun(blocks, resolve(blocks, catalogue()))
+            self.graph = BlockRun(blocks, resolve(blocks, kinds or catalogue()))
             self.outputs = {name: 0.0 for name in blocks.outputs}
 
     def events_for(self, topic: str, message: dict[str, float]) -> list[str]:

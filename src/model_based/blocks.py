@@ -240,6 +240,54 @@ BUILTIN: dict[str, BlockKind] = {
 }
 
 
+def kind_from_dict(raw: dict) -> BlockKind:
+    """A block kind as a document stores it.
+
+    Narrower than the dataclass on purpose: a document may not carry
+    ``step_body`` and the other raw-Rust escape hatches. Those exist for the
+    stock catalogue, which is reviewed as source; a kind that arrives in a
+    document is arithmetic somebody typed, and the whole value of it being an
+    expression is that it can be EVALUATED as well as emitted. Accepting Rust
+    here would mean a document could define a block the simulator cannot
+    predict and the checks therefore cannot judge -- a block that is only ever
+    true after it has been flashed.
+    """
+    name = raw.get("name", "")
+    updates = tuple((u["field"], u["expr"]) for u in raw.get("updates", ()))
+    return BlockKind(
+        name=name,
+        doc=raw.get("doc", ""),
+        inputs=tuple(Port(n) for n in raw.get("inputs", ())),
+        outputs=tuple(Port(n) for n in raw.get("outputs", ())),
+        params=tuple(Port(n) for n in raw.get("params", ())),
+        state_fields=tuple(f"{field}: f32" for field, _ in updates),
+        step_expr=raw.get("step") or None,
+        output_expr=raw.get("output") or None,
+        updates=updates,
+        rate_transition=bool(raw.get("rate_transition", False)),
+    )
+
+
+def kind_to_dict(kind: BlockKind) -> dict:
+    """The document form. Defaults are omitted so the file stays readable."""
+    out: dict = {"name": kind.name}
+    if kind.doc:
+        out["doc"] = kind.doc
+    for key, ports in (("inputs", kind.inputs), ("outputs", kind.outputs),
+                       ("params", kind.params)):
+        if ports:
+            out[key] = [p.name for p in ports]
+    if kind.step_expr:
+        out["step"] = kind.step_expr
+    if kind.output_expr:
+        out["output"] = kind.output_expr
+    if kind.updates:
+        out["updates"] = [{"field": f, "expr": e} for f, e in kind.updates]
+    if kind.rate_transition:
+        out["rate_transition"] = True
+    return out
+
+
 def catalogue(extra: dict[str, BlockKind] | None = None) -> dict[str, BlockKind]:
     """The builtin catalogue, optionally extended. Extras win on a name clash."""
     merged = dict(BUILTIN)

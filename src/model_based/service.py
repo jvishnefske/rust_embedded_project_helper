@@ -27,7 +27,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from model_based import expr as expr_mod
-from model_based.blocks import BlockError, catalogue
+from model_based.blocks import BlockError, BlockKind, catalogue, kind_from_dict
 from model_based.channels import transports as transport_catalogue
 from model_based.codegen import generate_cargo_toml, generate_lib_rs, write_project
 from model_based.checks import applicable, check_from_dict, run_checks
@@ -88,6 +88,27 @@ class GraphIn(BaseModel):
     connections: list[ConnectionIn] = Field(default_factory=list)
     inputs: list[str] = Field(default_factory=list)
     outputs: list[str] = Field(default_factory=list)
+    kinds: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="block kinds this document defines, on top of the stock "
+                    "catalogue; each has a name, ports, and arithmetic in the "
+                    "model's expression language",
+    )
+
+    def catalogue(self) -> dict[str, BlockKind]:
+        """The stock catalogue extended with whatever the caller defines.
+
+        Every endpoint here goes through this rather than the stock catalogue
+        directly, because a kind that simulated but did not generate -- or
+        scheduled but did not simulate -- would be worse than not having the
+        feature at all.
+        """
+        try:
+            extra = {k["name"]: kind_from_dict(k) for k in self.kinds}
+        except (BlockError, KeyError, TypeError, AttributeError) as exc:
+            raise HTTPException(status_code=422,
+                                detail=f"bad block kind: {exc}") from None
+        return catalogue(extra)
 
     def to_graph(self) -> BlockGraph:
         return BlockGraph(
@@ -147,7 +168,7 @@ def compute_schedule(graph_in: GraphIn) -> dict[str, Any]:
     """
     graph = graph_in.to_graph()
     try:
-        kinds = resolve(graph, catalogue())
+        kinds = resolve(graph, graph_in.catalogue())
         order = schedule(graph, kinds)
         emitted = step_order(graph, kinds)
         factors, base_rate, findings = decimation(graph, kinds)
@@ -217,7 +238,8 @@ def simulate(request: SimulateIn) -> dict[str, Any]:
             else dict(graph.stimulus),
             steps=request.steps,
             dt=request.dt if request.dt is not None else request.period,
-            kinds=catalogue(), machine=machine, event=request.event,
+            kinds=request.graph.catalogue(), machine=machine,
+            event=request.event,
         )
     except (BlockError, GraphError, ExprError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -243,7 +265,7 @@ def generate(graph_in: GraphIn) -> dict[str, Any]:
     try:
         return {
             "Cargo.toml": generate_cargo_toml(graph),
-            "src/lib.rs": generate_lib_rs(graph, catalogue()),
+            "src/lib.rs": generate_lib_rs(graph, graph_in.catalogue()),
         }
     except (BlockError, GraphError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -263,7 +285,7 @@ def compile_project(graph_in: GraphIn) -> dict[str, Any]:
     try:
         sources = {
             "Cargo.toml": generate_cargo_toml(graph),
-            "src/lib.rs": generate_lib_rs(graph, catalogue()),
+            "src/lib.rs": generate_lib_rs(graph, graph_in.catalogue()),
         }
     except (BlockError, GraphError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
@@ -278,7 +300,7 @@ def compile_project(graph_in: GraphIn) -> dict[str, Any]:
         }
 
     with tempfile.TemporaryDirectory() as tmp:
-        root = write_project(graph, catalogue(), tmp)
+        root = write_project(graph, graph_in.catalogue(), tmp)
         proc = subprocess.run(
             [cargo, "build", "--release", "--offline",
              "--manifest-path", str(root / "Cargo.toml")],

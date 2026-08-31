@@ -389,7 +389,7 @@ def default_script(
 
     steps: list[Step] = []
     oracle = DeviceRun(binding, document.machines, document.channels,
-                       document.blocks)
+                       document.blocks, document.catalogue())
     for item in binding.inputs:
         channel = topics.get(item.channel)
         if channel is None:
@@ -757,7 +757,8 @@ def clamped_in(
     it, and it costs nothing: no build, no port, no board.
     """
     assert document.channels is not None
-    oracle = DeviceRun(binding, document.machines, document.channels, document.blocks)
+    oracle = DeviceRun(binding, document.machines, document.channels,
+                       document.blocks, document.catalogue())
     for step in steps:
         oracle.deliver(step.channel, {name: float(value)
                                       for name, value in step.message.items()})
