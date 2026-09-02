@@ -1332,6 +1332,50 @@ a table of every frame the device sent against the frame the model says it
 should have sent. In the browser the flashing is done by the page itself, over
 Web Serial to a real board or over a WebSocket bridge to a virtual one.
 
+### Peripherals as traits, not as one vendor's
+
+The generated app writes frames into a `Sink` and that is all it knows about
+the outside. Until now the only thing implementing `Sink` was written by hand
+in the ESP32 binary, against esp-hal types — so a team on an STM32 got the
+model, the machine and the wire format, and then wrote the adapter themselves.
+That is the one piece it would be reasonable to expect from a tool.
+
+`src/hal.rs` is generated instead, against the traits the embedded Rust
+ecosystem agreed on rather than against a chip:
+
+- `embedded_io::{Read, Write}` for a byte stream — a UART, a USB-serial
+  controller, an RTT channel, a socket.
+- `embedded_hal::i2c::I2c` for an I2C bus, with the address the peer answers
+  on taken from the model.
+
+```rust
+let mut port = Serial::new(uart);          // anything embedded-io
+port.poll(|byte, sink| app.push(byte, sink));
+app.on_sample(&mut port);
+```
+
+The ESP32 binary now uses those adapters rather than its own, so there is one
+adapter and it is the one everybody else gets. The proof that it is not
+ESP-only is a test: two stub peripherals implementing the traits, driving the
+generated app, built for `thumbv6m-none-eabi` — an architecture this project
+has never run on, with no HAL in the crate at all.
+
+The dependencies follow the rule `libm` established. `libm` appears when an
+equation calls a transcendental; `embedded-io` and `embedded-hal` appear when
+the model binds to a device. A model that does neither is still a crate with
+no dependencies at all, and no vendor is ever named in one.
+
+**What is deliberately not there.** `embedded-hal` 1.0 models an I2C
+*controller* and no target, so an I2C link is the controller polling a peer and
+the far side of one cannot be generated portably. Saying so is better than
+generating something that compiles on one HAL and nowhere else.
+
+Also fixed here: the firmware manifest asked for `esp-hal = "1.1"`, which is a
+caret requirement and admits 1.2 — and esp-hal 1.2 moved `usb_serial_jtag`, so
+a crate generated today stopped building against one generated last week. It
+is a tilde now, which admits patches only. A generated tree that does not
+regenerate the same way is not reviewable.
+
 ### External mode: watching a node run, and changing it while it does
 
 The two established toolchains both make this the centrepiece of their

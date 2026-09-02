@@ -26,6 +26,7 @@ from model_based.project import document_from_dict, generate_sources, write_proj
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "src/model_based/example-system.json"
 THERMOSTAT = ROOT / "examples/thermostat.json"
+ATTITUDE = ROOT / "examples/attitude.json"
 CARGO = os.environ.get("CARGO") or shutil.which("cargo")
 
 #: Chosen for being unlike the parts this project flashes.
@@ -46,6 +47,11 @@ class TestTheModelCrateDependsOnNothingLocal(unittest.TestCase):
     def sources(self, path):
         return generate_sources(document_from_dict(json.loads(path.read_text())))
 
+    #: The peripheral adapters, and nothing else, may name these. They are
+    #: the traits the embedded Rust ecosystem agreed on -- the opposite of a
+    #: vendor crate, and the reason the generated code is not tied to one.
+    ECOSYSTEM = {"embedded_io", "embedded_hal"}
+
     def test_no_generated_module_imports_a_vendor_crate(self):
         import re
 
@@ -54,19 +60,56 @@ class TestTheModelCrateDependsOnNothingLocal(unittest.TestCase):
                 if not name.endswith(".rs"):
                     continue
                 used = set(re.findall(r"\buse ([a-z_0-9]+)::", text))
+                allowed = {"crate", "core", "self", "super", "libm"}
+                if name == "src/hal.rs":
+                    allowed |= self.ECOSYSTEM
                 with self.subTest(f"{path.name}:{name}"):
-                    self.assertEqual(used - {"crate", "core", "self", "super", "libm"},
-                                     set(), f"{name} reaches outside the model")
+                    self.assertEqual(used - allowed, set(),
+                                     f"{name} reaches outside the model")
 
-    def test_the_only_dependency_is_libm_and_only_when_needed(self):
-        from model_based.project import needs_libm
+    def test_only_the_peripheral_adapter_names_a_peripheral_trait(self):
+        """The model must not know a HAL exists.
+
+        `hal.rs` is where the two meet, on purpose: everything above it --
+        the blocks, the machine, the channels, the app -- is arithmetic and
+        bytes, and stays portable to anything with a `Sink`.
+        """
+        import re
 
         for path in (EXAMPLE, THERMOSTAT):
+            for name, text in self.sources(path).items():
+                if not name.endswith(".rs") or name == "src/hal.rs":
+                    continue
+                used = set(re.findall(r"\buse ([a-z_0-9]+)::", text))
+                with self.subTest(f"{path.name}:{name}"):
+                    self.assertEqual(set(), used & self.ECOSYSTEM)
+
+    def test_every_dependency_is_there_because_the_model_needs_it(self):
+        """The rule libm established, applied to peripherals.
+
+        `libm` appears when an equation calls a transcendental. The peripheral
+        traits appear when the model binds to a device. A model that does
+        neither is a crate with no dependencies at all, and no vendor is ever
+        named.
+        """
+        from model_based.project import needs_libm
+
+        for path in (EXAMPLE, THERMOSTAT, ATTITUDE):
             document = document_from_dict(json.loads(path.read_text()))
             manifest = self.sources(path)["Cargo.toml"]
             with self.subTest(path.name):
                 self.assertNotIn("esp", manifest.lower().replace("espflash", ""))
                 self.assertEqual("libm" in manifest, needs_libm(document))
+                binds = document.device is not None
+                self.assertEqual("embedded-io" in manifest, binds)
+                self.assertEqual("embedded-hal" in manifest, binds)
+
+    def test_a_model_that_binds_nothing_has_no_dependencies_at_all(self):
+        document = document_from_dict(json.loads(ATTITUDE.read_text()))
+        self.assertIsNone(document.device)
+        manifest = self.sources(ATTITUDE)["Cargo.toml"]
+        self.assertNotIn("embedded", manifest)
+        self.assertNotIn("src/hal.rs", self.sources(ATTITUDE))
 
     def test_the_crate_is_no_std(self):
         for path in (EXAMPLE, THERMOSTAT):
@@ -95,6 +138,91 @@ class TestItBuildsForAnUnrelatedArchitecture(unittest.TestCase):
     def test_the_second_model_builds_for_cortex_m0(self):
         proc = self.build(THERMOSTAT)
         self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
+
+    def test_somebody_elses_peripherals_drive_it(self):
+        """The claim that the generated code is not ESP-only.
+
+        Nothing here is a real HAL: it is two stubs implementing the traits
+        every HAL implements, on an architecture the project has never run on.
+        If the adapters named a vendor type, or the app insisted on one, this
+        would not build -- and the alternative is what every team on another
+        part had to do instead, which is write this adapter themselves.
+        """
+        consumer = '''
+//! Peripherals from a HAL that is not the one this was developed against.
+use embedded_hal::i2c::{ErrorType as I2cErrorType, I2c, Operation, SevenBitAddress};
+use embedded_io::{ErrorType as IoErrorType, Write};
+
+use crate::app::App;
+use crate::hal::{I2cLink, Serial};
+
+/// These stubs cannot fail, and the traits still want an error type.
+#[derive(Debug)]
+pub struct Never;
+
+impl embedded_io::Error for Never {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        embedded_io::ErrorKind::Other
+    }
+}
+
+impl embedded_hal::i2c::Error for Never {
+    fn kind(&self) -> embedded_hal::i2c::ErrorKind {
+        embedded_hal::i2c::ErrorKind::Other
+    }
+}
+
+pub struct TheirUart {
+    pub sent: usize,
+}
+
+impl IoErrorType for TheirUart {
+    type Error = Never;
+}
+
+impl Write for TheirUart {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, Never> {
+        self.sent += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> Result<(), Never> {
+        Ok(())
+    }
+}
+
+pub struct TheirI2c {
+    pub spoke_to: u8,
+}
+
+impl I2cErrorType for TheirI2c {
+    type Error = Never;
+}
+
+impl I2c<SevenBitAddress> for TheirI2c {
+    fn transaction(
+        &mut self,
+        address: SevenBitAddress,
+        _operations: &mut [Operation<\'_>],
+    ) -> Result<(), Never> {
+        self.spoke_to = address;
+        Ok(())
+    }
+}
+
+/// The model, on those peripherals. No adapter written by hand.
+pub fn run(uart: TheirUart, bus: TheirI2c) -> (usize, u8) {
+    let mut app = App::new();
+    let mut serial = Serial::new(uart);
+    let mut i2c = I2cLink::new(bus);
+    // A frame delimiter, which the decoder answers by doing nothing -- the
+    // point is that both peripherals are valid places to answer into.
+    app.push(0x00, &mut serial);
+    app.push(0x00, &mut i2c);
+    (serial.release().sent, i2c.bus.spoke_to)
+}
+'''
+        proc = self.build(EXAMPLE, consumer)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-4000:])
 
     def test_somebody_elses_firmware_can_call_it(self):
         """Building is not the same as being usable.
@@ -143,6 +271,34 @@ impl Controller {
         self.assertEqual(proc.returncode, 0, proc.stderr[-3000:])
 
 
+class TestThePeripheralAdapters(unittest.TestCase):
+    """`src/hal.rs`: the piece every team on another part used to write."""
+
+    def hal(self, address=None):
+        raw = json.loads(EXAMPLE.read_text())
+        if address is not None:
+            raw["device"]["i2c_address"] = address
+        return generate_sources(document_from_dict(raw))["src/hal.rs"]
+
+    def test_the_modelled_i2c_address_reaches_the_adapter(self):
+        """It is where the peer listens. Defaulting it in the generated code
+        would mean the model said one thing and the binary did another."""
+        self.assertIn("address: 0x42", self.hal())
+        self.assertIn("address: 0x1c", self.hal(0x1C))
+
+    def test_it_binds_traits_rather_than_a_vendor(self):
+        text = self.hal()
+        self.assertIn("impl<T: embedded_io::Write> Sink for Serial<T>", text)
+        self.assertIn("impl<T: embedded_hal::i2c::I2c> Sink for I2cLink<T>", text)
+        self.assertNotIn("esp", text.lower())
+
+    def test_it_says_what_it_cannot_do(self):
+        """`embedded-hal` models no I2C target, so the far side of an I2C link
+        is not generated. Saying so beats generating something that works on
+        one HAL and nowhere else."""
+        self.assertIn("no I2C target", self.hal())
+
+
 class TestTheCrateExplainsItself(unittest.TestCase):
     """The artifact a team receives may be the only thing they read.
 
@@ -175,9 +331,14 @@ class TestTheCrateExplainsItself(unittest.TestCase):
             text = self.readme(path)
             with self.subTest(path.name):
                 if needs_libm(document):
-                    self.assertIn("depends on `libm` and nothing else", text)
+                    self.assertIn("depends on `libm`", text)
                 else:
-                    self.assertIn("no dependencies at all", text)
+                    self.assertIn("not even `libm`", text)
+                # And what binding to a peripheral pulls in, which is the
+                # other half of the same honesty.
+                self.assertEqual(document.device is not None,
+                                 "embedded-hal" in text,
+                                 "the README has to say what it pulls in")
 
     def test_it_names_the_surface_that_exists(self):
         text = self.readme(EXAMPLE)

@@ -150,6 +150,8 @@ REACHABLE = {
     "device[].telemetry[].fields": "Telemetry card",
     "device[].node": "Device card, 'Node' -- which participant of the channel "
                      "system this part is",
+    "device[].i2c_address": "Device card, 'I2C address' -- where a peer listens "
+                            "on the bus, for the generated I2cLink",
     "device[].tuning": "Tuning card, 'Accept tuning on a channel'",
     "device[].tuning[].channel": "Tuning card, 'Channel'",
     "device[].tuning[].fields": "Tuning card, one row per message field, "

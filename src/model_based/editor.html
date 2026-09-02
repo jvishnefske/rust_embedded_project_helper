@@ -2933,6 +2933,11 @@ function renderDeviceSummary(device) {
             "board plugged in by its own USB socket will flash, verify, and then " +
             "say nothing."),
       ...field("Baud", numberInput(device, "baud", { step: 1, blank: 115200 })),
+      ...field("I2C address",
+        numberInput(device, "i2c_address", { step: 1, blank: 0x42 }),
+        "Where a peer listens on an I2C bus, for the generated `I2cLink`. "
+        + "Seven-bit, as the trait takes it \u2014 and the controller side "
+        + "only: the peripheral traits model no I2C target."),
       ...field("Node",
         selectInput(device, "node",
           ["", ...(((state.doc.channels || {}).nodes) || []).map((n) => n.name)],

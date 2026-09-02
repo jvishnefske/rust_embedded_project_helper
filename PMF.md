@@ -2057,3 +2057,63 @@ right in different ways.
   timeline, and nothing merges them.
 - 120 ms polling with a round trip to the server per batch. Fine at 20 Hz;
   I do not know where it stops being fine.
+
+## Iteration 39 — peripherals as traits, not as one vendor's
+
+**The change.** `src/hal.rs` is generated: `Serial<T>` over
+`embedded_io::{Read, Write}` and `I2cLink<T>` over `embedded_hal::i2c::I2c`,
+both implementing the app's `Sink`. The ESP32 binary uses them instead of its
+own hand-written adapter, so there is one adapter and it is the one everybody
+else gets.
+
+**Why this, against who the user is.** The generated model was already
+portable — `no_std`, libm at most, built for Cortex-M0 in the test suite — and
+the one thing standing between a team on an STM32 and running it was the
+adapter from the app's `Sink` to their UART. Every such team wrote the same
+twelve lines. The tool knew the binding and did not generate it, which is the
+same shape of gap as the timer that ticked nowhere: the design was right and
+stopped one step short of being usable.
+
+**The rule I extended rather than invented.** `libm` appears in the manifest
+when an equation calls a transcendental and is absent otherwise. The
+peripheral traits now appear when the model binds to a device and are absent
+otherwise. The tempting alternative -- always depend on them, they are tiny --
+costs the property that makes the generated crate droppable into somebody
+else's build: it adds nothing they did not ask for. A model with no device is
+still a crate with no dependencies at all.
+
+**What I refused to generate.** `embedded-hal` 1.0 models an I2C controller
+and no target, so the far side of an I2C link belongs to whatever that chip's
+HAL offers. `hal.rs` says so in a doc comment and generates the controller
+only. Generating something that compiles on one HAL and nowhere else would
+have looked more complete and been worth less.
+
+**The proof.** Two stub peripherals implementing the traits, driving the
+generated app, built for `thumbv6m-none-eabi` -- an architecture this project
+has never run on, with no HAL in the crate. Breaking the consumer makes rustc
+reject it, so the build is real rather than skipped.
+
+**A reproducibility bug found on the way.** The firmware manifest asked for
+`esp-hal = "1.1"`, which is a caret requirement admitting 1.2 -- and 1.2 moved
+`usb_serial_jtag`, so a crate generated today stopped building against one
+generated last week. Tilde now. The project already argues that a generated
+tree which reorganises itself between runs cannot be reviewed; an unpinned
+dependency is the same failure through a different door.
+
+**And a guard that passed while broken.** Nothing asserted the modelled I2C
+address reached the generated adapter, so replacing it with zero left every
+test green. That is the third time in this project a guard step has caught a
+test asserting less than it appeared to.
+
+**What I want falsified by a real user.**
+- I have never run this on a part that is not an ESP32. Cortex-M0 is a
+  compile, not a board.
+- The I2C adapter polls, because the traits give no other option. Whether that
+  is usable for node-to-node links or merely present, somebody with two boards
+  and a bus would know in an hour.
+- `Serial::poll` takes a closure so one peripheral can be both ends of the
+  conversation. It reads one byte per call, which is right for a UART and
+  probably wrong for anything with a FIFO worth draining.
+- The next step is the one that motivated this: several links per node, a
+  routing table derived from the topology, and node addressing in the frame
+  where the transport has none.

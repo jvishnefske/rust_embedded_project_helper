@@ -181,6 +181,30 @@ the complaint that motivated iteration 36.
 
 ---
 
+## A dependency appears only when the model needs it
+
+`libm` is in the generated manifest when an equation calls a transcendental
+and absent when it does not. `embedded-io` and `embedded-hal` are there when
+the model binds to a device and absent when it does not. A model that does
+neither is a crate with no dependencies at all.
+
+This is worth stating as a rule because the tempting alternative — always
+depend on the peripheral traits, they are tiny — costs the thing that makes
+the generated crate worth having: it drops into somebody's build and adds
+nothing they did not ask for.
+
+The corollary is that **no vendor is ever named in a generated manifest or a
+generated module**, except in the ESP32 firmware crate, which exists to be
+ESP-specific. `src/hal.rs` is the one place the model meets a peripheral, and
+it meets it as `embedded_io::Write` and `embedded_hal::i2c::I2c` — the traits
+every HAL implements. Everything above it is arithmetic and bytes.
+
+**Pin the minor version of a HAL.** `esp-hal = "1.1"` is a caret requirement,
+so it admitted 1.2, and 1.2 moved `usb_serial_jtag` — a crate generated today
+stopped building against one generated last week. Tilde requirements only. A
+generated tree that does not regenerate the same way cannot be reviewed, which
+is the same argument as computing the layout rather than storing it.
+
 ## External mode goes over declared channels
 
 Monitoring and tuning a running node are carried by the model's **own

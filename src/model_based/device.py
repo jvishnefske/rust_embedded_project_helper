@@ -277,6 +277,10 @@ class DeviceBinding:
     node: str = ""
     #: Parameters this device will accept a new value for while running.
     tuning: Tuning | None = None
+    #: Where a peer listens on an I2C bus. Seven-bit, as the trait takes it.
+    #: Only the controller side of an I2C link can be generated: the traits
+    #: the ecosystem agreed on model no I2C target.
+    i2c_address: int = 0x42
 
     @property
     def chip_spec(self) -> Chip:
@@ -816,6 +820,7 @@ def device_from_dict(doc: dict[str, Any]) -> DeviceBinding:
             channel=telemetry["channel"], fields=dict(telemetry.get("fields", {}))
         ) if telemetry else None,
         node=doc.get("node", ""),
+        i2c_address=int(doc.get("i2c_address", 0x42)),
         tuning=Tuning(
             channel=tuning["channel"], fields=dict(tuning.get("fields", {}))
         ) if tuning else None,
@@ -848,6 +853,8 @@ def device_to_dict(binding: DeviceBinding) -> dict[str, Any]:
         }
     if binding.node:
         out["node"] = binding.node
+    if binding.i2c_address != 0x42:
+        out["i2c_address"] = binding.i2c_address
     if binding.tuning is not None:
         out["tuning"] = {
             "channel": binding.tuning.channel,

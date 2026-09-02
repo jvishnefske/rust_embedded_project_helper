@@ -29,6 +29,7 @@ from typing import Any
 from model_based import expr
 from model_based.channels import ChannelSystem, MessageType
 from model_based.codegen import tunable_setter
+from model_based.codegen_hal import DEPENDENCIES as HAL_DEPENDENCIES
 from model_based.codegen_sm import camel
 from model_based.device import (
     CHIPS,
@@ -583,30 +584,19 @@ def generate_firmware_bin(document: SystemDocument, binding: DeviceBinding) -> s
 
     if usb:
         imports = (
-            "use embedded_io::{Read, Write};\n"
             "use esp_hal::main;\n"
             "use esp_hal::usb_serial_jtag::UsbSerialJtag;"
         )
-        sink = (
-            "struct Port<'a>(&'a mut UsbSerialJtag<'static, esp_hal::Blocking>);\n\n"
-            "impl Sink for Port<'_> {\n"
-            "    fn write(&mut self, bytes: &[u8]) {\n"
-            "        let _ = self.0.write(bytes);\n"
-            "        // The controller buffers until a packet is worth sending;\n"
-            "        // a host waiting on a reply must not wait on that too.\n"
-            "        let _ = self.0.flush();\n"
-            "    }\n}"
-        )
+        # No adapter here: `hal::Serial` is generated once and wraps
+        # anything implementing the ecosystem's byte-stream traits, which
+        # this controller does. It flushes per frame for the same reason the
+        # hand-written one did.
+        sink = ""
         setup = (
-            "    let mut port = UsbSerialJtag::new(peripherals.USB_DEVICE);\n"
+            "    let mut port = Serial::new("
+            "UsbSerialJtag::new(peripherals.USB_DEVICE));\n"
         )
-        read = (
-            "        let read = port.read(&mut byte).unwrap_or(0);\n"
-            "        if read == 1 {\n"
-            "            let value = byte[0];\n"
-            "            app.push(value, &mut Port(&mut port));\n"
-            "        }\n"
-        )
+        read = "        port.poll(|byte, sink| app.push(byte, sink));\n"
         note = (
             "//! Bytes go over the chip's built-in USB-serial-JTAG controller --\n"
             "//! the same cable and the same connector the ROM loader flashes\n"
@@ -620,25 +610,16 @@ def generate_firmware_bin(document: SystemDocument, binding: DeviceBinding) -> s
             "use esp_hal::main;\n"
             "use esp_hal::uart::{Config, Uart};"
         )
-        sink = (
-            "struct Port<'a>(&'a mut Uart<'static, esp_hal::Blocking>);\n\n"
-            "impl Sink for Port<'_> {\n"
-            "    fn write(&mut self, bytes: &[u8]) {\n"
-            "        let _ = self.0.write(bytes);\n"
-            "    }\n}"
-        )
+        sink = ""
         setup = (
-            "    let mut port = Uart::new(\n"
-            "        peripherals.UART0,\n"
-            f"        Config::default().with_baudrate({binding.baud}),\n"
-            "    )\n    .unwrap();\n"
+            "    let mut port = Serial::new(\n"
+            "        Uart::new(\n"
+            "            peripherals.UART0,\n"
+            f"            Config::default().with_baudrate({binding.baud}),\n"
+            "        )\n        .unwrap(),\n"
+            "    );\n"
         )
-        read = (
-            "        if let Ok(1) = port.read(&mut byte) {\n"
-            "            let value = byte[0];\n"
-            "            app.push(value, &mut Port(&mut port));\n"
-            "        }\n"
-        )
+        read = "        port.poll(|byte, sink| app.push(byte, sink));\n"
         note = (
             "//! Bytes go over UART0 on its default pins, which needs a\n"
             "//! USB-serial bridge wired to them. A board plugged in by its own\n"
@@ -669,7 +650,7 @@ def generate_firmware_bin(document: SystemDocument, binding: DeviceBinding) -> s
                 f"            // schedule back and the model's own count of\n"
                 f"            // elapsed time stays right.\n"
                 f"            due_{timer.event} += every_{timer.event};\n"
-                f"            app.on_{timer.event}(&mut Port(&mut port));\n"
+                f"            app.on_{timer.event}(&mut port);\n"
                 f"        }}\n")
 
     return (
@@ -685,7 +666,8 @@ def generate_firmware_bin(document: SystemDocument, binding: DeviceBinding) -> s
 
 {imports}{clock_use}
 
-use {crate}::app::{{App, Sink}};
+use {crate}::app::App;
+use {crate}::hal::Serial;
 
 // The application descriptor the second-stage bootloader looks for. It is
 // data, not code, and nothing calls it -- so it also has to be kept alive
@@ -711,7 +693,6 @@ fn main() -> ! {{
     let peripherals = esp_hal::init(esp_hal::Config::default());
 {setup}
     let mut app = App::new();
-    let mut byte = [0u8; 1];
 {clock_init}
     loop {{
 {read}{clock_tick}    }}
@@ -846,16 +827,18 @@ def generate_cargo_toml(document: SystemDocument, binding: DeviceBinding, needs_
         "# The host binary. Built for the host only; `cargo build --bin firmware\n"
         "# --target <chip>` never sees it, which is how one crate carries both.\n"
         '[[bin]]\nname = "sim"\npath = "src/bin/sim.rs"\n\n'
-        f"[dependencies]\n{libm}\n"
+        f"[dependencies]\n{libm}"
+        "# The peripheral traits the ecosystem agreed on. `src/hal.rs` binds\n"
+        "# the model to anything implementing them, which is what keeps this\n"
+        "# crate usable on a part esp-hal has never heard of.\n"
+        + "".join(f'{name} = "{version}"\n' for name, version in HAL_DEPENDENCIES)
+        + "\n"
         "# esp-hal is a dependency of the CHIP TARGET only, so a host build of\n"
         "# the library and the simulator does not pull in a HAL it cannot use.\n"
         f'[target.{chip.target}.dependencies]\n'
-        f'esp-hal = {{ version = "{ESP_HAL_VERSION}", features = ["{chip.hal_feature}", "unstable"] }}\n'
-        f'esp-bootloader-esp-idf = {{ version = "{ESP_BOOTLOADER_VERSION}", '
+        f'esp-hal = {{ version = "~{ESP_HAL_VERSION}", features = ["{chip.hal_feature}", "unstable"] }}\n'
+        f'esp-bootloader-esp-idf = {{ version = "~{ESP_BOOTLOADER_VERSION}", '
         f'features = ["{chip.hal_feature}"] }}\n'
-        # The USB-serial-JTAG controller's read/write come from embedded-io
-        # traits; UART0's are inherent methods and need nothing.
-        + ('embedded-io = "0.6"\n' if binding.interface == "usb-serial-jtag" else "")
         + '\n'
         "[profile.release]\n"
         "# Size and a single codegen unit: the schedule is straight-line code,\n"
