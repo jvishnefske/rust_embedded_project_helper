@@ -2117,3 +2117,65 @@ test asserting less than it appeared to.
 - The next step is the one that motivated this: several links per node, a
   routing table derived from the topology, and node addressing in the frame
   where the transport has none.
+
+## Iteration 40 — a check can relate two signals
+
+**The change.** A check condition was typechecked against exactly `{"x", "t"}`,
+so it could only ever be about the one signal it watched. It can now name any
+other signal of the model: `in_setpoint` for a model input, `state_heating`
+for a machine state, a block or output by its own name.
+
+**Why this, of everything on the list.** The tool's whole claim over writing
+the firmware by hand is that requirements are verified against the model. The
+requirements a controls engineer actually writes are *relations* -- the output
+tracks the setpoint, the two channels agree within X, the error stays inside
+the band -- and not one of them was expressible. The differentiator was
+crippled at exactly the point it should be strongest, and the fix is small.
+An evaluator hits this within minutes of writing their first real check and
+concludes the checks are toy-level.
+
+**The spelling was not invented.** `codegen` already emits `in_setpoint: f32`
+as the generated `step`'s parameter, and `composite.py` already joined an
+instance to an inner block with an underscore for the same reason -- it stays
+an identifier, which a colon is not, in all three renderings. So a check and
+the firmware use one word for one thing. Extending the tokenizer to accept
+`in:setpoint` was the tempting alternative and is unworkable: `:` is already
+the ternary separator, so `x > 0 ? in:setpoint : 0` has no lexing that gives
+both meanings.
+
+**What I would have got wrong alone.** Two things, both found by delegating.
+
+The first: `atom()` resolves a constant before a variable, so a block named
+`e` would have made `e` mean 2.718 in every condition, with no diagnostic at
+all. That is the worst possible failure -- a silently wrong number in a
+verification tool -- and it only becomes reachable because of this change.
+Now an error, along with a signal named `x` or `t`.
+
+The second is the one I nearly shipped broken. The alias map is a dict, so an
+input `setpoint` and a block `in_setpoint` collapse to one entry *before*
+anything can compare them -- my first collision detector read the map and
+found nothing. It counts keys per alias now.
+
+**The vacuity half, which is the load-bearing half.** `low`/`high` exist
+because "a limit of one, verified by a run that never took the signal past a
+tenth of it, is theatre". One signal's range is not evidence for a condition
+about two, and the same theatre reappears one signal along: a tracking check
+that held over a run where the setpoint never moved. So a verdict now reports
+the range of every signal the condition read. On the worked example the new
+requirement passes and says `in_measured ranged [0, 0]` -- which tells you the
+run never moved the measurement, in the verdict, unprompted.
+
+**What I want falsified by a real user.**
+- I chose `in_` / `state_` on the argument that it matches generated code. A
+  person who has only ever seen the JSON knows the signal as `in:setpoint` and
+  has to learn that conditions spell it differently. I think matching the code
+  is worth that; I am not certain.
+- A condition may now read a signal without watching it, and `signal` becomes
+  merely the window-picker. There is a warning for that but no better answer.
+- Nothing offers completion in the editor's `expect` box, so the namespace is
+  discoverable only by reading the docs or guessing. `/expression` already
+  takes a `known` list and is the obvious hook; it is unused by the Checks
+  card.
+- `review.py` decides "no check watches this signal" from `check.signal`
+  alone, so a signal read only inside a condition still counts as unwatched.
+  That under-reports, and it is now wrong in a way it was not before.

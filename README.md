@@ -792,9 +792,43 @@ verdict come to disagree, and the disagreement is invisible from either side.
 `x > 0` is a true requirement of a positive step and a false one of a negative
 step, which is what the per-check `scenarios` list is for.
 
-A condition is an expression in the model's own language over one signal, with
-`x` for the sample and `t` for its time, and it must hold at **every** sample
-in its window. `mbsys check` runs them and exits non-zero, which is the whole
+A condition is an expression in the model's own language, with `x` for the
+sample of the signal it watches and `t` for that sample's time, and it must
+hold at **every** sample in its window.
+
+It may also name any **other** signal of the model, which is what makes a
+relation between two of them sayable — and most real requirements are
+relations. A model input `setpoint` is `in_setpoint` and a machine state
+`heating` is `state_heating`; a block or a model output is its own name. Those
+are not new spellings: `codegen` already emits `in_setpoint: f32` as the
+generated `step`'s parameter, so a check and the firmware use one word for one
+thing.
+
+```json
+{ "id": "never-opposes-the-error", "verifies": "REQ-DRIVES-TOWARD",
+  "signal": "command", "expect": "x * (in_setpoint - in_measured) >= 0.0" }
+```
+
+The verdict then reports the range of **every** signal the condition read:
+
+```
+holds at all 200 samples from 0 s, over which command ranged [0, 1],
+in_measured ranged [0, 0] and in_setpoint ranged [0, 0.35]
+```
+
+`in_measured ranged [0, 0]` is the point. One signal's range is not evidence
+for a condition about two, and a tracking check that held over a run where the
+setpoint never moved is the same theatre as a limit of one verified by a run
+that never went past a tenth of it. Reporting only the watched signal would
+hide it exactly as well.
+
+Widening the namespace makes two latent ambiguities real, so both are now
+errors. A signal named `e` would silently mean 2.718 in every condition —
+`atom` resolves a constant before a variable, so there would be no diagnostic
+at all — and a block named `in_setpoint` collides with the alias for an input
+called `setpoint`. That second one is detected by counting keys per alias
+rather than by reading the alias map, because the map is a dict and the two
+collapse into one entry before anything can see them. `mbsys check` runs them and exits non-zero, which is the whole
 of what a pipeline needs:
 
 ```sh

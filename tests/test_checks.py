@@ -23,6 +23,7 @@ from model_based.checks import (
     check_to_dict,
     run_checks,
     validate_checks,
+    verify,
 )
 from model_based.project import document_from_dict
 from model_based.simulate import Trace, run
@@ -235,15 +236,17 @@ class TestScenarios(unittest.TestCase):
         self.assertTrue(result.ok, [r.message for _, r in result.failures])
         self.assertEqual(set(result.by_scenario), {"step-up", "step-down",
                                                    "hard-over"})
-        self.assertEqual(result.total, 5, "3 limit checks + 2 step checks")
+        self.assertEqual(result.total, 8,
+                         "3 limit + 2 step + 3 never-opposes judgements")
 
     def test_a_check_scoped_to_scenarios_runs_only_in_those(self):
         """`x > 0` is a true requirement of a positive step and a false one of
         a negative step. Scoping is what lets both be written down."""
         result = self.verified(self.document())
         self.assertEqual(
-            [r.id for r in result.by_scenario["step-down"]],
-            ["within-actuator-range"])
+            sorted(r.id for r in result.by_scenario["step-down"]),
+            ["never-opposes-the-error", "within-actuator-range"],
+            "`responds-to-a-step` is the one scoped away from step-down")
 
     def test_only_the_lower_bound_breaking_is_invisible_to_one_scenario(self):
         """The case that justifies the whole idea.
@@ -691,3 +694,166 @@ class TestAContradictedClockIsRefused(unittest.TestCase):
         self.assertIn("100", finding.message)
         self.assertIn("20", finding.message)
         self.assertIn("nothing downstream can tell which", finding.message)
+
+
+class TestAConditionCanRelateTwoSignals(unittest.TestCase):
+    """The requirement a controls engineer actually writes.
+
+    A condition used to be typechecked against exactly `{"x", "t"}`, so it
+    could only ever be about the one signal it watched. "The output tracks the
+    setpoint", "the two channels never disagree by more than X", "the error
+    stays inside the band" -- the ordinary shape of a real requirement -- were
+    not expressible at all, and the tool's whole claim is that requirements
+    are verified against the model.
+    """
+
+    def trace(self):
+        document = document_from_dict(
+            json.loads(EXAMPLE.read_text(encoding="utf-8")))
+        scenario = document.scenarios[0]
+        return run(document.blocks, dict(scenario.stimulus),
+                   steps=scenario.steps, dt=scenario.dt,
+                   kinds=document.catalogue())
+
+    def judged(self, expect, signal="command"):
+        return run_checks(self.trace(),
+                          [Check(id="c", signal=signal, expect=expect)])[0]
+
+    def test_a_condition_may_name_another_signal(self):
+        result = self.judged("x * (in_setpoint - in_measured) >= 0.0")
+        self.assertTrue(result.ok, result.message)
+
+    def test_a_model_input_is_spelled_the_way_the_generated_step_spells_it(self):
+        """`codegen` emits `in_setpoint: f32` as the parameter, so a check and
+        the firmware use one word for one thing."""
+        from model_based.codegen import generate_lib_rs
+
+        document = document_from_dict(
+            json.loads(EXAMPLE.read_text(encoding="utf-8")))
+        self.assertIn("in_setpoint: f32",
+                      generate_lib_rs(document.blocks, document.catalogue()))
+        self.assertTrue(self.judged("in_setpoint >= 0.0").ok)
+
+    def test_the_colon_spelling_is_not_the_expression_spelling(self):
+        """`in:setpoint` is how the trace keys it and is not an identifier."""
+        result = self.judged("in:setpoint >= 0.0")
+        self.assertFalse(result.ok)
+        self.assertIn("does not parse", result.message)
+
+    def test_a_name_no_signal_answers_to_still_fails(self):
+        result = self.judged("x < nonesuch")
+        self.assertFalse(result.ok)
+        self.assertIn("nonesuch", result.message)
+
+    def test_the_verdict_reports_every_signal_the_condition_read(self):
+        """One signal's range is not evidence for a condition about two.
+
+        This is the case it exists for: the check passes, and the reason it
+        passes is that `measured` never moved -- which the verdict says.
+        """
+        result = self.judged("x * (in_setpoint - in_measured) >= 0.0")
+        self.assertIn("in_measured ranged [0, 0]", result.message)
+        self.assertIn("in_setpoint ranged", result.message)
+        self.assertEqual({"in_measured", "in_setpoint"}, set(result.ranges))
+
+    def test_a_failure_names_the_other_signal_s_value(self):
+        """A failure that omitted the number which made it false would send
+        somebody hunting the wrong signal."""
+        result = self.judged("fabs(x - in_setpoint) < 0.5")
+        self.assertFalse(result.ok)
+        self.assertIn("in_setpoint =", result.message)
+
+    def test_a_single_signal_condition_is_unchanged(self):
+        result = self.judged("fabs(x) <= 1.0")
+        self.assertTrue(result.ok)
+        self.assertEqual({}, result.ranges)
+        self.assertIn("over which command ranged [0, 1]", result.message)
+
+
+class TestASignalThatIsNotInThisRun(unittest.TestCase):
+    """Signals come and go between scenarios, and a check runs in all of them.
+
+    A machine's `state:*` series exist only when the scenario raises an event.
+    So one check, applicable everywhere, can name a signal that two scenarios
+    have and a third does not -- and the tempting behaviour, reading a missing
+    signal as zero the way an undriven input is held at zero, would make a
+    tracking condition pass whenever the output happened to be small.
+    """
+
+    def test_it_fails_in_the_scenario_that_lacks_the_signal(self):
+        from model_based.simulate import Scenario
+
+        document = document_from_dict(
+            json.loads((Path(__file__).resolve().parents[1]
+                        / "examples/thermostat.json").read_text(encoding="utf-8")))
+        # The same document, with one scenario that raises nothing, so the
+        # machine never runs and its states are not in the trace.
+        quiet = Scenario(id="quiet", stimulus=dict(document.scenarios[0].stimulus),
+                         steps=20, dt=document.scenarios[0].dt, event=None)
+        check = Check(id="cross", signal="filtered", expect="state_heating < 0.5")
+        result = verify(document.blocks, [document.scenarios[0], quiet], [check],
+                        known={"warming", "quiet"}, machine=document.machines[0],
+                        document=document)
+
+        verdicts = {name: results[0] for name, results in result.by_scenario.items()
+                    if results}
+        self.assertFalse(verdicts["quiet"].ok,
+                         "a signal this run never produced was read as something")
+        self.assertIn("state_heating", verdicts["quiet"].message)
+        # And the scenario that does have it is judged on its merits, not
+        # excused along with the other.
+        self.assertIn("state_heating", verdicts["warming"].message)
+
+
+class TestNamesThatWouldMeanTwoThings(unittest.TestCase):
+    """Widening the namespace makes two latent ambiguities real."""
+
+    def document(self, mutate):
+        raw = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        mutate(raw)
+        return document_from_dict(raw)
+
+    def rename_block(self, raw, old, new):
+        for block in raw["blocks"]["blocks"]:
+            if block["id"] == old:
+                block["id"] = new
+        for wire in raw["blocks"]["connections"]:
+            for end in (wire["source"], wire["target"]):
+                if end.get("block") == old:
+                    end["block"] = new
+        for check in raw["checks"]:
+            if check["signal"] == old:
+                check["signal"] = new
+
+    def codes(self, mutate):
+        from model_based.project import validate_document
+
+        return {f.code for f in validate_document(self.document(mutate))}
+
+    def test_a_block_named_like_a_constant_is_refused(self):
+        """The silent one. `atom` resolves a constant before a variable, so a
+        block called `e` would make every condition writing `e` mean 2.718 --
+        with no diagnostic at all."""
+        self.assertIn("signal-shadows-the-language",
+                      self.codes(lambda raw: self.rename_block(raw, "err", "e")))
+
+    def test_a_block_named_x_or_t_is_refused(self):
+        for name in ("x", "t"):
+            with self.subTest(name):
+                self.assertIn(
+                    "signal-shadows-the-language",
+                    self.codes(lambda raw, n=name: self.rename_block(raw, "err", n)))
+
+    def test_a_block_that_collides_with_an_alias_is_refused(self):
+        """Input `setpoint` is spelled `in_setpoint`, and so is a block of
+        that name. The alias map is a dict, so the two collapse into one entry
+        before anything can see them -- which is why this is detected by
+        counting keys per alias, not by reading the map."""
+        codes = self.codes(
+            lambda raw: self.rename_block(raw, "err", "in_setpoint"))
+        self.assertIn("alias-shadows-signal", codes)
+
+    def test_the_shipped_example_is_clean(self):
+        from model_based.project import validate_document
+
+        self.assertEqual([], validate_document(self.document(lambda raw: None)))

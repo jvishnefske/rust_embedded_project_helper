@@ -5,11 +5,26 @@ of it answers "is the model right", and the two are not the same question. A
 control law can be generated faithfully, flashed bit-exactly, and confirmed
 frame-by-frame against a device, and still overshoot by forty percent.
 
-A check is an expression over one signal of a trace, in the model's own
-language, with `x` for the sample and `t` for its time:
+A check is an expression over a trace, in the model's own language, with `x`
+for the sample of the signal it watches and `t` for that sample's time:
 
     {"id": "settles", "verifies": "REQ-SETTLE", "signal": "sat",
      "start": 0.5, "expect": "abs(x - 0.05) < 0.002"}
+
+A condition may also name any other signal of the model, so that a relation
+between two of them is sayable -- which is most of what a real requirement
+is. A model input `setpoint` is `in_setpoint` and a machine state `heating` is
+`state_heating`, matching the parameter names the generated `step` already
+takes; a block or a model output is its own name:
+
+    {"id": "tracks", "verifies": "REQ-TRACK", "signal": "command",
+     "expect": "x * (in_setpoint - in_measured) >= 0.0"}
+
+The verdict then reports the range of EVERY signal the condition read, not
+just the watched one. One signal's range is not evidence for a condition about
+two: a tracking check that held over a run where the setpoint never left zero
+is the same theatre as a limit of one verified by a run that never went past a
+tenth of it.
 
 It must hold at every sample in its window. That is a deliberately small idea:
 it needs no new language, it reads the same in a document as in a browser, and
@@ -25,7 +40,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from model_based.expr import ExprError, evaluate, parse, typecheck
+from model_based.expr import CONSTANTS, FUNCTIONS, ExprError, evaluate, parse, typecheck
 from model_based.expr import variables as expr_variables
 from model_based.findings import Finding
 
@@ -58,7 +73,13 @@ class Anchor:
 
 @dataclass(frozen=True)
 class Check:
-    """One condition over one signal, and the requirement it verifies."""
+    """One condition over a trace, and the requirement it verifies.
+
+    `signal` is the one bound to `x`, and it chooses the window. A condition
+    may also name any other signal of the model directly -- `in_setpoint` for
+    a model input, `state_heating` for a machine state, a block by its id --
+    which is what makes a relation between two signals sayable at all.
+"""
 
     id: str
     signal: str
@@ -89,6 +110,50 @@ class Check:
         return f"between {self.start:g} s and {self.end:g} s {since}"
 
 
+#: The two names a condition always has: the sample of the signal it watches,
+#: and that sample's time.
+SAMPLE = ("x", "t")
+
+
+def alias_for(key: str) -> str:
+    """How a condition spells one trace key.
+
+    A trace names a model input `in:setpoint` and a machine state
+    `state:heating`, and a colon is not an identifier -- the expression
+    language could not say either, so a condition could only ever be about
+    the one signal bound to `x`.
+
+    The underscore spelling is not invented here. `codegen.py` already emits
+    `in_setpoint: f32` as the generated `step`'s parameter, so a check and the
+    firmware use the same word; and `composite.py` already joined an instance
+    to an inner block the same way, for the same reason -- it stays an
+    identifier, which is what a name has to be in all three renderings.
+    """
+    for prefix in ("in:", "state:"):
+        if key.startswith(prefix):
+            return prefix[:-1] + "_" + key[len(prefix):]
+    return key
+
+
+def namespace(keys) -> dict[str, str]:
+    """Expression name -> trace key, for every signal a condition may read."""
+    return {alias_for(key): key for key in keys}
+
+
+def reserved_clash(name: str) -> str:
+    """Why a signal of this name could not be referred to, or "" if it can."""
+    if name in SAMPLE:
+        return ("`x` is the sample of the signal a check watches and `t` is "
+                "its time, so a condition naming this would mean the sample")
+    if name in CONSTANTS:
+        return (f"`{name}` is a constant of the expression language, so a "
+                f"condition naming this would silently get its value and "
+                f"report nothing wrong")
+    if name in FUNCTIONS:
+        return f"`{name}` is a function of the expression language"
+    return ""
+
+
 @dataclass(frozen=True)
 class CheckResult:
     id: str
@@ -104,6 +169,11 @@ class CheckResult:
     #: exercised is reported next to the verdict rather than left implicit.
     low: float | None = None
     high: float | None = None
+    #: The same, for every signal the condition read. A check that relates two
+    #: signals is not evidenced by one of them: "the output tracks the
+    #: setpoint" passing over a run where the setpoint never moved is the same
+    #: theatre `low`/`high` was written against, one signal along.
+    ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
     #: The signal this watched. A verdict that does not say what it was about
     #: cannot be put next to the trace it came from.
     signal: str = ""
@@ -114,6 +184,7 @@ class CheckResult:
             "samples": self.samples, "failed_at": self.failed_at,
             "failed_value": self.failed_value, "verifies": self.verifies,
             "low": self.low, "high": self.high, "signal": self.signal,
+            "ranges": {name: list(pair) for name, pair in self.ranges.items()},
         }
 
 
@@ -163,9 +234,10 @@ def _run_one(trace, check: Check) -> CheckResult:
             check.id, False, verifies=check.verifies, signal=check.signal,
             message=f"no signal named {check.signal!r} in the trace; there is "
                     f"{', '.join(sorted(trace.series))}")
+    names = namespace(trace.series)
     try:
         node = parse(check.expect)
-        typecheck(node, {"x", "t"})
+        typecheck(node, set(SAMPLE) | set(names))
     except ExprError as exc:
         return CheckResult(check.id, False, verifies=check.verifies, signal=check.signal,
                            message=f"the condition does not parse: {exc}")
@@ -179,14 +251,18 @@ def _run_one(trace, check: Check) -> CheckResult:
                         f"is not a signal in the trace")
         try:
             anchor_node = parse(check.after.holds)
-            typecheck(anchor_node, {"x", "t"})
+            typecheck(anchor_node, set(SAMPLE) | set(names))
         except ExprError as exc:
             return CheckResult(
                 check.id, False, verifies=check.verifies, signal=check.signal,
                 message=f"the window's condition does not parse: {exc}")
         found = None
-        for time, value in zip(trace.t, trace.series[check.after.signal]):
-            held = evaluate(anchor_node, {"x": value, "t": time}, precision="single")
+        anchor_reads = [n for n in expr_variables(anchor_node) if n in names]
+        for index, (time, value) in enumerate(
+                zip(trace.t, trace.series[check.after.signal])):
+            environment = {"x": value, "t": time}
+            environment.update(_read(trace, names, anchor_reads, index))
+            held = evaluate(anchor_node, environment, precision="single")
             if held is True or held == 1.0:
                 found = time
                 break
@@ -203,6 +279,10 @@ def _run_one(trace, check: Check) -> CheckResult:
         origin = found
 
     values = trace.series[check.signal]
+    # Every signal the condition actually reads, so the verdict can report
+    # what each of them did rather than only the one `x` is bound to.
+    reads = [name for name in expr_variables(node) if name in names]
+    spans: dict[str, list[float]] = {}
     seen = 0
     low = high = None
     matched = 0
@@ -213,7 +293,7 @@ def _run_one(trace, check: Check) -> CheckResult:
     grace = (trace.dt / 2) if trace.dt else 1e-9
     begin = origin + check.start
     finish = None if check.end is None else origin + check.end
-    for time, value in zip(trace.t, values):
+    for index, (time, value) in enumerate(zip(trace.t, values)):
         if time < begin - grace:
             continue
         if finish is not None and time > finish + grace:
@@ -221,8 +301,14 @@ def _run_one(trace, check: Check) -> CheckResult:
         seen += 1
         low = value if low is None else min(low, value)
         high = value if high is None else max(high, value)
+        also = _read(trace, names, reads, index)
+        for name, other in also.items():
+            span = spans.setdefault(name, [other, other])
+            span[0] = min(span[0], other)
+            span[1] = max(span[1], other)
         try:
-            held = evaluate(node, {"x": value, "t": time}, precision="single")
+            held = evaluate(node, {"x": value, "t": time, **also},
+                            precision="single")
         except ExprError as exc:
             return CheckResult(check.id, False, verifies=check.verifies, signal=check.signal,
                                samples=seen, failed_at=time, failed_value=value,
@@ -235,9 +321,12 @@ def _run_one(trace, check: Check) -> CheckResult:
             return CheckResult(
                 check.id, False, samples=seen, failed_at=time,
                 failed_value=value, verifies=check.verifies, signal=check.signal,
-                low=low, high=high,
+                low=low, high=high, ranges={n: (p[0], p[1]) for n, p in spans.items()},
                 message=f"{check.signal} = {value!r} at t={time:g}, where "
-                        f"`{check.expect}` is false")
+                        f"`{check.expect}` is false"
+                        + (", with " + ", ".join(
+                            f"{n} = {v!r}" for n, v in sorted(also.items()))
+                           if also else ""))
 
     if seen == 0:
         # The dangerous result. A window past the end of the run, or a run too
@@ -252,23 +341,61 @@ def _run_one(trace, check: Check) -> CheckResult:
     if check.mode == "eventually" and matched == 0:
         return CheckResult(
             check.id, False, samples=seen, verifies=check.verifies,
-            signal=check.signal, low=low, high=high,
+            signal=check.signal, low=low, high=high, ranges={n: (p[0], p[1]) for n, p in spans.items()},
             message=f"`{check.expect}` never holds in the {seen} samples "
-                    f"{check.window()}, over which {check.signal} ranged "
-                    f"[{low:g}, {high:g}]")
+                    f"{check.window()}, over which "
+                    + _ranged(check.signal, low, high, spans))
 
     if check.mode == "eventually":
         return CheckResult(
             check.id, True, samples=matched, verifies=check.verifies,
-            signal=check.signal, low=low, high=high,
+            signal=check.signal, low=low, high=high, ranges={n: (p[0], p[1]) for n, p in spans.items()},
             message=f"holds at {matched} of {seen} samples {check.window()}, "
-                    f"over which {check.signal} ranged [{low:g}, {high:g}]")
+                    f"over which " + _ranged(check.signal, low, high, spans))
 
     return CheckResult(
         check.id, True, samples=seen, verifies=check.verifies, signal=check.signal,
-        low=low, high=high,
+        low=low, high=high, ranges={n: (p[0], p[1]) for n, p in spans.items()},
         message=f"holds at all {seen} samples {check.window()}, over which "
-                f"{check.signal} ranged [{low:g}, {high:g}]")
+                + _ranged(check.signal, low, high, spans))
+
+
+def _ranged(signal: str, low, high, spans: dict[str, list[float]]) -> str:
+    """What each signal the condition read actually did, for the verdict.
+
+    One signal's range is not evidence for a condition about two. A tracking
+    check that held over a run where the setpoint never left zero is the same
+    theatre as a limit of one verified by a run that never passed a tenth of
+    it -- and reporting only the watched signal would hide it exactly as well.
+    """
+    parts = [f"{signal} ranged [{low:g}, {high:g}]"]
+    parts += [f"{name} ranged [{pair[0]:g}, {pair[1]:g}]"
+              for name, pair in sorted(spans.items())]
+    if len(parts) == 1:
+        return parts[0]
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _read(trace, names: dict[str, str], wanted, index: int) -> dict[str, float]:
+    """The other signals a condition reads, at one step.
+
+    A name whose series is short at this step is left out rather than given a
+    zero, and `evaluate` then refuses so the check fails saying so. A tracking
+    condition read against a setpoint that silently defaulted to zero passes
+    whenever the output is small and reports nothing, which is the failure
+    this whole module exists to refuse.
+
+    The length guard is defensive: every series is appended once per step in
+    one loop, so a ragged one is not reachable today. A signal that is absent
+    ENTIRELY -- a `state_*` in a scenario that raises no event -- is caught
+    earlier and better, by the typecheck against the trace's own keys.
+    """
+    out: dict[str, float] = {}
+    for name in wanted:
+        series = trace.series.get(names[name], ())
+        if index < len(series):
+            out[name] = series[index]
+    return out
 
 
 def applicable(check: Check, scenario_id: str) -> bool:
@@ -464,6 +591,57 @@ def verify(graph, scenarios, checks, *, known=None, machine=None,
     return Verification(by_scenario, findings)
 
 
+def signals_of(graph, machine=None) -> set[str]:
+    """Every signal this model produces, spelled the way a trace keys it."""
+    reachable = ({f"in:{name}" for name in graph.inputs}
+                 | {b.id for b in graph.blocks}
+                 | set(graph.outputs))
+    if machine is not None:
+        reachable |= {f"state:{s}" for s in machine.state_names()}
+        reachable |= set(machine.variable_names())
+    return reachable
+
+
+def static_names(graph, machine=None) -> set[str] | None:
+    """What a condition may name, known without running anything.
+
+    `None` is `typecheck`'s own "do not check names", and it is the right
+    answer here: `validate_checks` takes an OPTIONAL graph, and a caller that
+    supplied no model cannot be told which of its names are wrong. An empty
+    set would reject every condition instead.
+    """
+    if graph is None:
+        return None
+    return set(SAMPLE) | set(namespace(signals_of(graph, machine)))
+
+
+def _shadowing(reachable: set[str]) -> list[Finding]:
+    """Signals a condition could not name, or could name by accident.
+
+    Errors rather than warnings: a name that denotes two things is a claim in
+    the model that is false. The worse half is silent -- `atom` resolves a
+    constant before a variable, so a block called `e` would make `e` mean
+    2.718 in every condition and report nothing at all.
+    """
+    findings: list[Finding] = []
+    by_alias: dict[str, list[str]] = {}
+    for key in sorted(reachable):
+        by_alias.setdefault(alias_for(key), []).append(key)
+    for name, keys in sorted(by_alias.items()):
+        why = reserved_clash(name)
+        if why:
+            for key in keys:
+                findings.append(Finding(
+                    "ERROR", "signal-shadows-the-language", key,
+                    f"a check cannot refer to this signal: {why}"))
+        if len(keys) > 1:
+            findings.append(Finding(
+                "ERROR", "alias-shadows-signal", ", ".join(keys),
+                f"a condition spells all of these {name!r}, so one naming it "
+                f"could be about any of them. Rename all but one."))
+    return findings
+
+
 def validate_checks(
     requirements: list[Requirement], checks: list[Check], graph=None,
     scenarios=None, machine=None,
@@ -489,7 +667,19 @@ def validate_checks(
                 f"ends at {check.end:g} s, before it starts at "
                 f"{check.start:g} s, so it can never run"))
         try:
-            typecheck(parse(check.expect), {"x", "t"})
+            condition = parse(check.expect)
+            typecheck(condition, static_names(graph, machine))
+            if "x" not in expr_variables(condition):
+                # Legitimate -- `signal` then picks the window and nothing
+                # else -- but the evidence beside the verdict is about a
+                # signal the condition ignored, so say so rather than let a
+                # reader assume the range means something.
+                findings.append(Finding(
+                    "WARNING", "condition-ignores-its-signal", check.id,
+                    f"the condition never mentions `x`, so {check.signal!r} "
+                    f"only chooses the window; the range reported next to the "
+                    f"verdict will be about a signal the condition did not "
+                    f"read"))
         except ExprError as exc:
             findings.append(Finding("ERROR", "bad-condition", check.id, str(exc)))
         if check.mode not in ("always", "eventually"):
@@ -499,7 +689,8 @@ def validate_checks(
                 f"in the window) and `eventually` (at least one)"))
         if check.after is not None:
             try:
-                typecheck(parse(check.after.holds), {"x", "t"})
+                typecheck(parse(check.after.holds),
+                          static_names(graph, machine))
             except ExprError as exc:
                 findings.append(Finding("ERROR", "bad-window-condition",
                                         check.id, str(exc)))
@@ -530,15 +721,11 @@ def validate_checks(
                 "if the system stopped meeting it"))
 
     if graph is not None:
+        reachable = signals_of(graph, machine)
+        findings += _shadowing(reachable)
         for check in checks:
             # A check may watch the model's own outputs -- which is what a
             # requirement is usually about -- or reach inside for a block.
-            reachable = ({f"in:{name}" for name in graph.inputs}
-                         | {b.id for b in graph.blocks}
-                         | set(graph.outputs))
-            if machine is not None:
-                reachable |= {f"state:{s}" for s in machine.state_names()}
-                reachable |= set(machine.variable_names())
             if check.after is not None and reachable \
                     and check.after.signal not in reachable:
                 findings.append(Finding(

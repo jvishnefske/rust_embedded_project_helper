@@ -164,6 +164,10 @@
     {
       "id": "REQ-STEP-RESPONSE",
       "text": "A step in the setpoint produces a command within 20 ms."
+    },
+    {
+      "id": "REQ-DRIVES-TOWARD",
+      "text": "The command never drives away from the setpoint."
     }
   ],
   "checks": [
@@ -183,6 +187,12 @@
         "step-up",
         "hard-over"
       ]
+    },
+    {
+      "id": "never-opposes-the-error",
+      "signal": "command",
+      "expect": "x * (in_setpoint - in_measured) >= 0.0",
+      "verifies": "REQ-DRIVES-TOWARD"
     }
   ],
   "scenarios": [

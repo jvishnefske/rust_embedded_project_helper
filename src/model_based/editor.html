@@ -2724,7 +2724,12 @@ function renderCheckEditor() {
       ]))) : null,
     h("p", { class: "hint" },
       "A condition is an expression over one sample, with `x` for its value " +
-      "and `t` for its time. `always` is every sample in the window and " +
+      "and `t` for its time \u2014 and it may name any other signal too, so a " +
+      "relation between two of them is sayable: a model input `setpoint` is " +
+      "`in_setpoint` and a machine state `heating` is `state_heating`, the " +
+      "same words the generated code uses. The verdict then reports what each " +
+      "of them did, because one signal's range is not evidence for a " +
+      "condition about two. `always` is every sample in the window and " +
       "`eventually` is at least one \u2014 which is what \"reaches ready within " +
       "200 ms\" means and a for-all check cannot say. A window that starts " +
       "`after` something happens follows the model when the stimulus is " +
