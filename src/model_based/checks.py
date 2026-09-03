@@ -398,6 +398,36 @@ def _read(trace, names: dict[str, str], wanted, index: int) -> dict[str, float]:
     return out
 
 
+def watches(check: Check) -> set[str]:
+    """Every signal this check reads, as a trace keys them.
+
+    Not just `check.signal`. A condition may name other signals directly, and
+    one read only inside a condition is watched every bit as much as the one
+    bound to `x` -- `mbsys review` decides "this moved and no check noticed"
+    from exactly this set, and counting only the watched signal would report a
+    signal as unwatched the moment somebody wrote a relation about it.
+    """
+    out = {check.signal}
+    if check.after is not None:
+        out.add(check.after.signal)
+    sources = [check.expect] + ([check.after.holds] if check.after else [])
+    for source in sources:
+        try:
+            names = expr_variables(parse(source))
+        except ExprError:
+            continue
+        for name in names:
+            if name in SAMPLE:
+                continue
+            # An alias is how a condition spells a trace key; map it back, so
+            # the caller gets the names its own series are keyed by.
+            for key in (name, f"in:{name[3:]}" if name.startswith("in_") else None,
+                        f"state:{name[6:]}" if name.startswith("state_") else None):
+                if key:
+                    out.add(key)
+    return out
+
+
 def applicable(check: Check, scenario_id: str) -> bool:
     return not check.scenarios or scenario_id in check.scenarios
 

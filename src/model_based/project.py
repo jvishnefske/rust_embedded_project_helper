@@ -62,6 +62,7 @@ from model_based.device import (
 )
 from model_based.codegen_channels import generate_channels_rs
 from model_based.codegen_expr import generate_equations_rs
+from model_based.schema import unknown_keys as find_unknown_keys
 from model_based.codegen_hal import DEPENDENCIES as HAL_DEPENDENCIES
 from model_based.codegen_hal import generate_hal_rs
 from model_based.codegen_sm import generate_machine_rs
@@ -134,6 +135,10 @@ class SystemDocument:
     #: raised for the same reason a malformed kind is: the editor saves what
     #: somebody is halfway through writing.
     composite_error: str | None = None
+    #: Keys no loader reads, as `(where, key, what was expected)`. Held so
+    #: that validation can report them: every loader takes what it recognises
+    #: and ignores the rest, so without this a typo is a silent deletion.
+    unknown_keys: list[tuple[str, str, list[str]]] = field(default_factory=list)
     #: Kinds that did not parse, kept verbatim so that saving a document does
     #: not silently delete what somebody was in the middle of typing. They are
     #: reported by `validate_document` and are absent from `catalogue`.
@@ -211,6 +216,7 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         kinds=kinds,
         malformed_kinds=malformed,
         composites=composites,
+        unknown_keys=find_unknown_keys(doc),
         **_expanded(graph, composites, bad_composite),
     )
 
@@ -487,6 +493,16 @@ def validate_document(
     """
     findings: list[Finding] = []
     findings += _prefixed("equations", validate_equations(document.equations))
+    for where, key, expected in document.unknown_keys:
+        # An ERROR, not a warning: the key is in the file and nothing reads
+        # it, so whatever it was meant to say the model does not say. And
+        # naming what was expected makes the diagnostic the schema
+        # documentation this project does not otherwise have.
+        findings.append(Finding(
+            "ERROR", "unknown-key", f"{where}:{key}",
+            f"nothing reads {key!r} here, so it has no effect on the model "
+            f"and would be dropped by anything that rewrites the file. "
+            f"{where} takes {', '.join(expected)}"))
     findings += validate_kinds(document)
     findings += validate_composites(document)
     if document.composite_error:

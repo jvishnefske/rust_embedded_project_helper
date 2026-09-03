@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from model_based.checks import applicable, verify
+from model_based.checks import watches as _watches
 from model_based.findings import Finding
 from model_based.project import (
     SystemDocument,
@@ -347,8 +348,10 @@ def _signal_changes(before: SystemDocument, after: SystemDocument) -> list[Signa
         # Scenario by scenario: a check scoped to other scenarios is not
         # watching anything here, and counting it would claim coverage this
         # run does not have.
-        watched = {c.signal for c in after.checks
-                   if applicable(c, scenario.id)}
+        watched = set()
+        for check in after.checks:
+            if applicable(check, scenario.id):
+                watched |= _watches(check)
         for name in sorted(set(was.series) & set(now.series)):
             a, b = was.series[name], now.series[name]
             peak = max((abs(x - y) for x, y in zip(a, b)), default=0.0)

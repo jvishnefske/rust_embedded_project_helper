@@ -46,6 +46,7 @@ from model_based.graph import (
     schedule,
     step_order,
 )
+from model_based.schema import unknown_keys as find_unknown_keys
 from model_based.project import (
     document_from_dict,
     document_to_dict,
@@ -449,7 +450,23 @@ def canonical_document(body: dict[str, Any]) -> dict[str, Any]:
     A model too broken to parse is still a model somebody needs to save, so
     the failure is reported rather than raised and the caller keeps its own
     text.
+
+    The same answer, for the same reason, when the document carries a key
+    nothing reads. These bytes are `document_to_dict(document_from_dict(...))`,
+    so returning them would delete that key -- and the deletion would arrive
+    in `git diff` as a clean removal attributable to whoever pressed Save,
+    with nothing having said a word. Refusing hands the caller back its own
+    text, which still has the key in it, and the finding says what is wrong.
     """
+    unknown = find_unknown_keys(body)
+    if unknown:
+        where, key, _expected = unknown[0]
+        more = f" (and {len(unknown) - 1} more)" if len(unknown) > 1 else ""
+        return {
+            "canonical": False, "text": None,
+            "reason": f"{key!r} in {where} is not a key this reads{more}, and "
+                      f"writing the canonical form would drop it",
+        }
     try:
         text = json.dumps(document_to_dict(_document(body)), indent=2) + "\n"
     except Exception as exc:  # noqa: BLE001 - reported; the caller falls back

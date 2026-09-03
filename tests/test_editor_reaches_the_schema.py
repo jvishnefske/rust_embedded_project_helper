@@ -224,6 +224,10 @@ DEFERRED = {
     "source_blocks[].connections[].target[].port": "see source_blocks",
     "composite_error": "what went wrong expanding a composite; reported as a "
                        "finding, never authored",
+    "unknown_keys": "keys the document carried that no loader reads; reported "
+                    "as a finding naming what was expected, never authored -- "
+                    "the editor never produces one, since it only writes keys "
+                    "it knows",
     "kinds[].state_fields": "derived from `updates` -- a state field exists "
                             "because something writes it, so authoring the "
                             "two separately could only disagree",

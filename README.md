@@ -836,6 +836,46 @@ mbsys check doc.json                     # 0 if every requirement is met
 mbsys check doc.json --scenario step-up  # just one of them
 ```
 
+#### A key nothing reads is not silently dropped
+
+Every loader here takes what it recognises and ignores the rest, which meant a
+document with `connectons` where it meant `connections` loaded cleanly,
+reported nothing, and had no signal chain. The only symptom was a finding
+about an input that is not connected — pointing somewhere else entirely.
+
+And the loss was written back. The editor's Save asks `/system/canonical` for
+"the bytes `mbsys` would write", and those bytes are
+`document_to_dict(document_from_dict(…))`. So opening a hand-edited file and
+pressing Save deleted the key, and the deletion arrived in `git diff` as a
+clean removal attributable to whoever saved — in a tool whose whole claim is
+that the model is text your team reviews. A `.slx` at least does not pretend
+you can hand-edit it.
+
+`schema.py` writes the vocabulary down, and an unread key is an ERROR that
+names what was expected:
+
+```
+ERROR: unknown-key
+    nothing reads 'connectons' here, so it has no effect on the model and
+    would be dropped by anything that rewrites the file. blocks takes
+    blocks, connections, inputs, name, outputs, stimulus
+    blocks:connectons
+```
+
+Naming the expected keys is deliberate: it is the only schema documentation
+the system document has, and it arrives exactly when somebody needs it.
+
+The other half stops the loss rather than reporting it. `/system/canonical`
+now **refuses** a document with an unread key, and the editor's existing
+fallback writes its own text — which still has the key in it. The failure path
+was already the safe one; this puts the right documents on it.
+
+What is *not* checked: several dicts have user-chosen keys — a block's
+`params` are named by its kind, a `stimulus` by the model's inputs, a
+telemetry `fields` by the message. Those are declared open, and a test lists
+them, so adding a schema-shaped object and forgetting to declare it cannot
+hide among them.
+
 #### Reviewing a change, which is what a `.slx` cannot do at all
 
 `check` answers "is this model right". A reviewer is asking something else:

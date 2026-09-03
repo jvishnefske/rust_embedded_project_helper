@@ -231,6 +231,60 @@ class TestWhatAChangeDid(unittest.TestCase):
                          "the error was already there before this change")
 
 
+class TestASignalReadInsideACondition(unittest.TestCase):
+    """"Nothing watches this" has to mean nothing reads it.
+
+    The review decides which signals moved unnoticed from the set a check
+    watches. That used to be `check.signal` alone, which was complete while a
+    condition could only be about one signal -- and stopped being complete the
+    moment a condition could name others. A signal read only inside a
+    condition would have been reported as unwatched, which is a false warning
+    in the one section of the report that exists to be believed.
+    """
+
+    def test_it_counts_as_watched(self):
+        from model_based.checks import Check, watches
+
+        relational = Check(id="c", signal="command",
+                           expect="x * (in_setpoint - in_measured) >= 0.0")
+        self.assertEqual({"command", "in:setpoint", "in:measured",
+                          "in_setpoint", "in_measured"}, watches(relational))
+
+    def test_a_single_signal_check_watches_only_it(self):
+        from model_based.checks import Check, watches
+
+        self.assertEqual({"command"},
+                         watches(Check(id="c", signal="command",
+                                       expect="fabs(x) <= 1.0")))
+
+    def expose_and_relate(self, document):
+        """A model output that ONLY a condition reads.
+
+        `unwatched` is exported-and-unwatched, so the false warning can only
+        appear on an output -- an internal signal is never reported either
+        way. This is the shape that distinguishes the two behaviours.
+        """
+        document["blocks"]["outputs"].append("presat")
+        document["blocks"]["connections"].append(
+            {"source": {"block": "sum", "port": "y"},
+             "target": {"port": "presat"}})
+        document["checks"].append({
+            "id": "presat-bounded", "verifies": "REQ-COMMAND-LIMIT",
+            "signal": "command", "expect": "fabs(presat) < 100.0"})
+
+    def test_an_output_only_a_condition_reads_is_not_a_hole(self):
+        before = edited(self.expose_and_relate)
+        after = copy.deepcopy(before)
+        block(after, "kp")["params"]["k"] = 2.4
+        result = compare(after, before)
+
+        moved = {s.signal for s in result.signals}
+        self.assertIn("presat", moved, "the premise: the change moves it")
+        self.assertEqual(
+            [], [s for s in result.unwatched if s.signal == "presat"],
+            "an output a condition reads was reported as unnoticed")
+
+
 class TestThingsWithNoName(unittest.TestCase):
     """A transition has no id, and is still the same transition after an edit."""
 

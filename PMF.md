@@ -2179,3 +2179,67 @@ run never moved the measurement, in the verdict, unprompted.
 - `review.py` decides "no check watches this signal" from `check.signal`
   alone, so a signal read only inside a condition still counts as unwatched.
   That under-reports, and it is now wrong in a way it was not before.
+
+## Iteration 41 — a key nothing reads is not a silent deletion
+
+**The change.** `schema.py` writes down which keys a document may carry at
+every level. One nothing reads is an ERROR naming the keys that were expected,
+and `/system/canonical` refuses to produce bytes for such a document so the
+editor's Save keeps the user's own text instead of quietly editing it.
+
+**Why this, over the two other standing items.** Two independent audits
+flagged it, and the cold evaluator hit it *during evaluation*: an entire
+`wires` array vanished and the only symptom was a finding about an unconnected
+input, which sent them looking at the wrong thing. For a tool whose whole
+pitch is that the model is text a team reviews in a diff, silently eating a
+typo is disqualifying in a way a missing feature is not — a missing feature is
+a reason to wait, and losing somebody's work is a reason to leave.
+
+**The detail that makes it a trust failure rather than a bug.** The deletion
+was written back. Save asks for "the bytes `mbsys` would write", which are
+`document_to_dict(document_from_dict(...))`, so the key died in the act of
+saving and arrived in `git diff` as a clean removal attributable to the person
+who pressed the button. Nothing crashed, nothing warned, and `mbsys validate`
+on the result reported nothing wrong — the evidence that anything was lost
+went with the key.
+
+**The fix I did not have to write.** `/system/canonical` already had a
+`canonical: false` path for a document too broken to parse, and the editor
+already answers it by writing `state.doc` verbatim. So the behaviour was
+exactly inverted: an INVALID document kept your key and a valid one lost it.
+Refusing on an unread key puts the right documents on the branch that was
+already safe, and cost about ten lines.
+
+**Naming what was expected is the point, not politeness.** The system
+document's schema is documented nowhere — the README documents the *other*
+CLI's — and the cold evaluator's first model died on a `KeyError: 'id'`
+traceback. A diagnostic that lists the valid keys is the only schema
+documentation there is, and it arrives exactly when somebody needs it.
+
+**The part that would have been worse than the bug.** Seven dicts have
+user-chosen keys: a block's `params` are named by its kind, a `stimulus` by
+the model's inputs, a telemetry `fields` by the message, a channel's `config`
+by the transport. Validating those as schema would reject every real document.
+I would have found five of them; the audit found all seven, including
+composite instance params, whose values are *expressions* and not numbers.
+
+**Also fixed: my own regression from last iteration.** `review.py` decided
+"nothing watches this signal" from `check.signal` alone, which was complete
+until a condition could name other signals. A signal read only inside a
+condition would have been reported as unnoticed — a false warning in the one
+section of the report that exists to be believed. The first guard step for it
+passed while broken, because the case only appears on a model *output* read
+only by a condition; the test now builds exactly that.
+
+**What I want falsified by a real user.**
+- The vocabulary is a hand-written list checked against the loaders by eye. It
+  is right today because an audit enumerated every `.get()`; nothing keeps it
+  right when a loader gains a key. The register pattern would — a test that
+  walks the loaders and fails on a key the vocabulary does not list — and I
+  have not written it.
+- Refusing to canonicalise means Save silently produces *non-canonical* bytes
+  for a document with a typo. That is the right trade, and it does mean the
+  formatting churn this project went to some trouble to eliminate comes back
+  until the typo is fixed.
+- An unread key is an ERROR, so it blocks generation. Somebody keeping notes
+  in a stray key will find that heavy-handed, and they would be half right.
