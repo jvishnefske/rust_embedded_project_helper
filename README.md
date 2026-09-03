@@ -875,6 +875,82 @@ whole pitch in ten seconds: `check` fails naming the requirement and the range
 it reached, and `review` says which requirement regressed and which parameter
 did it.
 
+#### The errors are the reference
+
+There is no schema document, and that is on purpose. Put a key this document
+does not have anywhere in a model and `validate` prints every key that
+position accepts; name a signal wrong in a check and it prints every signal
+the model has, the synthesised `state:` ones included. An evaluator who had
+never seen the tool grew `mbsys new`'s output into a working two-state
+supervisor in **146 seconds and fourteen commands**, without opening this
+file, the examples, or the source -- by guessing and reading the complaint.
+
+The tradeoff is real: somebody who wants to know what is *possible* before
+writing anything still has nowhere to look. What they get instead is an
+answer that cannot be out of date, arrives at the moment it is needed, and is
+about their document rather than a general one.
+
+`mbsys new` now says this out loud, because the property is worth nothing if
+nobody knows to use it.
+
+#### A model that will not run says so
+
+A document can load cleanly, validate cleanly, and still not do the thing it
+plainly describes. The case that mattered: a fully-formed two-state machine
+that no scenario fires. It never steps, every `state:` signal stays at its
+initial value, and the failure surfaces later at `check` as
+
+```
+no signal named 'state:alarm' in the trace; there is acc, err, filtered, ...
+```
+
+which reads like a typo in the check -- the one place the fault is not. The
+evaluator above shipped exactly that model, believed a device timer drove it,
+and found out only by ablating their own document. `validate` had said
+nothing.
+
+It says so now, naming the events the machine does handle, and the `check`
+failure points at the cause rather than the spelling. Two findings, because
+the two cases are not equally certain: `checked-machine-never-driven` when a
+check watches one of its states, where the check simply cannot pass; and
+`machine-never-driven` when *nothing* in the document fires it -- no scenario,
+no device input, no timer.
+
+The distinction matters, and the first draft of this rule got it wrong. The
+worked example's machine is fired by arriving messages on a device input and
+exercised by `verify` against the firmware, while its scenarios test only the
+block graph. "No scenario fires it" is true of that document and is not a
+defect in it -- warning there would have been the very mistake the paragraph
+below is about.
+
+Two adjacent repairs, both from watching the same session:
+
+**A warning has to be true of the command you just ran.**
+`inputs-never-handed-over` said graph outputs "stay at zero" for a machine
+with no device binding. In the generated firmware, yes. In `check` they
+demonstrably do not -- which is how a model with no device at all passes
+checks about its own supervisor. Acting on it cost six commands writing
+`device`, `compute`, `timers` and `channels`, none of which `check` reads. It
+now fires only when a device exists, and says which half of the tool it is
+about.
+
+**A wrong type is diagnosed like a wrong key.** Wrong keys got a sentence
+naming the right ones; wrong types got the loader's exception.
+`"machines": "BOGUS"` produced `AttributeError: 'str' object has no attribute
+'get'` -- a sentence about our code, and a misleading one, since `.get` reads
+as "it wants a mapping" and the reader's next guess is `machines` keyed by
+name. It now reads:
+
+```
+ERROR wrong-shape [machines]
+  machines is a list and this document has a string there, so nothing can be
+  built from it
+```
+
+with no second table to maintain: a path is a list exactly when the schema
+vocabulary has an entry for its items. The register that keeps that
+vocabulary honest keeps the shapes honest too.
+
 #### A document that will not load says why
 
 The loaders read required keys with `raw[...]`, so a document missing one

@@ -224,6 +224,10 @@ DEFERRED = {
     "source_blocks[].connections[].target[].port": "see source_blocks",
     "composite_error": "what went wrong expanding a composite; reported as a "
                        "finding, never authored",
+    "wrong_shapes": "values of the right name and the wrong kind; reported "
+                    "as a finding naming what belongs there, never authored "
+                    "-- the editor cannot produce one, since every input it "
+                    "offers is typed by the control that writes it",
     "missing_keys": "keys a loader needs and the document does not have; "
                     "reported as a finding naming what was expected, never "
                     "authored -- the editor writes every key it needs",

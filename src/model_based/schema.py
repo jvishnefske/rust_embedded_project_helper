@@ -158,7 +158,7 @@ def missing_keys(document: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     is a misspelled key is diagnosed as a missing one.
     """
     found: list[tuple[str, str, list[str]]] = []
-    _walk(document, "", [], found)
+    _walk(document, "", [], found, [])
     return found
 
 
@@ -170,11 +170,38 @@ def unknown_keys(document: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     which is how the open dicts and every scalar are left alone.
     """
     found: list[tuple[str, str, list[str]]] = []
-    _walk(document, "", found, [])
+    _walk(document, "", found, [], [])
     return found
 
 
-def _walk(value: Any, path: str, unknown: list, absent: list) -> None:
+def wrong_shapes(document: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Every value of the wrong kind, as `(where, wanted, found)`.
+
+    The keys were checked and the types were not, so a document with the
+    right word and the wrong shape got the loader's exception verbatim:
+    `AttributeError: 'str' object has no attribute 'get'` for a `machines`
+    written as a string. That is a sentence about our code, and it misleads
+    besides -- `.get` implies a mapping, so the reader's next guess is that
+    `machines` is keyed by name, which it is not.
+
+    Leaf lists are still unchecked: a scalar written where a list of names
+    belongs is a shape the vocabulary cannot tell from a list of objects.
+    """
+    found: list[tuple[str, str, str]] = []
+    _walk(document, "", [], [], found)
+    return found
+
+
+def _shape(value: Any) -> str:
+    """What the document has here, in words a reader of JSON recognises."""
+    return {dict: "an object", list: "a list", str: "a string",
+            bool: "a true/false", type(None): "null"}.get(
+                type(value), "a number" if isinstance(value, (int, float))
+                else type(value).__name__)
+
+
+def _walk(value: Any, path: str, unknown: list, absent: list,
+          wrong: list) -> None:
     known = SCHEMA.get(path)
     if known is None or not isinstance(value, dict):
         return
@@ -189,8 +216,19 @@ def _walk(value: Any, path: str, unknown: list, absent: list) -> None:
             continue
         child = value[key]
         here = f"{path}.{key}" if path else key
-        if isinstance(child, list):
+        # The vocabulary already says the shape: a path is a list exactly
+        # when the vocabulary has an entry for its items, and an object
+        # exactly when it has one for the path itself. Deriving it means
+        # there is no second table to drift -- the register that keeps
+        # SCHEMA in step with the loaders keeps this in step too.
+        if f"{here}[]" in SCHEMA:
+            if not isinstance(child, list):
+                wrong.append((here, "a list", _shape(child)))
+                continue
             for item in child:
-                _walk(item, f"{here}[]", unknown, absent)
-        else:
-            _walk(child, here, unknown, absent)
+                _walk(item, f"{here}[]", unknown, absent, wrong)
+        elif here in SCHEMA:
+            if not isinstance(child, dict):
+                wrong.append((here, "an object", _shape(child)))
+                continue
+            _walk(child, here, unknown, absent, wrong)

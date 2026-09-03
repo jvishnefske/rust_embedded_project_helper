@@ -236,10 +236,18 @@ def run_checks(trace, checks: list[Check]) -> list[CheckResult]:
 
 def _run_one(trace, check: Check) -> CheckResult:
     if check.signal not in trace.series:
+        # A missing `state:` signal is almost never a typo: it is a machine
+        # that did not run, because the scenario fired no event it handles.
+        # Reported as a spelling problem it sends the reader to the check,
+        # which is the one place the fault is not.
+        cause = ("" if not check.signal.startswith("state:")
+                 else " -- a `state:` signal exists only once a scenario fires "
+                      "an event the machine handles, so this usually means the "
+                      "machine never stepped rather than that the name is wrong")
         return CheckResult(
             check.id, False, verifies=check.verifies, signal=check.signal,
             message=f"no signal named {check.signal!r} in the trace; there is "
-                    f"{', '.join(sorted(trace.series))}")
+                    f"{', '.join(sorted(trace.series))}{cause}")
     names = namespace(trace.series)
     try:
         node = parse(check.expect)

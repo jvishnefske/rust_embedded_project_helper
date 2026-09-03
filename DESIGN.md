@@ -269,6 +269,46 @@ rule is not "be careful"; it is that the test drives the DOM.
 build for any field that is neither. A capability nobody can reach is not a
 capability, and the register is what stops that being discovered by eye.
 
+**A model that will not RUN says so, not only one that will not load.** A
+two-state machine that no scenario fires validated silently: no error, no
+warning, and the failure surfaced later at `check` as *"no signal named
+'state:alarm' in the trace"* -- which reads like a misspelling in the check,
+the one place the fault is not. An evaluator shipped exactly that model and
+came away believing a device timer drove it, having never been contradicted.
+Every other dead structure here is reported (terminal states, unreachable
+states, unread inputs, guardless rows, unbounded checks); the one that makes
+the machine not exist at runtime was the exception. The rule: if a document
+describes behaviour that nothing in it will ever cause to happen, say so at
+`validate`, where a reader is looking for what is wrong.
+
+With the corollary, learned by getting it wrong within the same hour: a
+scenario is not the only thing that fires a machine. The worked example's is
+driven by arriving messages on a device input and exercised by `verify`; its
+scenarios test only the graph. The first draft warned about it, which would
+have been precisely the failure the next rule is about.
+
+**A warning must be true of the command the reader just ran.**
+`inputs-never-handed-over` said graph outputs "stay at zero" for a machine
+with no device binding. In the firmware, yes. In `check` -- the command they
+had just run -- they demonstrably do not, which is how a device-free model
+passes checks about its own supervisor. Believing it cost an evaluator six
+commands writing `device`, `compute`, `timers` and `channels`, none of which
+`check` reads. A warning that is true of a different half of the tool than
+the one in front of the reader is a false warning, and it does more damage
+than silence because it is acted on.
+
+**The vocabulary knows the shape, so nothing hand-writes it.** Wrong keys
+produced a sentence naming the right ones; wrong *types* produced the
+loader's exception. `AttributeError: 'str' object has no attribute 'get'`
+for `"machines": "BOGUS"` is a sentence about our code, and it misleads --
+`.get` reads as "so it wants a mapping", so the next guess is `machines`
+keyed by name, which is also wrong. The fix adds no second table: a path is
+a list exactly when `SCHEMA` has an entry for its items, and an object
+exactly when it has one for the path itself, so the register that keeps the
+key vocabulary in step with the loaders keeps the shapes in step too. Leaf
+lists remain unchecked -- a scalar where a list of names belongs is a shape
+the vocabulary cannot distinguish.
+
 **A document that cannot be loaded is still returned.** The loaders read
 required keys with `raw[...]`, and for two years a missing one raised where it
 stood — no path, no expectation, nothing a first-time author could act on.

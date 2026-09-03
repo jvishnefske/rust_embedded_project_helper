@@ -683,6 +683,23 @@ The stock kinds are Constant, Gain, Integrator, Product, Saturate, Sub, Sum,
 UnitDelay and ZeroOrderHold. Sum and Sub take `a` and `b`; the rest take `u`;
 all of them emit `y`. Name one wrong and the error lists them.
 
+A supervisor goes in `machines`, and three things about it are worth knowing
+before you write one, because nothing else will tell you:
+
+  * a machine steps only when a scenario fires an event it handles. Give the
+    scenario an `"event": "sample"` and the transitions the same name. Without
+    it the machine is inert and every state stays as it started;
+  * its states become signals called `state:quiet`, `state:alarm`, and that is
+    how a check watches one: `"signal": "state:alarm"`;
+  * it reads this graph by naming one of the graph's OUTPUTS in its `inputs`,
+    and the guards then use that name as a plain variable.
+
+Beyond that, the errors are the reference. Put a key the document does not
+have anywhere in it and `validate` prints every key that position accepts;
+name a signal wrong in a check and it prints every signal the model has, the
+`state:` ones included. Guessing and reading the complaint is a faster way
+through this schema than any document would be.
+
 Then:
 
   mbsys validate model.json     what is wrong with it, if anything

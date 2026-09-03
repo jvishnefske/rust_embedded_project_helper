@@ -2487,3 +2487,111 @@ them now.
   machine (ten minutes of stall, and the single loudest complaint); and a
   generated crate with no README, no `rust-toolchain.toml` and no flash
   command, so the last mile to a board is still folklore.
+
+---
+
+## Iteration 44 — a model that will not run says so
+
+**The change.** A machine no scenario fires is now reported; a warning that
+was false of `check` no longer fires there; and a wrong type is diagnosed
+like a wrong key instead of as a Python exception.
+
+**First, the thing the subagent falsified: my plan.** I had a supervisor
+starter written and staged — `mbsys new --supervisor`, a second template
+carrying a machine — on the theory that the schema cliff from iteration 43's
+report was still the wall. It is not. The same task, on HEAD, took **146
+seconds and fourteen commands**, without opening the README, the examples, or
+the source. Iterations 42 and 43 closed it: `unknown-key` prints every key a
+position accepts, and `unknown-signal` prints every signal the model has —
+including the synthesised `state:alarm`, which is precisely the thing the
+previous evaluator spent ten minutes failing to guess. The starter would have
+been a solution to a solved problem, and I would not have known.
+
+Their words, unprompted: *that is a genuinely excellent property and it is
+why this took 14 commands instead of 90 minutes of README grep. It is also,
+as far as I can tell, undocumented — I found it by accident on my first
+probe.* So the cheapest thing this iteration does is say it out loud, in
+`new`'s tour and in the README: **the errors are the reference.** There is no
+schema document and there does not need to be one, but nobody can use a
+property they were never told about.
+
+**What they found instead is worse than the cliff.** They finished with a
+green model whose supervisor never ran, and believed a device timer drove it.
+`validate` reported `0 error(s), 0 warning(s)` on a fully-formed two-state
+machine that no scenario would ever tick. They only discovered it because
+they ablated their own document rather than stopping at green — deleting
+things one at a time to see what actually mattered. Almost nobody does that.
+
+The failure did surface, eventually, at `check`:
+
+```
+no signal named 'state:alarm' in the trace; there is acc, err, filtered, ...
+```
+
+which reads as a misspelling in the check — the one place the fault is not.
+Every other dead structure in this tool is reported: terminal states,
+unreachable states, unread inputs, guardless rows, and as of last iteration
+unbounded checks. The one that makes the machine not exist at runtime was the
+exception. It is reported now, naming the events the machine does handle,
+and the `check` message points at the cause.
+
+**And I made the same mistake I was fixing, in the same hour.** The first
+draft warned whenever no scenario fired a machine — and the flagship example
+promptly failed eight tests, because *its* machine is driven by arriving
+messages on a device input and exercised by `verify` against the firmware,
+with scenarios that test only the block graph. "No scenario fires it" is true
+of that document and is not a defect in it. That is the identical error to
+`inputs-never-handed-over`: a sentence true of one half of the tool, written
+as though true everywhere — and I wrote it while writing the paragraph
+criticising it. It is two findings now: `checked-machine-never-driven` when a
+check watches a state that cannot appear, which is certain, and
+`machine-never-driven` when nothing anywhere fires it. A test pins the
+example-system case so the false positive cannot come back.
+
+**A warning has to be true of the command the reader just ran.**
+`inputs-never-handed-over` told them graph outputs "stay at zero" without a
+device `compute` binding. True of the firmware. False of `check`, which is
+what they had just run — a model with no device at all passes checks about
+its own supervisor, because the simulator hands the values over. They
+believed it and spent six commands writing `device`, `compute`, `timers` and
+`channels`, none of which `check` reads, to silence a warning about firmware
+they had not asked for yet. This is the fifth iteration in a row where the
+decisive finding came from a subagent *operating* the tool, and the second
+where the defect was a sentence that was true somewhere else.
+
+**A wrong type was the last place a Python exception reached the user.**
+Three of their fourteen commands produced one, and the first —
+`AttributeError: 'str' object has no attribute 'get'` for `"machines":
+"BOGUS"` — actively misled them: `.get` reads as "so it wants a mapping", so
+they wrote `machines` keyed by name, which is also wrong. Wrong *keys* had
+had beautiful diagnostics since iteration 42; wrong *types* had none. The
+repair adds no second table, which is the part I care about: a path is a list
+exactly when the vocabulary has an entry for its items, so the register that
+keeps the key vocabulary in step with the loaders keeps the shapes in step
+too.
+
+**What I want falsified by a real user.**
+- Whether "the errors are the reference" is a defensible design or a rhetorical
+  dodge. It worked twice now, on people with a terminal and time to probe. A
+  team evaluating tools in a procurement process wants a schema document, and
+  telling them to guess is not an answer they can put in a comparison matrix.
+- Both undriven-machine findings are WARNINGs, so neither blocks generation.
+  A machine driven only by a device input and never simulated is legitimate —
+  the worked example is exactly that — but it is also the mistaken belief the
+  evaluator ended up with. The legitimate case and the misconception have the
+  same shape in the document, and the only thing separating them is whether a
+  check watches a state. I think that is the right discriminator; I would like
+  to see it wrong.
+- Leaf lists are still unchecked. A scalar written where a list of names
+  belongs still corrupts silently — `tuple("north")` becomes five
+  one-character entries — because the vocabulary cannot tell a list of names
+  from a list of objects. The evaluator hit the adjacent case
+  (`machines[].inputs` as a list of objects) and got `TypeError: cannot use
+  'dict' as a set element`, which they only decoded because they read Python.
+- `device.compute.inputs` values are unvalidated: `{"reading": "zzz"}`, naming
+  nothing in the document, passes `validate` and `check` clean. The key side
+  is checked and the value side is not. Found by the same session, not fixed
+  here.
+- Still untouched, and now the oldest item on the list: the generated crate
+  ships no README, no `rust-toolchain.toml` and no flash command, so the last
+  mile to a board is folklore.

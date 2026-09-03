@@ -64,6 +64,7 @@ from model_based.codegen_channels import generate_channels_rs
 from model_based.codegen_expr import generate_equations_rs
 from model_based.schema import missing_keys as find_missing_keys
 from model_based.schema import unknown_keys as find_unknown_keys
+from model_based.schema import wrong_shapes as find_wrong_shapes
 from model_based.codegen_hal import DEPENDENCIES as HAL_DEPENDENCIES
 from model_based.codegen_hal import generate_hal_rs
 from model_based.codegen_sm import generate_machine_rs
@@ -144,6 +145,10 @@ class SystemDocument:
     #: raises where it stands, so they are looked for before anything is
     #: built.
     missing_keys: list[tuple[str, str, list[str]]] = field(default_factory=list)
+    #: Values of the right name and the wrong kind, as `(where, wanted,
+    #: found)`. Checked before anything is built, because the loader's own
+    #: complaint about one is an exception about our code.
+    wrong_shapes: list[tuple[str, str, str]] = field(default_factory=list)
     #: Why the document could not be built at all, if it could not. Held
     #: rather than raised: something has to be returned for the findings to
     #: hang off, and the editor must never fail to load what it saved.
@@ -203,19 +208,20 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
                                         f"{type(doc).__name__}")
     unknown = find_unknown_keys(doc)
     absent = find_missing_keys(doc)
+    misshapen = find_wrong_shapes(doc)
     try:
-        return _document_from_dict(doc, unknown, absent)
+        return _document_from_dict(doc, unknown, absent, misshapen)
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         # Reported, not raised. `absent` and `unknown` usually already say
         # what is wrong in the model's own vocabulary; this carries whatever
         # they did not catch, so nothing is ever a traceback.
         return SystemDocument(
             name=doc.get("name", "system") if isinstance(doc, dict) else "system",
-            unknown_keys=unknown, missing_keys=absent,
+            unknown_keys=unknown, missing_keys=absent, wrong_shapes=misshapen,
             unreadable=f"{type(error).__name__}: {error}")
 
 
-def _document_from_dict(doc, unknown, absent) -> SystemDocument:
+def _document_from_dict(doc, unknown, absent, misshapen) -> SystemDocument:
     kinds, malformed = _kinds_from_dict(doc)
     composites, bad_composite = _composites_from_dict(doc)
     blocks = doc.get("blocks")
@@ -259,6 +265,7 @@ def _document_from_dict(doc, unknown, absent) -> SystemDocument:
         composites=composites,
         unknown_keys=unknown,
         missing_keys=absent,
+        wrong_shapes=misshapen,
         **_expanded(graph, composites, bad_composite),
     )
 
@@ -540,15 +547,28 @@ def validate_document(
             "ERROR", "missing-key", f"{where}:{key}",
             f"{where} needs {key!r} and does not have one, so nothing can be "
             f"built from it. {where} takes {', '.join(expected)}"))
+    for where, wanted, found in document.wrong_shapes:
+        findings.append(Finding(
+            "ERROR", "wrong-shape", where,
+            f"{where} is {wanted} and this document has {found} there, so "
+            f"nothing can be built from it"))
     if document.unreadable:
-        # Kept even when a missing-key finding above already explains it: what
-        # this adds is that loading STOPPED, so nothing further down the
-        # document has been examined and a clean run of the other rules is
-        # not evidence of anything.
+        # Kept even when a finding above already explains it: what this adds
+        # is that loading STOPPED, so nothing further down the document has
+        # been examined and a clean run of the other rules is not evidence of
+        # anything. But the exception TEXT is dropped once something else has
+        # named the cause in the model's own words -- `AttributeError: 'str'
+        # object has no attribute 'get'` beside "machines is a list and this
+        # document has a string there" is not a second opinion, it is the
+        # first one in a language about our code, and it misleads: `.get`
+        # reads as "so it should have been a mapping", which sent an
+        # evaluator off to write `machines` keyed by name.
+        explained = bool(document.wrong_shapes or document.missing_keys)
         findings.append(Finding(
             "ERROR", "unreadable-document", "the document",
-            f"loading stopped here, so nothing after it was checked and the "
-            f"other findings are not the whole story ({document.unreadable})"))
+            "loading stopped here, so nothing after it was checked and the "
+            "other findings are not the whole story"
+            + ("" if explained else f" ({document.unreadable})")))
     for where, key, expected in document.unknown_keys:
         # An ERROR, not a warning: the key is in the file and nothing reads
         # it, so whatever it was meant to say the model does not say. And
@@ -640,14 +660,73 @@ def validate_document(
                     + (f"; there is {', '.join(sorted(graph_outputs))}"
                        if graph_outputs else " (the document has no block graph)"),
                 ))
-        if machine.inputs and (document.device is None
-                               or document.device.compute is None):
+        # Only when a device exists. A document with a graph, a machine and
+        # no device is the ordinary state of a model being simulated, and it
+        # runs correctly: the values are handed over by the simulator, not by
+        # a binding. Saying "they stay at zero" there was simply false, and it
+        # sent an evaluator six commands deep into `device`, `compute`,
+        # `timers` and `channels` -- none of which `check` uses -- to silence
+        # a warning about firmware they had not asked for yet.
+        if machine.inputs and document.device is not None \
+                and document.device.compute is None:
             findings.append(Finding(
                 "WARNING", "inputs-never-handed-over", f"machine/{machine.name}",
-                "the machine reads graph outputs, but nothing on the device "
-                "runs the graph, so they stay at zero. Give the device a "
-                "`compute` binding.",
+                "the machine reads graph outputs and this document binds a "
+                "device, but nothing on the device runs the graph, so in the "
+                "FIRMWARE those inputs stay at zero -- `check` is unaffected, "
+                "which is what makes this easy to miss. Give the device a "
+                "`compute` binding saying which event runs the graph.",
             ))
+
+    # A machine nothing fires is a machine that does not run, and until now
+    # the document said nothing. The failure surfaced instead at `check`, as
+    # "no signal named 'state:alarm' in the trace" -- which reads like a typo
+    # in the check rather than a supervisor that never stepped. An evaluator
+    # who did not ablate their own model came away believing a device timer
+    # drove it.
+    #
+    # But a scenario is not the only thing that can fire one. The worked
+    # example's machine is driven by arriving messages on a device input and
+    # exercised by `verify` against the firmware, and its scenarios test only
+    # the graph -- so "no scenario fires it" is not by itself a defect. The
+    # first draft of this rule warned about it, which would have been the
+    # very mistake the `inputs-never-handed-over` repair above is about: a
+    # sentence true of one half of the tool, said as though true everywhere.
+    if document.machines:
+        fired = {s.event for s in document.scenarios if s.event}
+        on_device = set()
+        if document.device is not None:
+            on_device = ({i.event for i in document.device.inputs}
+                         | {t.event for t in document.device.timers})
+        watched = {c.signal for c in document.checks
+                   if c.signal.startswith("state:")}
+        for machine in document.machines:
+            handled = {t.event for t in machine.transitions if t.event}
+            if not handled or (handled & fired):
+                continue
+            mine = {f"state:{name}" for name in machine.state_names()} & watched
+            if mine:
+                # This one is certain: the check cannot pass, and it will
+                # fail as though the signal were misspelled.
+                findings.append(Finding(
+                    "WARNING", "checked-machine-never-driven",
+                    f"machine/{machine.name}",
+                    f"{', '.join(sorted(mine))} "
+                    f"{'is' if len(mine) == 1 else 'are'} watched by a check, "
+                    f"but no scenario fires an event this machine handles, so "
+                    f"it never steps in a run and that signal is never in the "
+                    f"trace. The check fails for a reason that looks like a "
+                    f"typo. It handles {', '.join(sorted(handled))}; give a "
+                    f"scenario an `event` naming one of them.",
+                ))
+            elif not (handled & on_device):
+                findings.append(Finding(
+                    "WARNING", "machine-never-driven", f"machine/{machine.name}",
+                    f"nothing in this document fires an event this machine "
+                    f"handles -- no scenario, no device input, no timer -- so "
+                    f"it can never step and every `state:` signal stays as it "
+                    f"started. It handles {', '.join(sorted(handled))}.",
+                ))
 
     # Two numbers that must agree and nothing compared them. A graph whose
     # blocks run at 100 Hz, invoked by a timer at 20, is a model that
