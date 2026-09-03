@@ -2224,7 +2224,10 @@ function renderBlocks() {
       ),
       h("div", { id: "diagram" }, renderDiagram(graph)),
       h("p", { class: "hint" },
-        "Left to right is the order the code runs in, and the number in a block " +
+        "The number in a block is the line of `step` it occupies, and columns " +
+        "follow the chain that feeds it \u2014 the same order, until a loop " +
+        "closes: a block that holds state breaks the cycle and can sit right " +
+        "of one that runs after it. " +
         "is the line it occupies. A dashed wire feeds a block that holds state: " +
         "the value on it is a tick old. What a block that holds state returns " +
         "is always last tick's value, and what it is given is stored for the " +

@@ -525,6 +525,21 @@ class MachineRun:
         #: express, matching the generated table, which only reads them.
         self.inputs = {name: 0.0 for name in machine.inputs}
         self.dispatched = 0
+        self.start()
+
+    def start(self) -> None:
+        """Runs the initial state's entry actions.
+
+        A machine enters its initial state on the way up, and entering a state
+        is what runs its `on_entry` -- the generated table has said so since it
+        was written, in a `start` nothing called. So the setup of the initial
+        state never happened, in the interpreter or on the part, and the two
+        being wrong the same way is exactly what frame comparison cannot see.
+        """
+        initial = next(
+            (s for s in self.machine.states if s.name == self.state), None)
+        if initial is not None:
+            self._run(initial.on_entry)
 
     @property
     def scope(self) -> dict[str, float]:

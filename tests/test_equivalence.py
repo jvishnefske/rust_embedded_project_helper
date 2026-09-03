@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from model_based.equivalence import (
@@ -30,6 +31,10 @@ from model_based.equivalence import (
 from model_based.project import document_from_dict
 
 MESH = Path(__file__).resolve().parents[1] / "src" / "model_based" / "example-mesh.json"
+#: The worked example: a block graph, a machine and a device binding, which
+#: is what a host simulator is built from.
+EXAMPLE = (Path(__file__).resolve().parents[1] / "src" / "model_based"
+           / "example-system.json")
 CARGO = os.environ.get("CARGO") or shutil.which("cargo")
 #: The slow realisations run only when asked for: a board, a cluster and a
 #: browser between them take minutes, and this suite runs on machines with none.
@@ -164,3 +169,75 @@ class TestEverySubstrate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTheHostDoesNotNeedTheChipToolchain(unittest.TestCase):
+    """The first ninety seconds of somebody's evaluation.
+
+    `mbsys demo` leads with the comparison across realisations -- the one
+    thing the README says nobody else does. `observe_host` runs the HOST
+    simulator, a native binary that builds in about three seconds on stock
+    rustup, and it used to skip when the CHIP IMAGE was missing. Those are two
+    different binaries and the host one needs nothing from the other.
+
+    The effect: anybody without the target's toolchain -- for an Xtensa part,
+    anybody who has not run `espup install`, which is the median evaluator --
+    watched it build for half a minute and then print NOT COMPARED. The claim
+    the project leads with failed on first contact, and the skip text did not
+    even name the missing toolchain.
+
+    This machine has the toolchain, so the bug is invisible here. The test
+    takes it away.
+    """
+
+    def setUp(self):
+        self.document = document_from_dict(
+            json.loads(EXAMPLE.read_text(encoding="utf-8")))
+
+    def test_the_host_answers_when_the_chip_image_did_not_build(self):
+        from model_based import equivalence, verify
+
+        real = verify.build_pipeline
+        calls = []
+
+        def no_chip_toolchain(document, binding=None, *, build=True):
+            report, _image, steps = real(document, binding, build=build)
+            calls.append(True)
+            # What a machine without the cross-toolchain produces: sources and
+            # a host binary, and no image.
+            return report, None, steps
+
+        with unittest.mock.patch.object(verify, "build_pipeline",
+                                        no_chip_toolchain):
+            seen = equivalence.observe_host(self.document)
+
+        self.assertTrue(calls, "the pipeline was not exercised")
+        self.assertEqual("", seen.skipped,
+                         "the host substrate still depends on the chip image")
+        self.assertEqual("", seen.error, seen.error)
+        self.assertTrue(seen.frames, "it answered with nothing")
+
+    def test_it_says_what_to_do_when_the_host_binary_is_missing(self):
+        """The remaining skip has to name something actionable.
+
+        "the firmware did not build" named the wrong binary and offered
+        nothing to do about it.
+        """
+        from model_based import equivalence, verify
+
+        # A parameter nothing has ever compiled, so its build root is empty.
+        raw = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+        raw["blocks"]["blocks"][1]["params"]["k"] = 2.43219
+        never_built = document_from_dict(raw)
+
+        real = verify.build_pipeline
+
+        def without_compiling(document, binding=None, *, build=True):
+            return real(document, binding, build=False)
+
+        with unittest.mock.patch.object(verify, "build_pipeline",
+                                        without_compiling):
+            seen = equivalence.observe_host(never_built)
+
+        self.assertIn("host simulator", seen.skipped, seen.skipped or seen.error)
+        self.assertIn("cargo build", seen.skipped)

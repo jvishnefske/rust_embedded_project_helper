@@ -31,9 +31,13 @@ import time
 import unittest
 from pathlib import Path
 
-from fastapi.testclient import TestClient
+try:
+    from fastapi.testclient import TestClient
 
-from model_based.service import app as service_app
+    from model_based.service import app as service_app
+except Exception:  # pragma: no cover - exercised only on a bare interpreter
+    TestClient = None
+    service_app = None
 
 from model_based.codegen import tunable_setter
 from model_based.device import DeviceError, DeviceRun
@@ -231,6 +235,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@unittest.skipIf(TestClient is None, "fastapi not installed")
 class TestDecodingAStream(unittest.TestCase):
     """What `/device/live` does with bytes that are not whole frames.
 
@@ -293,6 +298,7 @@ CARGO = os.environ.get("CARGO") or shutil.which("cargo")
 
 
 @unittest.skipIf(CARGO is None, "cargo not on PATH")
+@unittest.skipIf(TestClient is None, "fastapi not installed")
 class TestARunningNodeEndToEnd(unittest.TestCase):
     """The whole point, against the virtual device.
 

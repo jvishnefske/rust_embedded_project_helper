@@ -415,3 +415,59 @@ fn print_trace() {{
         self.assertEqual(trace.series["sat"][0], 0.0)
         self.assertGreater(max(trace.series["integ"]), 0.0,
                            "the integrator never moved; this proves nothing")
+
+
+class TestTheEscapeHatchIsBackedByTheCompiler(unittest.TestCase):
+    """A raw-Rust block body, and what happens when it is wrong.
+
+    A kind's arithmetic is normally an expression, which this project can
+    parse and therefore predict. `step_body` is the escape hatch for
+    arithmetic the expression language cannot say -- and it is a Rust string
+    that nothing in Python type-checks.
+
+    The claim the README makes about that is that the compile step is the
+    oracle: a malformed body fails with a real rustc diagnostic attached to
+    the model that caused it, rather than at run time or not at all. Until
+    now the README named this test and the test did not exist.
+    """
+
+    def broken(self):
+        from model_based.blocks import BlockKind, Port
+
+        kind = BlockKind(
+            name="Bodged",
+            inputs=(Port("u"),),
+            outputs=(Port("y"),),
+            # Valid Rust syntax naming something that is not in scope, which
+            # is the ordinary way a hand-written body goes wrong.
+            step_body="u * not_a_parameter",
+        )
+        graph = BlockGraph(
+            name="bodged", inputs=["u"], outputs=["y"],
+            blocks=[BlockInstance("b", "Bodged", {}, None)],
+            connections=[
+                Connection(Endpoint(None, "u"), Endpoint("b", "u")),
+                Connection(Endpoint("b", "y"), Endpoint(None, "y")),
+            ])
+        return graph, catalogue({"Bodged": kind})
+
+    def test_a_bad_body_is_generated_without_complaint(self):
+        """The premise: Python cannot see the problem, by design."""
+        graph, kinds = self.broken()
+        self.assertIn("not_a_parameter", generate_lib_rs(graph, kinds))
+
+    @unittest.skipIf(CARGO is None, "cargo not on PATH")
+    def test_and_the_compiler_names_it(self):
+        graph, kinds = self.broken()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_project(graph, kinds, tmp)
+            proc = subprocess.run(
+                [CARGO, "build", "--release", "--offline",
+                 "--manifest-path", str(root / "Cargo.toml")],
+                capture_output=True, text=True, timeout=300,
+            )
+        self.assertNotEqual(0, proc.returncode, "a bodged body compiled")
+        self.assertIn("E0425", proc.stderr, proc.stderr[-2000:])
+        # And it names the thing the model got wrong, not a generated
+        # intermediate, which is what makes the diagnostic worth surfacing.
+        self.assertIn("not_a_parameter", proc.stderr)

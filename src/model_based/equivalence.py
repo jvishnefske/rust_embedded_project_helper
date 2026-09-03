@@ -137,12 +137,12 @@ def observe_host(document: SystemDocument) -> Observation:
         if CARGO is None:
             raise _Skip("cargo is not on PATH")
         assert document.device is not None
-        report, image, steps = build_pipeline(document)
-        if image is None:
-            raise _Skip("the firmware did not build")
+        _report, _image, steps = build_pipeline(document)
         simulator = artifact(build_root(document, document.device), "sim")
         if not simulator.exists():
-            raise _Skip("the host simulator was not built")
+            raise _Skip(
+                "the host simulator was not built; run `cargo build` in the "
+                "generated crate to see why")
         stream = b"".join(step.frame for step in steps)
         proc = subprocess.run([str(simulator)], input=stream,
                               capture_output=True, timeout=120)

@@ -410,6 +410,26 @@ class BlockRun:
                 ))
             self.state[block_id] = fields
         self.held: dict[str, float] = {b: 0.0 for b in self.order}
+        #: Every block body, parsed once.
+        #:
+        #: `simulate` already makes this argument for the stimulus -- "a
+        #: thousand steps of a five-input model is five thousand parses, and
+        #: the stimulus does not change between them" -- and the block bodies
+        #: are the larger instance of exactly that: one per block per phase per
+        #: step. On a seventy-block model over four hundred steps it was
+        #: thirty-three thousand parses and about two thirds of the run.
+        self.programs: dict[str, expr.Node] = {}
+        for block_id in self.order:
+            for source in self.kinds[block_id].expressions():
+                if source not in self.programs:
+                    self.programs[source] = expr.parse(source)
+
+    def _program(self, source: str) -> "expr.Node":
+        """One block body, parsed. Kinds a document defines land here too."""
+        program = self.programs.get(source)
+        if program is None:
+            program = self.programs[source] = expr.parse(source)
+        return program
 
     def _env(self, block_id: str, inputs: dict[str, float]) -> dict[str, float]:
         return {
@@ -438,8 +458,9 @@ class BlockRun:
             kind = self.kinds[block_id]
             if not kind.stateful:
                 continue
-            value = expr.evaluate_source(
-                kind.output_expr, self._env(block_id, {}), precision="single")
+            value = expr.evaluate(
+                self._program(kind.output_expr), self._env(block_id, {}),
+                precision="single")
             signals[str(Endpoint(block_id, kind.outputs[0].name))] = float(value)
 
         for block_id in self.order:
@@ -451,8 +472,9 @@ class BlockRun:
                 signals[str(port)] = self.held[block_id]
                 continue
             inputs = {p.name: read(block_id, p.name) for p in kind.inputs}
-            value = float(expr.evaluate_source(
-                kind.step_expr, self._env(block_id, inputs), precision="single"))
+            value = float(expr.evaluate(
+                self._program(kind.step_expr), self._env(block_id, inputs),
+                precision="single"))
             self.held[block_id] = value
             signals[str(port)] = value
 
@@ -465,8 +487,8 @@ class BlockRun:
             inputs = {p.name: read(block_id, p.name) for p in kind.inputs}
             environment = self._env(block_id, inputs)
             updated = {
-                field: float(expr.evaluate_source(
-                    source, environment, precision="single"))
+                field: float(expr.evaluate(
+                    self._program(source), environment, precision="single"))
                 for field, source in kind.updates
             }
             self.state[block_id].update(updated)

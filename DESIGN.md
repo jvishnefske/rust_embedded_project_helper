@@ -20,11 +20,14 @@ its peers in that column. Nothing about layout appears in the document.
 This is load-bearing in three separate ways, and each is a thing the project
 claims out loud:
 
-- **The diagram is a picture of execution order.** Left to right *is* the
-  schedule. The ordinal in the corner of a block is the line of the generated
-  `step` it occupies. That only works because position is derived from the
-  same `schedule()` call the generator makes. A hand-placed block would make
-  the picture a drawing of somebody's preference instead.
+- **The diagram is a picture of execution order.** The ordinal in the corner
+  of a block is the line of the generated `step` it occupies, from the same
+  `step_order()` call the generator makes. A block's *column* is how far down
+  the chain that feeds it it sits, which is the same thing on an acyclic
+  graph and is not on a feedback one: a stateful block breaks the cycle, so it
+  can sit right of a block that runs after it. Read the ordinals, not the
+  left-to-right order — and a hand-placed block would make even the ordinals
+  a drawing of somebody's preference instead.
 - **A model diff shows what changed, not what moved.** The pitch is that a
   model is text a team reviews. Coordinates in the document mean a diff full
   of coordinates, and a reviewer who learns to skim them learns to skim the

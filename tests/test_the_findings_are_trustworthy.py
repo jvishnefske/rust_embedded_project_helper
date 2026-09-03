@@ -50,6 +50,59 @@ class TestTheShippedModelsAreClean(unittest.TestCase):
                               for f in findings))
 
 
+class TestTheInitialStateIsEntered(unittest.TestCase):
+    """A machine enters its initial state on the way up.
+
+    Entering a state runs its `on_entry`. The generated table has said so
+    since it was written -- in a `start()` with a doc comment telling the
+    caller to call it once before the first event -- and no caller ever did,
+    in the firmware or the simulator. The Python oracle had no `start` at all.
+
+    So the setup of the initial state never happened, anywhere. And the two
+    halves were wrong the SAME way, which is exactly what comparing frames
+    cannot see: `mbsys verify` compared a device against an oracle that had
+    made the identical omission, and they agreed.
+
+    The worked example hides it -- its initial state has no entry actions --
+    which is why nothing caught this for thirty-nine iterations.
+    """
+
+    def machine(self):
+        raw = json.loads((ROOT / "src/model_based/example-system.json")
+                         .read_text(encoding="utf-8"))
+        machine = raw["machines"][0]
+        entry = next(s for s in machine["states"] if s["name"] == machine["initial"])
+        entry["on_entry"] = ["pos = 0.25"]
+        return document_from_dict(raw)
+
+    def test_the_oracle_runs_them(self):
+        from model_based.device import MachineRun
+
+        run = MachineRun(self.machine().machines[0])
+        self.assertEqual("closed", run.state)
+        self.assertAlmostEqual(0.25, run.variables["pos"], places=6,
+                               msg="the initial state's setup never ran")
+
+    def test_the_generated_app_calls_start_before_its_loop(self):
+        """Every binary, not just one: they are three separate `main`s."""
+        from model_based.esp32 import firmware_sources
+
+        document = self.machine()
+        sources = firmware_sources(document, document.device)
+        self.assertIn("pub fn start(&mut self)", sources["src/app.rs"])
+        self.assertIn("self.machine.start();", sources["src/app.rs"])
+        for binary in ("src/bin/firmware.rs", "src/bin/sim.rs"):
+            with self.subTest(binary):
+                self.assertIn("app.start();", sources[binary])
+
+    def test_a_state_machine_still_generates_start(self):
+        """It was never missing -- only never called."""
+        from model_based.codegen_sm import generate_machine_rs
+
+        self.assertIn("pub fn start(&mut self)",
+                      generate_machine_rs(self.machine().machines[0]))
+
+
 class TestGuardsThatLeaveNothingOut(unittest.TestCase):
     """`no-default-row` asks "did you forget the else?".
 

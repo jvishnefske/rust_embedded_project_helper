@@ -13,7 +13,8 @@ pip install -e .
 mbsys demo
 ```
 
-Fifteen seconds, no arguments. It takes the worked example from a plain-text
+A second when the build cache is warm, half a minute the first time -- that
+first run is compiling an esp-hal project. No arguments. It takes the worked example from a plain-text
 model to `no_std` Rust, compiles it, runs it, and compares every frame it
 produces against the model's own interpreter — then tells you to change a guard
 and watch the one-line `git diff` move the generated code with it.
@@ -72,8 +73,8 @@ deriving it from the two documents missed `states[].parent` and
 PYTHONPATH=src python3 -m unittest discover -s tests -t tests
 ```
 
-246 tests, stdlib `unittest`, so the suite runs with nothing installed —
-about fifty skip on a bare interpreter and say why. `pytest` executes the same
+652 tests, stdlib `unittest`, so the suite runs with nothing installed — 132
+skip on a bare interpreter and say why. `pytest` executes the same
 files unchanged if you prefer it (`pip install -e '.[dev]'`).
 
 What each optional thing unlocks:
@@ -225,8 +226,9 @@ That cost used to be real: a block body was a Rust string Python could not
 type-check, so nothing could say in advance what a graph would compute. A
 block now states its arithmetic as an **expression in the model's own
 language**, and the same expression is rendered into Rust and evaluated by the
-interpreter — checked bit-for-bit on `f32` patterns across a graph with
-feedback, an integrator, saturation and two divided rates. Raw Rust bodies
+interpreter — checked bit-for-bit on `f32` patterns across a graph with an
+integrator, saturation and two divided rates. (A graph with feedback is
+compiled and run, but the bit-pattern comparison is over the acyclic one.) Raw Rust bodies
 remain as an escape hatch, and a graph that uses one refuses to be evaluated
 rather than guessing.
 
@@ -364,7 +366,7 @@ blocks:
   change.
 
 What held up: it validates, verifies 20/20 across three scenarios, generates
-381 lines of Rust and compiles in under a second, and the editor draws it in
+321 lines of Rust and compiles in under a second, and the editor draws it in
 0.4 s with the schedule order as the columns. What did not: the Blocks pane
 was **14.2 screens**, four thousand pixels of which was the connection table.
 The lists that grow without bound now fold — saying how much is inside them,
@@ -1537,10 +1539,39 @@ about is the HAL, and that is precisely the part the report refuses to claim.
 pulls in a HAL it cannot use, and `cargo build --bin firmware --target
 riscv32imc-unknown-none-elf` never sees the std binary.
 
-Only parts whose Rust target ships with rustup are offered — the RISC-V ESP32s
-(C3, C6, H2). The Xtensa parts need a forked LLVM through `espup`, which is a
-prerequisite to install rather than a detail to paper over, so they are absent
-rather than present and broken.
+Four parts are offered: the RISC-V ESP32s (C3, C6, H2), whose targets ship
+with rustup, and the Xtensa S3, which needs a forked LLVM through `espup`. The
+difference is not hidden — `GET /capabilities` reports per chip whether its
+toolchain is actually installed, and the generated crate carries a
+`rust-toolchain.toml` naming it. A part whose toolchain is missing is reported
+as missing rather than failing halfway through a build.
+
+The original ESP32 and the S2 are absent rather than present and broken.
+
+#### What comparing the two halves cannot catch
+
+`mbsys verify` compares a flashed part against the model's own interpreter,
+and `mbsys equivalence` compares every realisation against every other. Both
+are worth having and neither can find a **common-mode omission**: the oracle
+and the generator are derived from one document by one program, which is the
+property this project keeps celebrating, and it means a thing that is missing
+from both is missing from the comparison too.
+
+There is a worked example of exactly that, found by an outside reader rather
+than by the suite. A state machine enters its initial state on the way up, and
+entering a state runs its `on_entry`. The generated table carried a `start()`
+saying so, with a doc comment telling the caller to run it once before the
+first event — and no caller ever did, in the firmware or the simulator, and
+the Python oracle had no `start` at all. So the initial state's setup never
+happened anywhere, the two halves agreed perfectly about it, and every frame
+comparison passed. The worked example's initial state has no entry actions,
+which is why it survived thirty-nine iterations.
+
+Both halves now enter the initial state, and a test holds each of them to it
+separately. But the general point stands and is worth stating plainly: the
+comparison proves the halves agree, not that either is right. Only a
+requirement, written by somebody who knew what the system was supposed to do,
+asks the other question.
 
 ### The binding is written down, not inferred
 
@@ -2034,7 +2065,7 @@ of steps.
 
 ```sh
 mbsys validate examples/thermostat.json   # 0 errors, 0 warnings
-mbsys check    examples/thermostat.json   # 3/3 across 2 scenarios
+mbsys check    examples/thermostat.json   # 9/9 across 3 scenarios
 ```
 
 It exists because a tool that only works on the model it was developed against

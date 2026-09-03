@@ -520,6 +520,16 @@ impl App {{
         }}
     }}
 
+    /// Runs the initial state's entry actions.
+    ///
+    /// Separate from `new` because `new` is `const` and an entry action is
+    /// arbitrary code. Every binary calls it once before its loop; skipping
+    /// it leaves the machine in its initial state with none of that state's
+    /// setup having happened.
+    pub fn start(&mut self) {{
+        self.machine.start();
+    }}
+
     #[inline]
     pub fn state(&self) -> {module}::State {{
         self.machine.state()
@@ -693,6 +703,7 @@ fn main() -> ! {{
     let peripherals = esp_hal::init(esp_hal::Config::default());
 {setup}
     let mut app = App::new();
+    app.start();
 {clock_init}
     loop {{
 {read}{clock_tick}    }}
@@ -731,6 +742,7 @@ impl Sink for StdoutSink {{
 
 fn main() {{
     let mut app = App::new();
+    app.start();
     let mut byte = [0u8; 1];
     let mut input = std::io::stdin();
     while let Ok(1) = input.read(&mut byte) {{
@@ -803,6 +815,7 @@ fn main() {{
     }});
 
     let mut app = App::new();
+    app.start();
 {init}
     loop {{
         match rx.recv_timeout(Duration::from_millis(1)) {{
