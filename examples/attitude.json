@@ -1,7 +1,5 @@
 {
   "name": "attitude",
-  "equations": [],
-  "machines": [],
   "requirements": [
     {
       "id": "REQ-MOTOR-RANGE",

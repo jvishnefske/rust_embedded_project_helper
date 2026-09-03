@@ -4,11 +4,11 @@
     {
       "name": "disc_area",
       "expression": "pi * pow(r, 2)",
+      "doc": "area of the hatch aperture",
       "inputs": [
         "r"
       ],
-      "unit": "m^2",
-      "doc": "area of the hatch aperture"
+      "unit": "m^2"
     },
     {
       "name": "slew_ok",
@@ -18,8 +18,8 @@
     {
       "name": "wrap_angle",
       "expression": "atan2(sin(a), cos(a))",
-      "unit": "rad",
-      "doc": "folds any angle into (-pi, pi]"
+      "doc": "folds any angle into (-pi, pi]",
+      "unit": "rad"
     },
     {
       "name": "signed_sqrt",
@@ -72,6 +72,7 @@
       "variables": [
         {
           "name": "pos",
+          "initial": 0.0,
           "doc": "travel, 0 shut to 1 open"
         },
         {
@@ -198,7 +199,6 @@
         "publishes": [
           "hatch.command"
         ],
-        "subscribes": [],
         "doc": "commands the hatch; listens to nothing"
       },
       {
@@ -213,7 +213,6 @@
       },
       {
         "name": "observer",
-        "publishes": [],
         "subscribes": [
           "hatch.telemetry"
         ],
@@ -224,8 +223,8 @@
   "device": {
     "chip": "esp32s3",
     "machine": "hatch",
-    "interface": "usb-serial-jtag",
     "baud": 115200,
+    "interface": "usb-serial-jtag",
     "inputs": [
       {
         "channel": "hatch.command",

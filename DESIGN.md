@@ -269,6 +269,36 @@ rule is not "be careful"; it is that the test drives the DOM.
 build for any field that is neither. A capability nobody can reach is not a
 capability, and the register is what stops that being discovered by eye.
 
+**A document that cannot be loaded is still returned.** The loaders read
+required keys with `raw[...]`, and for two years a missing one raised where it
+stood — no path, no expectation, nothing a first-time author could act on.
+Worse, the raise happened before the key check ran, so the diagnosis that would
+have named the real problem was computed on the next line and never reached
+(iteration 42; the fourth instance of *designed, documented, unreachable*).
+
+The rule now: `document_from_dict` examines the keys first and never raises.
+A document it cannot build comes back as a shell carrying `unreadable`,
+`missing_keys` and `unknown_keys`, which `validate_document` turns into
+findings like every other problem. A traceback is the one output a model-based
+tool cannot ask a systems engineer to debug, because it is about our code
+rather than their model.
+
+**Rendering the model must not edit it.** The check row bound its optional
+`after` dropdown to `check.after || (check.after = {})`, so opening a document
+wrote a key into every check in it. Invisible for as long as nothing examined
+that key, and three errors per check the moment something did. A render
+function that mutates means looking at a file changes it — which the dirty
+indicator, whenever it is built, would have had no way to be right about.
+Bind optional sub-objects through an accessor that creates on write.
+
+**The starter is held to the tool's own gate.** `mbsys new` prints a document
+that validates clean and passes its own check, and a test runs the real CLI to
+prove it after every change. A starting point the tool itself rejects teaches
+the first lesson backwards. It is built from stock blocks rather than a
+document-defined kind, because the shape of a *connection* is what stops
+people, and it closes a loop through a `UnitDelay` because direct feedthrough
+is the idea here that a straight line cannot show.
+
 **A warning must be about something wrong.** `ERROR` means a claim in the
 model is false; `WARNING` means the model is coherent but incomplete. A fact
 about a design belongs in a view, not in the findings panel — see iteration 35,

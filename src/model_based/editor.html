@@ -586,6 +586,22 @@ function numberInput(object, key, options = {}) {
   });
 }
 
+// A check's `after` anchor is optional, so the document has no object to bind
+// the dropdown to until there is an anchor. Creating one during render would
+// write a key into the user's document just for looking at it -- which is a
+// mutation on a view, and a `{}` the loaders read as "no anchor" while the
+// key check reads as an anchor missing both its keys. Bind to an accessor
+// instead: choosing a signal creates the anchor, clearing it removes it.
+function anchorOf(check) {
+  return {
+    get signal() { return (check.after || {}).signal || ""; },
+    set signal(value) {
+      if (!value) delete check.after;
+      else check.after = { ...(check.after || {}), signal: value };
+    },
+  };
+}
+
 function selectInput(object, key, choices, options = {}) {
   return h("select", {
     onchange: (event) => {
@@ -2711,7 +2727,7 @@ function renderCheckEditor() {
               h("label", {}, h("span", { class: "muted" }, "to"),
                 numberInput(check, "end", { blank: null })),
               h("label", {}, h("span", { class: "muted" }, "after"),
-                selectInput(check.after || (check.after = {}), "signal",
+                selectInput(anchorOf(check), "signal",
                             optional(["", ...signals], (check.after || {}).signal),
                             { rerender: true })),
               (check.after && check.after.signal)

@@ -13,23 +13,18 @@
     {
       "name": "slew_ok",
       "expression": "fabs(target - current) < rate * dt",
-      "doc": "true while a commanded step stays inside the slew limit",
-      "inputs": [],
-      "unit": ""
+      "doc": "true while a commanded step stays inside the slew limit"
     },
     {
       "name": "wrap_angle",
       "expression": "atan2(sin(a), cos(a))",
       "doc": "folds any angle into (-pi, pi]",
-      "inputs": [],
       "unit": "rad"
     },
     {
       "name": "signed_sqrt",
       "expression": "x < 0 ? -sqrt(-x) : sqrt(x)",
-      "doc": "square root that keeps the sign; the conditional is spelled three ways",
-      "inputs": [],
-      "unit": ""
+      "doc": "square root that keeps the sign; the conditional is spelled three ways"
     },
     {
       "name": "at_limit",
@@ -37,8 +32,7 @@
       "doc": "the control law is hard against its saturation limit",
       "inputs": [
         "x"
-      ],
-      "unit": ""
+      ]
     }
   ],
   "machines": [
@@ -368,8 +362,7 @@
       {
         "channel": "hatch.command",
         "event": "cmd_close",
-        "when": "open < 0.5 && rate == 0",
-        "doc": ""
+        "when": "open < 0.5 && rate == 0"
       }
     ],
     "compute": {

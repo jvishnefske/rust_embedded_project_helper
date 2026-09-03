@@ -10,14 +10,20 @@ No third-party dependencies. Python >= 3.11.
 
 ```sh
 pip install -e .
-mbsys demo
+mbsys demo                    # the worked example, end to end
+mbsys new > model.json        # a small one that works, to start from
 ```
 
-A second when the build cache is warm, half a minute the first time -- that
-first run is compiling an esp-hal project. No arguments. It takes the worked example from a plain-text
-model to `no_std` Rust, compiles it, runs it, and compares every frame it
-produces against the model's own interpreter — then tells you to change a guard
-and watch the one-line `git diff` move the generated code with it.
+`demo` takes the worked example from a plain-text model to `no_std` Rust,
+compiles it, runs it, and compares every frame it produces against the model's
+own interpreter — then tells you to change a guard and watch the one-line `git
+diff` move the generated code with it. A second when the build cache is warm,
+half a minute the first time, because that first run is compiling an esp-hal
+project.
+
+`new` is for when you would rather write your own: a small model that already
+validates and passes its own check, with the explanation on stderr so the JSON
+can be piped.
 
 That is the whole pitch: **your model is text your team reviews, and the code
 generated from it is checked against the model rather than trusted.**
@@ -835,6 +841,61 @@ of what a pipeline needs:
 mbsys check doc.json                     # 0 if every requirement is met
 mbsys check doc.json --scenario step-up  # just one of them
 ```
+
+#### Starting your own
+
+`mbsys example` prints a finished system — equations, a state machine,
+channels, a device binding. That is what somebody is working *toward*, and as
+the only starting point it read as a list of things you must have. An outside
+evaluator with thirty minutes got the worked example running in seconds and
+then spent seven attempts building a three-block model of their own, getting
+there only by mining `mbsys example` for the shape of a connection.
+
+`mbsys new` is the other end of that road: the smallest document that is a
+whole model — a one-pole filter, a requirement about what it must do, a run to
+judge it under, and a check that does the judging. It validates clean and
+passes its own `check`, because a starter its own gate rejects would be worse
+than none.
+
+It prints to stdout like every sibling command, with the explanation on
+stderr, so `mbsys new > model.json` gives clean JSON and `mbsys new` alone
+still reads as an introduction. The stderr half carries the things a document
+cannot say: that `"block": null` means the port is the model's own rather than
+a block's, which of the nine stock kinds take `a`/`b` and which take `u`, and
+what to run next.
+
+The filter is built from stock blocks rather than a kind the document defines.
+That puts seven connections in front of the reader — the shape of a connection
+being the one thing that actually stops people — and the `UnitDelay` closing
+the loop is direct feedthrough, this project's signature idea, which cannot be
+shown in a straight line.
+
+Then the tour asks you to change the gain from `0.2` to `0.01`, which is the
+whole pitch in ten seconds: `check` fails naming the requirement and the range
+it reached, and `review` says which requirement regressed and which parameter
+did it.
+
+#### A document that will not load says why
+
+The loaders read required keys with `raw[...]`, so a document missing one
+raised where it stood: `KeyError: 'id'`, no path, no line, nothing about what
+was expected. And the raise happened *before* the key check ran — so a
+document whose real problem was a misspelled key got diagnosed as a missing
+one. Writing `from`/`to` for a transition produced `KeyError: 'state'` while
+the diagnosis naming both wrong keys sat in `schema.py`, computed on the next
+line, unreachable.
+
+The keys are examined first now, and a document that cannot be built is still
+returned — enough of one to carry the findings that say why:
+
+```
+ERROR: missing-key
+    blocks.blocks[] needs 'id' and does not have one, so nothing can be built
+    from it. blocks.blocks[] takes id, kind, params, rate_hz
+```
+
+The same document reports its misspellings too, so `from`/`to` now gets both
+halves: `state` is needed, and `from` is not a key.
 
 #### A key nothing reads is not silently dropped
 

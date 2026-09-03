@@ -849,7 +849,9 @@ def device_to_dict(binding: DeviceBinding) -> dict[str, Any]:
         "baud": binding.baud,
         "interface": binding.interface,
         "inputs": [
-            {"channel": i.channel, "event": i.event, "when": i.when, "doc": i.doc}
+            {"channel": i.channel, "event": i.event,
+             **({"when": i.when} if i.when else {}),
+             **({"doc": i.doc} if i.doc else {})}
             for i in binding.inputs
         ],
     }

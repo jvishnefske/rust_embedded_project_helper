@@ -24,7 +24,8 @@ DOCUMENTS = [ROOT / "src/model_based/example-system.json",
              ROOT / "examples/thermostat.json",
              ROOT / "examples/attitude.json",
              ROOT / "examples/attitude-composed.json",
-             ROOT / "examples/sensor-node.json"]
+             ROOT / "examples/sensor-node.json",
+             ROOT / "src/model_based/example-mesh.json"]
 
 
 def canonical(text: str) -> str:
@@ -67,6 +68,37 @@ class TestADefaultIsNotWrittenDown(unittest.TestCase):
         first = document_to_dict(self.document())
         second = document_to_dict(document_from_dict(first))
         self.assertEqual(first, second)
+
+    def test_no_key_is_written_with_an_empty_value(self):
+        """An empty value is a default spelled out, and worse than one.
+
+        `"unit": ""` on an equation, `"inputs": []` on one whose parameters
+        are its free variables, `"when": ""` on a rule that always fires --
+        each is a line of diff saying nothing, and each teaches a reader of
+        the shipped examples that the key is required. Those examples are the
+        closest thing the document schema has to documentation, which is why
+        this is stricter than taste: they are read to learn what a model must
+        contain, so anything in them is being claimed to be necessary.
+        """
+        def empties(value, path, found):
+            if isinstance(value, dict):
+                for key, inner in value.items():
+                    if inner == "" or inner == [] or inner == {}:
+                        found.append(f"{path}.{key} = {inner!r}")
+                    empties(inner, f"{path}.{key}", found)
+            elif isinstance(value, list):
+                for inner in value:
+                    empties(inner, f"{path}[]", found)
+
+        from model_based.system_cli import STARTER
+        subjects = [(p.name, json.loads(p.read_text())) for p in DOCUMENTS]
+        subjects.append(("mbsys new", dict(STARTER)))
+        for name, raw in subjects:
+            with self.subTest(name):
+                found: list[str] = []
+                empties(document_to_dict(document_from_dict(raw)), name, found)
+                self.assertEqual([], found,
+                                 "omit the key instead of writing it empty")
 
     def test_a_block_parameter_is_a_float_even_when_it_is_whole(self):
         """A browser has one number type and sends `0` for `0.0`. Without a

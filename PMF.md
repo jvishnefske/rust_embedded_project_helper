@@ -2243,3 +2243,142 @@ only by a condition; the test now builds exactly that.
   until the typo is fixed.
 - An unread key is an ERROR, so it blocks generation. Somebody keeping notes
   in a stray key will find that heavy-handed, and they would be half right.
+
+---
+
+## Iteration 42 — a first model of your own
+
+**The change.** `mbsys new` prints the smallest document that is a whole
+model, and a document that cannot be loaded now says why instead of raising.
+
+**Who this is for, and what they were doing.** The evaluator with an
+afternoon, past the demo and trying to build something of their own. Every
+prior iteration made the tool better at the second model. Nothing made it
+possible to write the first.
+
+The evidence is embarrassing and it came from a subagent given thirty minutes
+and no more instruction than a real evaluator has. `mbsys demo` ran in
+seconds. Then seven attempts at a three-block model, each one dying on a
+different `KeyError`, and success only by opening `mbsys example` and mining a
+finished 71-block system for the shape of a connection. Reading is not the
+same as using, and I could not have found this by reading, because I already
+know what a connection looks like.
+
+**Why this over the backlog.** The competitor here is not Simulink. It is the
+blank file. A tool whose first model is a guessing game against a traceback
+loses the evaluation before any of its actual advantages — the review report,
+the anti-vacuity checks, the byte-identical composites — get a chance to
+matter. Time-to-first-value was measured in *the demo* and it was excellent;
+time-to-first-*model-of-mine* was unbounded, and that is the number that
+decides whether a team switches.
+
+**Two halves, because either alone still fails.**
+
+`mbsys new` is the on-ramp: a one-pole filter, a requirement about what it
+must do, a scenario to judge it under, and a check that does the judging. It
+validates clean and passes its own check, and a test runs the real CLI to
+prove that after every change — a starter the tool rejects would teach the
+first lesson backwards. Seven connections, because connections are what
+stopped people; stock blocks rather than a document-defined kind, because a
+kind is the second thing to learn; a `UnitDelay` closing the loop, because
+direct feedthrough is this project's signature idea and it cannot be drawn in
+a straight line. The explanation goes to stderr, so `mbsys new > model.json`
+is clean JSON and `mbsys new` alone still reads as an introduction. And the
+tour asks for one edit — `k` from `0.2` to `0.01` — which fails the check
+naming the requirement, and makes `review` report the regression and the
+parameter that caused it. That is the whole pitch, in ten seconds, on a model
+the reader now owns.
+
+The other half is for the six attempts out of seven that will still be wrong.
+`document_from_dict` examines the keys before building anything and never
+raises: what comes back is a shell carrying `unreadable`, `missing_keys` and
+`unknown_keys`, and `validate_document` renders them as findings like any
+other problem.
+
+```
+ERROR missing-key [blocks.blocks[]:id]
+  blocks.blocks[] needs 'id' and does not have one, so nothing can be built
+  from it. blocks.blocks[] takes id, kind, params, rate_hz
+```
+
+**The fourth instance of the same pattern, and the worst one.** Last iteration
+built `find_unknown_keys` precisely so a wrong key would be diagnosed rather
+than dropped. It was called *after* the raises it would have diagnosed. Write
+`from`/`to` on a transition and you got `KeyError: 'state'` while the sentence
+naming both wrong keys sat one line further down, computed and thrown away.
+Designed, documented, validated, unreachable — after `catalogue(extra=)` with
+no caller, a warning contract not applied to itself, and a `Timer` with no
+driver. The common thread every time: the design is written where a reader
+would look, so reading does not find it. Only using it does. That is now four
+subagent reports in a row where the decisive finding came from the agent
+*operating* the tool rather than auditing it, and I should stop treating that
+as a lucky framing.
+
+**The register, finally.** Last iteration's stated gap — a hand-written
+vocabulary with nothing keeping it in step with the loaders — is closed by
+`tests/test_schema_matches_the_loaders.py`, which walks nine modules' ASTs,
+collects every `raw["key"]` and `raw.get("key")` in every `*_from_dict`, and
+fails in both directions: a key read but not in the vocabulary, and a
+vocabulary entry nothing reads. It found the premise worth asserting too — if
+the walk ever stops finding twelve loaders and fifty keys, it has broken and
+would otherwise pass silently forever. Same shape as the reachability
+register, and for the same reason: a list humans maintain by eye is a list
+that is wrong by the third commit.
+
+**And the required-key check immediately caught a bug of my own.** The
+editor's check row binds its `after` dropdown to `check.after || (check.after
+= {})` — it *created* the anchor object during render, because a `<select>`
+needs something to bind to and the anchor is optional. So merely looking at a
+model wrote `"after": {}` into every check in it. That had been invisible:
+the loaders read `{}` as falsy and call it no anchor, and canonicalisation
+drops it on save. The moment required keys were checked, every shipped example
+grew three errors in the editor and would not have grown one at the CLI.
+
+It is worth being precise about which part was the bug. Not the empty object —
+the *mutation on a view*. A render function that edits the document means
+opening a file changes it, which is exactly what the dirty-indicator work in
+`DESIGN.md` will have to be able to trust. The dropdown binds to an accessor
+now: choosing a signal creates the anchor, clearing it removes it, and reading
+the model leaves it alone.
+
+**Reporting instead of refusing had to not become reporting instead of
+stopping.** `/system/validate` used to answer 422 with a stringified exception,
+which the editor could only render as a toast — the wrong surface, since the
+problem is in the document and the findings panel is where a document's
+problems are read. It answers 200 with findings now. But `/system/generate`
+must still refuse, and the `unreadable-document` finding had to stop leading
+with the exception and start saying what actually matters: loading *stopped*,
+so nothing after it was examined and the other findings are not the whole
+story. A clean-looking rest-of-report on a document that never finished
+loading would be the worst outcome of the whole change.
+
+**And the examples had been teaching a schema that is stricter than the real
+one.** Canonical form wrote `"unit": ""` on an equation with no unit,
+`"inputs": []` on one whose parameters are just its free variables, and
+`"when": ""` on a rule that always fires. Harmless to a loader and misleading
+to a reader — and the shipped examples are the closest thing the document
+schema has to documentation, which is exactly the finding that started this
+iteration: the evaluator learned the shape of a connection by mining
+`mbsys example`. Anything in those files is being claimed to be necessary. A
+test now walks every shipped document and the starter and fails on any key
+written with an empty value.
+
+**What I want falsified by a real user.**
+- Whether the *filter* is the right first model. It is honest about feedback
+  and it is not what most people arrive wanting to build — a thermostat or a
+  debounce might teach less and land better. This is a taste call I made from
+  inside the project, which is exactly the kind that is usually wrong.
+- Whether stderr-for-the-tour is clever or annoying. Piping is a habit of the
+  Unix-fluent, and the control engineers this is for may simply not have it,
+  in which case half the introduction is invisible in a redirect they were
+  told to type.
+- Whether an error naming the valid keys is enough schema documentation.
+  I claim it is better than a reference page because it arrives when needed;
+  a reader who wants to know what is *possible* before writing anything still
+  has nowhere to look.
+- Degradation is whole-document: one bad block loses the whole load, so a
+  document with three problems reveals them one at a time across three
+  attempts. Per-item degradation would show all three at once.
+- Writing a scalar where a list belongs still corrupts silently —
+  `tuple("north")` becomes five one-character entries. Neither the key check
+  nor the loaders catch it, because the key is right and the type is not.

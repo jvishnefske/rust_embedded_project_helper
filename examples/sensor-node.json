@@ -1,6 +1,5 @@
 {
   "name": "sensor_node",
-  "equations": [],
   "machines": [
     {
       "name": "monitor",
@@ -265,7 +264,6 @@
       {
         "channel": "sensor.reading",
         "event": "arrived",
-        "when": "",
         "doc": "a raw reading; the control law runs on its own period, not on this"
       }
     ],

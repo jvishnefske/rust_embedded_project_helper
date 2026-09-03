@@ -62,6 +62,7 @@ from model_based.device import (
 )
 from model_based.codegen_channels import generate_channels_rs
 from model_based.codegen_expr import generate_equations_rs
+from model_based.schema import missing_keys as find_missing_keys
 from model_based.schema import unknown_keys as find_unknown_keys
 from model_based.codegen_hal import DEPENDENCIES as HAL_DEPENDENCIES
 from model_based.codegen_hal import generate_hal_rs
@@ -139,6 +140,14 @@ class SystemDocument:
     #: that validation can report them: every loader takes what it recognises
     #: and ignores the rest, so without this a typo is a silent deletion.
     unknown_keys: list[tuple[str, str, list[str]]] = field(default_factory=list)
+    #: Required keys the document does not have. Without these a loader
+    #: raises where it stands, so they are looked for before anything is
+    #: built.
+    missing_keys: list[tuple[str, str, list[str]]] = field(default_factory=list)
+    #: Why the document could not be built at all, if it could not. Held
+    #: rather than raised: something has to be returned for the findings to
+    #: hang off, and the editor must never fail to load what it saved.
+    unreadable: str | None = None
     #: Kinds that did not parse, kept verbatim so that saving a document does
     #: not silently delete what somebody was in the middle of typing. They are
     #: reported by `validate_document` and are absent from `catalogue`.
@@ -175,6 +184,38 @@ class SystemDocument:
 
 
 def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
+    """A document, however malformed, as something that can be reported on.
+
+    The loaders below read required keys with `raw[...]`, so a document
+    missing one used to raise where it stood -- and a person writing their
+    first model saw `KeyError: 'id'`, with no path, no line and no idea what
+    was expected. Worse, the raise happened before the key check ran, so a
+    document whose real problem was a misspelled key got diagnosed as a
+    missing one.
+
+    So the keys are examined first, and a document that cannot be built is
+    still returned: enough of one to carry the findings that say why. The
+    editor saves what somebody is halfway through writing, and a loader that
+    refuses is a loader that loses their work.
+    """
+    if not isinstance(doc, dict):
+        return SystemDocument(unreadable=f"a document is an object, not a "
+                                        f"{type(doc).__name__}")
+    unknown = find_unknown_keys(doc)
+    absent = find_missing_keys(doc)
+    try:
+        return _document_from_dict(doc, unknown, absent)
+    except (KeyError, TypeError, AttributeError, ValueError) as error:
+        # Reported, not raised. `absent` and `unknown` usually already say
+        # what is wrong in the model's own vocabulary; this carries whatever
+        # they did not catch, so nothing is ever a traceback.
+        return SystemDocument(
+            name=doc.get("name", "system") if isinstance(doc, dict) else "system",
+            unknown_keys=unknown, missing_keys=absent,
+            unreadable=f"{type(error).__name__}: {error}")
+
+
+def _document_from_dict(doc, unknown, absent) -> SystemDocument:
     kinds, malformed = _kinds_from_dict(doc)
     composites, bad_composite = _composites_from_dict(doc)
     blocks = doc.get("blocks")
@@ -216,7 +257,8 @@ def document_from_dict(doc: dict[str, Any]) -> SystemDocument:
         kinds=kinds,
         malformed_kinds=malformed,
         composites=composites,
-        unknown_keys=find_unknown_keys(doc),
+        unknown_keys=unknown,
+        missing_keys=absent,
         **_expanded(graph, composites, bad_composite),
     )
 
@@ -310,11 +352,11 @@ def _scenarios_from_dict(doc: dict[str, Any], graph: BlockGraph | None):
 
 
 def document_to_dict(document: SystemDocument) -> dict[str, Any]:
-    out: dict[str, Any] = {
-        "name": document.name,
-        "equations": [equation_to_dict(e) for e in document.equations],
-        "machines": [machine_to_dict(m) for m in document.machines],
-    }
+    out: dict[str, Any] = {"name": document.name}
+    if document.equations:
+        out["equations"] = [equation_to_dict(e) for e in document.equations]
+    if document.machines:
+        out["machines"] = [machine_to_dict(m) for m in document.machines]
     if document.requirements:
         out["requirements"] = [{"id": r.id, "text": r.text}
                                for r in document.requirements]
@@ -493,6 +535,20 @@ def validate_document(
     """
     findings: list[Finding] = []
     findings += _prefixed("equations", validate_equations(document.equations))
+    for where, key, expected in document.missing_keys:
+        findings.append(Finding(
+            "ERROR", "missing-key", f"{where}:{key}",
+            f"{where} needs {key!r} and does not have one, so nothing can be "
+            f"built from it. {where} takes {', '.join(expected)}"))
+    if document.unreadable:
+        # Kept even when a missing-key finding above already explains it: what
+        # this adds is that loading STOPPED, so nothing further down the
+        # document has been examined and a clean run of the other rules is
+        # not evidence of anything.
+        findings.append(Finding(
+            "ERROR", "unreadable-document", "the document",
+            f"loading stopped here, so nothing after it was checked and the "
+            f"other findings are not the whole story ({document.unreadable})"))
     for where, key, expected in document.unknown_keys:
         # An ERROR, not a warning: the key is in the file and nothing reads
         # it, so whatever it was meant to say the model does not say. And

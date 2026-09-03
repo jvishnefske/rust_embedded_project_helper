@@ -120,14 +120,38 @@ class TestSystem(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertIn("division-by-zero", response.json()["detail"])
 
-    def test_a_document_the_parser_cannot_read_is_a_client_error(self):
-        """A row with no `state` names nothing; there is no default to pick."""
-        response = CLIENT.post(
-            "/system/validate",
-            json={"machines": [{"name": "m", "transitions": [{"event": "e"}]}]},
-        )
+    def test_a_document_the_parser_cannot_read_is_a_finding(self):
+        """A row with no `state` names nothing; there is no default to pick.
+
+        This used to be a 422 with a stringified exception, which the editor
+        could only show as a toast -- and a toast is the wrong place, because
+        the problem is in the document and the findings panel is where the
+        document's problems are read. It is diagnosed like every other
+        problem now, naming the key and what the row accepts.
+        """
+        broken = {"machines": [{"name": "m", "transitions": [{"event": "e"}]}]}
+        response = CLIENT.post("/system/validate", json=broken)
+        self.assertEqual(response.status_code, 200)
+        findings = response.json()["findings"]
+        missing = [f for f in findings if f["code"] == "missing-key"]
+        self.assertTrue(missing, findings)
+        self.assertEqual("ERROR", missing[0]["severity"])
+        self.assertIn("'state'", missing[0]["message"])
+        self.assertIn("machines[].transitions[]", missing[0]["message"])
+        # And it says loading stopped, so the reader knows the rest of the
+        # document was never examined.
+        stopped = [f for f in findings if f["code"] == "unreadable-document"]
+        self.assertTrue(stopped, findings)
+        self.assertIn("not the whole story", stopped[0]["message"])
+        self.assertNotIn("Traceback", response.text)
+
+    def test_a_document_the_parser_cannot_read_still_generates_nothing(self):
+        """Reporting it rather than refusing the request must not mean the
+        unreadable document quietly reaches the generator."""
+        broken = {"machines": [{"name": "m", "transitions": [{"event": "e"}]}]}
+        response = CLIENT.post("/system/generate", json=broken)
         self.assertEqual(response.status_code, 422)
-        self.assertIn("malformed document", response.json()["detail"])
+        self.assertIn("missing-key", response.json()["detail"])
 
     def test_an_empty_machine_is_reported_rather_than_refused(self):
         """Absent sections are the normal state of a model under construction,

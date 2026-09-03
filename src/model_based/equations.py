@@ -117,10 +117,14 @@ def equation_from_dict(doc: dict[str, Any]) -> Equation:
 
 
 def equation_to_dict(equation: Equation) -> dict[str, Any]:
+    # Only what somebody wrote. `inputs` at its default means "the free
+    # variables, in first-appearance order" -- writing `[]` back says the same
+    # thing while reading as an equation that takes nothing, and a shipped
+    # example is the closest thing this schema has to documentation.
     return {
         "name": equation.name,
         "expression": equation.expression,
-        "doc": equation.doc,
-        "inputs": list(equation.inputs),
-        "unit": equation.unit,
+        **({"doc": equation.doc} if equation.doc else {}),
+        **({"inputs": list(equation.inputs)} if equation.inputs else {}),
+        **({"unit": equation.unit} if equation.unit else {}),
     }

@@ -108,6 +108,60 @@ SCHEMA: dict[str, frozenset[str]] = {
 }
 
 
+#: Keys a loader reads with `raw[...]` rather than `.get(...)`, so a document
+#: without one raises where it stands instead of loading. Hand-written for the
+#: same reason the vocabulary is: required-ness is a property of a key, which
+#: is the only thing this module claims to know about.
+#:
+#: The `name`-versus-`id` split below is a wart worth seeing in one place.
+#: Every other list in the document is keyed by `name` -- equations, states,
+#: message types, block kinds, composites -- and these three are keyed by
+#: `id`, which is most of why a first document fails to load at all.
+REQUIRED: dict[str, frozenset[str]] = {
+    "blocks.blocks[]": frozenset({"id", "kind"}),
+    "blocks.connections[]": frozenset({"source", "target"}),
+    "blocks.connections[].source": frozenset({"port"}),
+    "blocks.connections[].target": frozenset({"port"}),
+    "equations[]": frozenset({"name", "expression"}),
+    "machines[].states[]": frozenset({"name"}),
+    "machines[].events[]": frozenset({"name"}),
+    "machines[].variables[]": frozenset({"name"}),
+    "machines[].transitions[]": frozenset({"state", "event"}),
+    "channels.types[]": frozenset({"name"}),
+    "channels.types[].fields[]": frozenset({"name", "ty"}),
+    "channels.channels[]": frozenset({"name", "type", "transport"}),
+    "channels.nodes[]": frozenset({"name"}),
+    "device.inputs[]": frozenset({"channel", "event"}),
+    "device.timers[]": frozenset({"event", "hz"}),
+    "device.compute": frozenset({"on"}),
+    "device.telemetry": frozenset({"channel"}),
+    "device.tuning": frozenset({"channel"}),
+    "requirements[]": frozenset({"id"}),
+    "checks[]": frozenset({"id", "signal", "expect"}),
+    "checks[].after": frozenset({"signal", "holds"}),
+    "scenarios[]": frozenset({"id"}),
+    "blockKinds[].updates[]": frozenset({"field", "expr"}),
+    "composites[].blocks[]": frozenset({"id", "kind"}),
+    "composites[].connections[]": frozenset({"source", "target"}),
+    "composites[].connections[].source": frozenset({"port"}),
+    "composites[].connections[].target": frozenset({"port"}),
+}
+
+
+def missing_keys(document: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
+    """Every required key a document does not have, as `(where, key, siblings)`.
+
+    A loader reads these with `raw[...]`, so without this the document does
+    not load at all -- it raises where it stands, and a beginner sees
+    `KeyError: 'id'` with no path and no idea what was expected. Worse, the
+    raise happens BEFORE `unknown_keys` runs, so a document whose real problem
+    is a misspelled key is diagnosed as a missing one.
+    """
+    found: list[tuple[str, str, list[str]]] = []
+    _walk(document, "", [], found)
+    return found
+
+
 def unknown_keys(document: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     """Every key no loader reads, as `(where, key, what was expected)`.
 
@@ -116,24 +170,27 @@ def unknown_keys(document: dict[str, Any]) -> list[tuple[str, str, list[str]]]:
     which is how the open dicts and every scalar are left alone.
     """
     found: list[tuple[str, str, list[str]]] = []
-    _walk(document, "", found)
+    _walk(document, "", found, [])
     return found
 
 
-def _walk(value: Any, path: str, found: list) -> None:
+def _walk(value: Any, path: str, unknown: list, absent: list) -> None:
     known = SCHEMA.get(path)
     if known is None or not isinstance(value, dict):
         return
     if not known:  # an open dict: the user names these
         return
+    for key in REQUIRED.get(path, ()):
+        if key not in value:
+            absent.append((path or "the document", key, sorted(known)))
     for key in value:
         if key not in known:
-            found.append((path or "the document", key, sorted(known)))
+            unknown.append((path or "the document", key, sorted(known)))
             continue
         child = value[key]
         here = f"{path}.{key}" if path else key
         if isinstance(child, list):
             for item in child:
-                _walk(item, f"{here}[]", found)
+                _walk(item, f"{here}[]", unknown, absent)
         else:
-            _walk(child, here, found)
+            _walk(child, here, unknown, absent)

@@ -1,6 +1,5 @@
 {
   "name": "thermostat",
-  "equations": [],
   "machines": [
     {
       "name": "thermostat",

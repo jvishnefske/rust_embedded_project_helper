@@ -23,6 +23,7 @@ from model_based.device import architecture
 from model_based.esp32 import firmware_sources
 from model_based.project import (
     document_from_dict,
+    document_to_dict,
     generate_sources,
     validate_document,
     write_project,
@@ -603,6 +604,123 @@ def cmd_warm(args) -> int:
     return 0
 
 
+#: The smallest document that is a whole model: a one-pole filter, a
+#: requirement about what it must do, a run to judge it under, and a check
+#: that does the judging.
+#:
+#: Built from stock blocks rather than a kind the document defines, for three
+#: reasons. It puts seven connections in front of the reader, and the shape of
+#: a connection is the one thing that actually stops people. The `UnitDelay`
+#: closing the loop shows direct feedthrough, which is this project's
+#: signature idea and cannot be shown in a straight line. And a mistyped stock
+#: kind is met by a finding that lists the nine that exist, where a mistyped
+#: document-defined one is met by two findings, the second misleading.
+STARTER = {
+    "name": "filtered-sensor",
+    "blocks": {
+        "name": "one_pole",
+        "inputs": ["reading"],
+        "outputs": ["filtered"],
+        "blocks": [
+            {"id": "prev", "kind": "UnitDelay", "params": {"initial": 0.0}},
+            {"id": "err", "kind": "Sub"},
+            {"id": "k", "kind": "Gain", "params": {"k": 0.2}},
+            {"id": "acc", "kind": "Sum"},
+        ],
+        "connections": [
+            {"source": {"block": None, "port": "reading"},
+             "target": {"block": "err", "port": "a"}},
+            {"source": {"block": "prev", "port": "y"},
+             "target": {"block": "err", "port": "b"}},
+            {"source": {"block": "err", "port": "y"},
+             "target": {"block": "k", "port": "u"}},
+            {"source": {"block": "prev", "port": "y"},
+             "target": {"block": "acc", "port": "a"}},
+            {"source": {"block": "k", "port": "y"},
+             "target": {"block": "acc", "port": "b"}},
+            {"source": {"block": "acc", "port": "y"},
+             "target": {"block": "prev", "port": "u"}},
+            {"source": {"block": "acc", "port": "y"},
+             "target": {"block": None, "port": "filtered"}},
+        ],
+    },
+    "requirements": [
+        {"id": "REQ-SETTLE",
+         "text": "The filtered reading reaches 95% of a unit step within 0.2 s."},
+    ],
+    "scenarios": [
+        {"id": "step",
+         "stimulus": {"reading": "t < 0.05 ? 0.0 : 1.0"},
+         "steps": 100,
+         "dt": 0.01,
+         "doc": "the reading jumps from 0 to 1 at t = 0.05 s"},
+    ],
+    # `eventually`, not `always`: an `always` check on a settling filter is
+    # green before the step even arrives, having tested nothing.
+    "checks": [
+        {"id": "settles-within-200ms", "signal": "filtered",
+         "expect": "x >= 0.95", "verifies": "REQ-SETTLE",
+         "end": 0.25, "mode": "eventually"},
+    ],
+}
+
+#: Everything a person needs that the document itself cannot say. On stderr,
+#: so `mbsys new > model.json` gets clean JSON and `mbsys new` alone still
+#: reads like an introduction.
+TOUR = """\
+A one-pole filter: acc = prev + k * (reading - prev), written as four stock
+blocks. `prev` is a UnitDelay, which is what closes the loop -- it returns
+last tick's value, so the cycle has somewhere to break and the schedule
+exists. That is the one thing a block diagram cannot usually show you.
+
+A connection joins two ports. `"block": null` means the port is one of the
+model's own inputs or outputs rather than a block's:
+
+  { "source": { "block": "err", "port": "y" },
+    "target": { "block": "k",   "port": "u" } }
+
+The stock kinds are Constant, Gain, Integrator, Product, Saturate, Sub, Sum,
+UnitDelay and ZeroOrderHold. Sum and Sub take `a` and `b`; the rest take `u`;
+all of them emit `y`. Name one wrong and the error lists them.
+
+Then:
+
+  mbsys validate model.json     what is wrong with it, if anything
+  mbsys check    model.json     run it and judge the requirement
+  mbsys generate model.json     the no_std Rust it compiles to
+
+Change `k` from 0.2 to 0.01 and run `check` again: the filter is too slow, the
+requirement fails, and `mbsys review` will tell you which one and why.
+"""
+
+
+def cmd_new(args) -> int:
+    """A document that works, to start from.
+
+    `example` prints a finished system -- equations, a machine, channels, a
+    device -- which is what somebody is working TOWARD and reads like a list
+    of things they must have. This is the other end of that road: the
+    smallest document that validates clean and passes its own check.
+    """
+    document = dict(STARTER)
+    if args.name:
+        document["name"] = args.name
+    text = json.dumps(document_to_dict(document_from_dict(document)),
+                      indent=2) + "\n"
+    if args.out:
+        path = Path(args.out)
+        if path.exists():
+            print(f"error: {path} already exists; nothing was written",
+                  file=sys.stderr)
+            return 2
+        path.write_text(text, encoding="utf-8")
+        print(f"wrote {path}", file=sys.stderr)
+    else:
+        print(text, end="")
+    print(TOUR, file=sys.stderr)
+    return 0
+
+
 def cmd_example(args) -> int:
     print(EXAMPLE.read_text(encoding="utf-8"), end="")
     return 0
@@ -732,6 +850,13 @@ def main(argv: list[str] | None = None) -> int:
                    help="document to warm from (default: the worked example)")
     p.set_defaults(func=cmd_warm)
 
+    p = sub.add_parser(
+        "new", help="print a small model that works, to start from")
+    p.add_argument("-o", "--out", metavar="PATH",
+                   help="write it here instead of printing it")
+    p.add_argument("--name", metavar="NAME", help="the model's name")
+    p.set_defaults(func=cmd_new)
+
     p = sub.add_parser("example", help="print the worked example document")
     p.set_defaults(func=cmd_example)
 
@@ -744,8 +869,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (OSError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
 

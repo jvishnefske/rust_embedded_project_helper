@@ -224,6 +224,11 @@ DEFERRED = {
     "source_blocks[].connections[].target[].port": "see source_blocks",
     "composite_error": "what went wrong expanding a composite; reported as a "
                        "finding, never authored",
+    "missing_keys": "keys a loader needs and the document does not have; "
+                    "reported as a finding naming what was expected, never "
+                    "authored -- the editor writes every key it needs",
+    "unreadable": "why a document could not be built at all; reported as a "
+                  "finding instead of a traceback, never authored",
     "unknown_keys": "keys the document carried that no loader reads; reported "
                     "as a finding naming what was expected, never authored -- "
                     "the editor never produces one, since it only writes keys "
