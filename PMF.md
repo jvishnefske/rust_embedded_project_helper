@@ -2382,3 +2382,108 @@ written with an empty value.
 - Writing a scalar where a list belongs still corrupts silently —
   `tuple("north")` becomes five one-character entries. Neither the key check
   nor the loaders catch it, because the key is right and the type is not.
+
+---
+
+## Iteration 43 — a check that could not have failed
+
+**The change.** An `eventually` check with no `end` is now warned about, and
+an `eventually` verdict leads with *when* it first held rather than how often.
+
+**Who this is for.** The engineer who has to defend the tool to their team
+after adopting it — and the staff engineer at a safety-adjacent company who
+is looking for a reason to say no. Not the evaluator this time: someone six
+months in, whose credibility is now attached to green results.
+
+**How it was found.** A subagent given one hour as a firmware engineer with
+Simulink experience built a real sensor node — three states, latching fault,
+telemetry, five checks — and then *mutation-tested their own model*, setting
+a debounce limit from 3 to 99 so the requirement was flatly violated. The
+tool printed:
+
+```
+PASS  faults-on-stuck-sensor
+      verifies REQ-FAULT: A sensor reading out of range for three consecutive
+      samples latches the node into fault.
+```
+
+`validate` said `0 error(s), 0 warning(s)`. Their words: *this is the exact
+failure mode that discredits MBSE inside a team, and it's the one thing this
+tool must not get wrong.*
+
+**Why this over the other four things they found.** Their report also named
+the schema cliff (ten minutes of stall), no route from generated crate to
+flashed board, and a demo whose closing instruction cannot be followed. Each
+is a real cost. But each is a cost paid *once*, in the open, by somebody who
+then decides. This one is different in kind: it is paid later, silently, by
+somebody who has already decided — and when it surfaces it doesn't cost an
+evaluation, it costs the tool's credibility and its champion's. A tool that
+is bad at onboarding gets a shrug. A tool that says PASS on a violated
+requirement gets removed, and the person who brought it in wears it.
+
+It is also the axis this project claims superiority on. `checks.py` is
+careful about vacuity in three places — an empty window fails, an anchor that
+never fires fails, a check nothing ran is an error — and the module's own
+comments argue the case at length. The hole was in the middle of that.
+
+**Three of the shipped examples had it, including the flagship.** This is the
+part I would not have believed without checking. `attitude.json` states
+REQ-ROLL-TRACKS as *"A roll rate command is followed within 100 ms"* and its
+check bounded nothing at all. Fixing the four checks meant writing the
+deadlines down, which is exactly the discipline the warning exists to induce:
+two of them became *anchored* as well as bounded — "the heater is on within
+0.1 s of the error crossing the deadband" rather than "the heater is on at
+some point in this 2.5-second run" — and one requirement's text had to become
+specific enough to be checkable. Each is now falsifiable: tripling the
+thermostat's deadband makes it fail in both scenarios, which it did not
+before.
+
+**The half that does more work than the warning.** A verdict that leads with
+*when* makes the weakness visible without reading a finding:
+
+```
+first holds at t=0.18, and at 8 of 26 samples between 0 s and 0.25 s
+```
+
+against a requirement that says 0.2 s. A count cannot show promptness —
+"holds at 37 of 100 samples" reads as substantial evidence and is equally
+true of a model that held far too late. And an unbounded pass now narrows
+itself in the same breath: *"though the window has no end, so this could not
+have failed for being late."* That is the discipline `verify` and
+`equivalence` already apply — the same evaluator singled out `NOT COMPARED —
+a matrix with one row agrees with itself` as the thing that made them trust
+the tool. It was applied everywhere except to the checks, which are the
+results a team actually gates on.
+
+**Also: an error that knows the answer now gives it.** `bad-field` printed
+`unknown variable 'totally_bogus_name'; known: filtered, limit, node, over,
+seq, state, uptime_ms` and, in the evaluator's words, taught them the whole
+namespace in one line. `unknown-signal` said only that they were wrong — and
+caused the ten-minute stall — with the candidate set sitting in scope one
+line above. Same tool, same class of mistake, opposite behaviour. It lists
+them now.
+
+**What I want falsified by a real user.**
+- Whether a WARNING is enough. It does not block generation, and a team under
+  deadline pressure will ship past warnings. The argument for leaving it a
+  warning is that an unbounded `eventually` is sometimes what you mean —
+  "the node eventually reports at all" — and an ERROR would make that
+  unsayable. I am not confident that case is common enough to matter.
+- Whether the deadlines I put on the shipped examples are the ones an
+  engineer would write. I derived them from the runs, which is backwards: a
+  requirement's deadline should come from the system, and mine came from what
+  the model already did plus a margin. That is exactly the habit the warning
+  is supposed to discourage, and I could not avoid it without domain
+  knowledge I do not have about a fictional thermostat.
+- Whether `always` deserves a symmetric treatment. `always` with no `end` is
+  the stronger reading, so it is not warned about — but `always` over a
+  window where the interesting thing never happens is the vacuity the anchor
+  mechanism exists for, and nothing warns when a check has neither an anchor
+  nor a reason not to.
+- The four things this iteration did NOT fix, in the evaluator's priority
+  order: no `mbsys` on `$PATH` after the README's own quick start; `mbsys
+  demo` ending with an instruction to edit a file that is not in the working
+  directory; no reachable schema reference between `mbsys new` and a state
+  machine (ten minutes of stall, and the single loudest complaint); and a
+  generated crate with no README, no `rust-toolchain.toml` and no flash
+  command, so the last mile to a board is still folklore.

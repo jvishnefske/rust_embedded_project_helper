@@ -58,6 +58,7 @@
       "signal": "roll_demand",
       "expect": "x > 0.05",
       "verifies": "REQ-ROLL-TRACKS",
+      "end": 0.1,
       "scenarios": [
         "roll-step"
       ],

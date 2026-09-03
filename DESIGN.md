@@ -299,6 +299,29 @@ document-defined kind, because the shape of a *connection* is what stops
 people, and it closes a loop through a `UnitDelay` because direct feedthrough
 is the idea here that a straight line cannot show.
 
+**A check must be able to fail, and the verdict must say what it did not
+prove.** `checks.py` was careful about vacuity in three places -- an empty
+window fails, an anchor that never fires fails, a check nothing ran is an
+error -- and had a hole in the middle of them: `eventually` with no `end`
+passes if the condition ever holds before the run stops. Three shipped
+examples had it, including the one whose requirement says "within 100 ms".
+
+Two halves, and the second matters more. The warning is easy; what makes the
+weakness *visible* is that an `eventually` verdict now leads with **when** it
+first held, and says so plainly when nothing bounded the window. A count
+cannot show promptness. This is the same discipline `verify` and
+`equivalence` already apply by saying what they did not establish, and the
+rule is that any result which could be read as stronger than it is must
+narrow itself in the same breath.
+
+**An error names the alternatives when it has them.** `bad-field` printed
+`unknown variable 'x'; known: filtered, limit, node, seq, state, uptime_ms`
+and taught a first-time user the whole namespace; `unknown-signal` said only
+that they were wrong, with the candidate set sitting in scope one line
+away. Same tool, same class of mistake, ten minutes of somebody's evaluation.
+Where a diagnostic knows the valid set, it prints it -- that diagnostic is
+also the only schema documentation a user reaches at the moment they need it.
+
 **A warning must be about something wrong.** `ERROR` means a claim in the
 model is false; `WARNING` means the model is coherent but incomplete. A fact
 about a design belongs in a view, not in the findings panel — see iteration 35,

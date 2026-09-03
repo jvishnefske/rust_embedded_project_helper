@@ -177,6 +177,11 @@ class CheckResult:
     #: The signal this watched. A verdict that does not say what it was about
     #: cannot be put next to the trace it came from.
     signal: str = ""
+    #: When an `eventually` check first held. The requirement behind such a
+    #: check almost always names a deadline, and this is the number that
+    #: deadline is compared against -- so a report that omits it leaves the
+    #: reader to infer promptness from a count that cannot show it.
+    first_at: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -184,6 +189,7 @@ class CheckResult:
             "samples": self.samples, "failed_at": self.failed_at,
             "failed_value": self.failed_value, "verifies": self.verifies,
             "low": self.low, "high": self.high, "signal": self.signal,
+            "first_at": self.first_at,
             "ranges": {name: list(pair) for name, pair in self.ranges.items()},
         }
 
@@ -286,6 +292,7 @@ def _run_one(trace, check: Check) -> CheckResult:
     seen = 0
     low = high = None
     matched = 0
+    first = None
     # Sample times are floats, and a boundary typed as `0.3` is not the float
     # the run produced at that step. Half a step is the natural tie-break:
     # times are multiples of dt, so nothing else can fall inside it, and the
@@ -316,6 +323,8 @@ def _run_one(trace, check: Check) -> CheckResult:
                                        f"at t={time:g}: {exc}")
         satisfied = held is True or held == 1.0
         if satisfied:
+            if not matched:
+                first = time
             matched += 1
         elif check.mode == "always":
             return CheckResult(
@@ -347,11 +356,22 @@ def _run_one(trace, check: Check) -> CheckResult:
                     + _ranged(check.signal, low, high, spans))
 
     if check.mode == "eventually":
+        # WHEN it first held, not how often. An `eventually` check is nearly
+        # always standing in for a requirement with a deadline in it -- "within
+        # 100 ms", "before the alarm" -- and the time of the first sample that
+        # satisfied it is the number that gets compared against that deadline.
+        # A count is not: "holds at 37 of 100 samples" reads as substantial
+        # evidence and is compatible with holding far too late.
         return CheckResult(
             check.id, True, samples=matched, verifies=check.verifies,
-            signal=check.signal, low=low, high=high, ranges={n: (p[0], p[1]) for n, p in spans.items()},
-            message=f"holds at {matched} of {seen} samples {check.window()}, "
-                    f"over which " + _ranged(check.signal, low, high, spans))
+            signal=check.signal, low=low, high=high, first_at=first,
+            ranges={n: (p[0], p[1]) for n, p in spans.items()},
+            message=f"first holds at t={first:g}, and at {matched} of {seen} "
+                    f"samples {check.window()}, over which "
+                    + _ranged(check.signal, low, high, spans)
+                    + ("" if check.end is not None else
+                       " -- though the window has no end, so this could not "
+                       "have failed for being late"))
 
     return CheckResult(
         check.id, True, samples=seen, verifies=check.verifies, signal=check.signal,
@@ -712,6 +732,20 @@ def validate_checks(
                     f"read"))
         except ExprError as exc:
             findings.append(Finding("ERROR", "bad-condition", check.id, str(exc)))
+        if check.mode == "eventually" and check.end is None:
+            # The vacuity hole in the middle of a module about vacuity. An
+            # `eventually` with no end passes if the condition ever holds
+            # before the run stops, so it cannot fail for being late -- and
+            # the requirement it verifies is nearly always about being on
+            # time. Three of this project's own examples had it, including
+            # one whose requirement says "within 100 ms" in words.
+            findings.append(Finding(
+                "WARNING", "unbounded-eventually", check.id,
+                f"passes if `{check.expect}` ever holds before the run ends, "
+                f"so it cannot fail for being late"
+                + (f", and {check.verifies} is the kind of thing that is "
+                   f"usually about being on time" if check.verifies else "")
+                + ". Give it an `end` to say by when."))
         if check.mode not in ("always", "eventually"):
             findings.append(Finding(
                 "ERROR", "bad-mode", check.id,
@@ -761,10 +795,11 @@ def validate_checks(
                 findings.append(Finding(
                     "ERROR", "unknown-signal", check.id,
                     f"its window starts after {check.after.signal!r}, which is "
-                    f"not a signal of this model"))
+                    f"not a signal of this model; there is "
+                    + ", ".join(sorted(reachable))))
             if reachable and check.signal not in reachable:
                 findings.append(Finding(
                     "ERROR", "unknown-signal", check.id,
                     f"watches {check.signal!r}, which is not a signal of this "
-                    f"graph"))
+                    f"model; there is " + ", ".join(sorted(reachable))))
     return findings

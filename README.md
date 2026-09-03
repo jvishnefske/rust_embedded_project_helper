@@ -1032,13 +1032,44 @@ is what "reaches ready within 200 ms" means and a for-all check cannot say:
 
 ```json
 { "id": "heater-turns-on-when-cold", "signal": "state:heating",
-  "mode": "eventually", "expect": "x == 1.0" }
+  "mode": "eventually", "expect": "x == 1.0", "end": 0.1,
+  "after": { "signal": "filtered", "holds": "x < -1.0" } }
 ```
 
 That one is what actually catches the warmer room. Anchoring alone did not:
 "after the error rises past the deadband the heater is off" is *true* on a run
 where it never turned on. Saying the run must reach the situation at all is a
 separate claim, and it needed a separate quantifier.
+
+**An `eventually` check needs an `end`, and is warned about without one.**
+This was the hole in the middle of the anti-vacuity discipline above. Without
+a deadline the check passes if the condition ever holds before the run stops,
+so it cannot fail for being *late* -- while the report prints the
+requirement's own words next to the green verdict. Three of the examples
+shipped here had it, including the attitude controller, whose requirement
+says "a roll rate command is followed within 100 ms" and whose check bounded
+nothing at all. That is the failure that discredits model-based engineering
+inside a team: not a wrong answer, a green one that proved less than it
+looked like it proved.
+
+So the verdict for an `eventually` check leads with **when** it first held,
+because that is the number the requirement's deadline is compared against:
+
+```
+PASS  settles-within-200ms
+      verifies REQ-SETTLE: The filtered reading reaches 95% of a unit step within 0.2 s.
+      first holds at t=0.18, and at 8 of 26 samples between 0 s and 0.25 s,
+      over which filtered ranged [0, 0.990777]
+```
+
+A count cannot show promptness -- "holds at 37 of 100 samples" reads as
+substantial evidence and is equally true of a model that held far too late.
+And if the window has no end the verdict says so in the same breath as the
+pass, the way `verify` and `equivalence` already report what they did not
+establish.
+
+`always` with no `end` is not warned about: it is the *stronger* reading,
+holding for the whole rest of the run.
 
 #### Writing one
 

@@ -64,7 +64,7 @@
     },
     {
       "id": "REQ-HEATS",
-      "text": "The heater turns on whenever the room is more than a deadband below the setpoint."
+      "text": "The heater turns on within 0.1 s of the conditioned error falling more than a deadband below zero."
     },
     {
       "id": "REQ-TRACKS",
@@ -90,10 +90,15 @@
       "signal": "state:heating",
       "expect": "x == 1.0",
       "verifies": "REQ-HEATS",
+      "end": 0.1,
       "scenarios": [
         "warming",
         "cooling"
       ],
+      "after": {
+        "signal": "filtered",
+        "holds": "x < -1.0"
+      },
       "mode": "eventually"
     },
     {

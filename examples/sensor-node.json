@@ -83,7 +83,7 @@
   "requirements": [
     {
       "id": "REQ-ALARM",
-      "text": "A reading above 30 raises the alarm."
+      "text": "A reading above 30 raises the alarm within 0.3 s."
     },
     {
       "id": "REQ-FILTER",
@@ -96,9 +96,14 @@
       "signal": "state:alarm",
       "expect": "x > 0.5",
       "verifies": "REQ-ALARM",
+      "end": 0.3,
       "scenarios": [
         "hot"
       ],
+      "after": {
+        "signal": "in:raw",
+        "holds": "x > 30.0"
+      },
       "mode": "eventually"
     },
     {
