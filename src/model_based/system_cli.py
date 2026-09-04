@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from model_based import expr
@@ -344,6 +345,13 @@ def cmd_firmware(args) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         print(path)
+    print(file=sys.stderr)
+    print(f"  mbsys verify {args.path} --port DEV   flash a part and check it",
+          file=sys.stderr)
+    print(f"  mbsys watch  {args.path} --port DEV   decode what it then says",
+          file=sys.stderr)
+    print(f"  mbsys watch  {args.path}              the same, with no board",
+          file=sys.stderr)
     return 0
 
 
@@ -385,12 +393,148 @@ def cmd_verify(args) -> int:
             "is a host build of the same generated firmware. Only a board runs the\n"
             f"{architecture(document.device.chip_spec)} image itself."
         )
+    elif report.device_kind == "none":
+        # Nothing was connected. Saying the part executed the image here was
+        # the confident half of a sentence whose other half had already
+        # failed, two lines up.
+        print("Nothing was connected, so nothing ran.")
     else:
         print("The image was executed by the part itself.")
+    if report.uncompared or not report.ok:
+        print()
+        print(f"To see what it is actually saying: mbsys watch {args.path}"
+              + (f" --port {args.port}" if args.port else ""))
     # A stage nobody could score is not a stage that passed. Exiting zero here
     # would put a green tick in somebody's CI for a comparison that never ran,
     # which is the failure `checks.py` refuses on the model side.
     return 0 if report.ok and not report.uncompared else 1
+
+
+def cmd_watch(args) -> int:
+    """What the part is doing, decoded through the model.
+
+    The last mile, and it was missing. A board can be flashed, its digest
+    checked and its behaviour compared -- and then the only handle on it is
+    closed and the process exits, leaving somebody with a node publishing at
+    20 Hz into nothing. `screen /dev/ttyUSB0` shows COBS-framed little-endian
+    binary, which is to say nothing, while the decoder for exactly those
+    frames sat behind an HTTP route the command line never called.
+
+    `state = 1` is a number to go and look up. `state = alarm` is the answer.
+    That difference is the entire reason to watch a device through its model.
+    """
+    from model_based.verify import watched
+
+    document = _load(args.path)
+    if document.device is None:
+        print("error: the document has no `device` section, so there is "
+              "nothing to listen to. `mbsys example` prints one that has.",
+              file=sys.stderr)
+        return 1
+    binding = document.device
+    if binding.telemetry is None:
+        print("error: this device publishes no telemetry, so a running part "
+              "would say nothing. Give `device` a `telemetry` binding.",
+              file=sys.stderr)
+        return 1
+
+    link, kind = _watch_link(document, binding, args)
+    if link is None:
+        return 1
+    fields = watched(document, binding, b"")
+    where = args.port or f"{kind} device"
+    print(f"# {binding.node or document.name}  {fields['channel']}  {where}",
+          file=sys.stderr)
+    if args.format == "csv":
+        print(",".join(fields["fields"]))
+
+    seen = 0
+    buffer = bytearray()
+    deadline = None if args.seconds is None else time.monotonic() + args.seconds
+    try:
+        while deadline is None or time.monotonic() < deadline:
+            buffer += link.read_available()
+            # Whole frames only: a decoder handed half of one reports a
+            # corrupt reading, which is worse than reporting nothing.
+            if 0 not in buffer:
+                time.sleep(0.02)
+                continue
+            end = buffer.rfind(0)
+            body, buffer = bytes(buffer[:end + 1]), buffer[end + 1:]
+            result = watched(document, binding, body)
+            for sample in result["samples"]:
+                seen += 1
+                print(_watch_row(sample, result, args.format), flush=True)
+                if args.frames is not None and seen >= args.frames:
+                    return 0
+    except KeyboardInterrupt:
+        pass
+    finally:
+        link.close()
+    if not seen:
+        print("# nothing arrived. A part flashed over UART0 does not speak on "
+              "its own USB socket; and a model with no timer only answers when "
+              "asked.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _watch_row(sample: dict, result: dict, form: str) -> str:
+    """One frame, with the indices the model can name turned back into names."""
+    named = dict(sample)
+    for field, names in result["states"].items():
+        index = sample.get(field)
+        if index is not None and 0 <= int(index) < len(names):
+            named[field] = names[int(index)]
+    if form == "json":
+        return json.dumps(named)
+    values = [named.get(f, "") for f in result["fields"]]
+    if form == "csv":
+        return ",".join(f"{v:g}" if isinstance(v, float) else str(v)
+                        for v in values)
+    return "  ".join(
+        f"{f}={v:g}" if isinstance(v, float) else f"{f}={v}"
+        for f, v in zip(result["fields"], values))
+
+
+def _watch_link(document, binding, args):
+    """A real port, or a host build of the same firmware.
+
+    Without a board this still works, which is what makes the command
+    demonstrable and testable: the virtual device runs the generated
+    simulator on its own wall clock, exactly as a flashed part does.
+    """
+    from model_based.esp_rom import Application, VirtualLink, VirtualDevice
+    from model_based.verify import CARGO, artifact, build_root, write_firmware
+
+    if args.port:
+        from model_based.esp_rom import SerialLink
+        try:
+            link = SerialLink(args.port, binding.baud)
+        except (RuntimeError, OSError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return None, ""
+        # Do NOT reset into the bootloader: the part is already running and
+        # this is a listener, not a flasher.
+        link.reset(into_bootloader=False)
+        return link, "real"
+
+    if CARGO is None:
+        print("error: without --port this listens to a host build of the "
+              "generated firmware, and cargo is not on PATH", file=sys.stderr)
+        return None, ""
+    write_firmware(document, binding)
+    simulator = artifact(build_root(document, binding), "sim")
+    if not simulator.exists():
+        from model_based.verify import build_pipeline
+        build_pipeline(document)
+        simulator = artifact(build_root(document, binding), "sim")
+    if not simulator.exists():
+        print("error: the host simulator was not built", file=sys.stderr)
+        return None, ""
+    device = VirtualDevice(chip=binding.chip, application=Application(simulator))
+    device.reset(into_bootloader=False)
+    return VirtualLink(device), "virtual"
 
 
 def cmd_mesh(args) -> int:
@@ -579,6 +723,7 @@ def cmd_demo(args) -> int:
     print()
     print("  mbsys serve                 the editor, in a browser")
     print("  mbsys verify  <doc> --port  flash a real part and interrogate it")
+    print("  mbsys watch   <doc>         decode what a running part is saying")
     print("  mbsys equivalence <doc>     every realisation, one table")
     _ = _json
     return 0
@@ -592,7 +737,6 @@ def cmd_warm(args) -> int:
     for every model after it, because the target directory is shared. Run this
     at deploy time and nobody waits for it.
     """
-    import time
 
     from model_based.verify import build_pipeline, prune_build_roots, shared_target
 
@@ -887,6 +1031,22 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("example", help="print the worked example document")
     p.set_defaults(func=cmd_example)
+
+    p = sub.add_parser(
+        "watch", help="decode what a running part is saying, through the model")
+    p.add_argument("path", type=Path)
+    p.add_argument("--port", metavar="DEV",
+                   help="a real serial port (/dev/ttyUSB0). Without it this "
+                        "listens to a host build of the same firmware, which "
+                        "needs no board")
+    p.add_argument("--seconds", type=float, metavar="N",
+                   help="stop after this long; otherwise until interrupted")
+    p.add_argument("--frames", type=int, metavar="N",
+                   help="stop after this many frames")
+    p.add_argument("--format", choices=("fields", "csv", "json"),
+                   default="fields",
+                   help="fields (default), csv to pipe somewhere, or json")
+    p.set_defaults(func=cmd_watch)
 
     p = sub.add_parser("serve", help="run the editor")
     p.add_argument("--host", default="127.0.0.1")

@@ -695,30 +695,9 @@ def device_live(body: ObservedIn) -> dict[str, Any]:
     except ValueError:
         raise HTTPException(status_code=422, detail="observed_hex is not hex") from None
 
-    assert document.channels is not None
-    topics = document.channels.channels_by_name()
-    types = document.channels.types_by_name()
-    telemetry = types[topics[binding.telemetry.channel].type]
+    from model_based.verify import watched
 
-    samples: list[dict[str, Any]] = []
-    for frame in observed.split(b"\x00"):
-        if not frame:
-            continue
-        try:
-            decoded = cobs_decode(frame)
-        except Exception:  # noqa: BLE001 - a partial frame is not an error
-            continue
-        if len(decoded) > 1:
-            try:
-                samples.append(decode_message(telemetry, decoded[1:]))
-            except Exception:  # noqa: BLE001 - ditto, mid-frame
-                continue
-    return {
-        "samples": samples,
-        "fields": [f.name for f in telemetry.fields],
-        "channel": binding.telemetry.channel,
-        "node": binding.node,
-    }
+    return watched(document, binding, observed)
 
 
 class TuneIn(BaseModel):
@@ -768,7 +747,8 @@ def device_verify(body: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.websocket("/device/serial")
-async def device_serial(websocket: WebSocket, key: str = "") -> None:
+async def device_serial(websocket: WebSocket, key: str = "",
+                        clock: str = "") -> None:
     """A virtual ESP32 on the other end of a socket.
 
     This exists so the FLASHER can be tested. The browser's SLIP framing,
@@ -786,9 +766,14 @@ async def device_serial(websocket: WebSocket, key: str = "") -> None:
         return
 
     simulator = Path(entry["simulator"])
+    # `clock=stream` makes the simulator's timers fire on the input stream
+    # rather than on the wall clock, which is what the verification flow needs
+    # and what the live view must NOT have: a node that only speaks when
+    # spoken to is precisely not the thing being watched.
+    args = ("--clock=stream",) if clock == "stream" else ()
     device = VirtualDevice(
         chip=entry["chip"],
-        application=Application(simulator) if simulator.exists() else None,
+        application=Application(simulator, args) if simulator.exists() else None,
     )
 
     async def pump() -> None:

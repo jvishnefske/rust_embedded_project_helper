@@ -875,6 +875,39 @@ whole pitch in ten seconds: `check` fails naming the requirement and the range
 it reached, and `review` says which requirement regressed and which parameter
 did it.
 
+#### Watching a running part
+
+```
+$ mbsys watch examples/sensor-node.json --frames 4
+# sensor_a  sensor.sample  virtual device
+node=2  uptime_ms=50   filtered=0  readings=0  state=nominal  seq=0
+node=2  uptime_ms=100  filtered=0  readings=0  state=nominal  seq=1
+```
+
+`--port /dev/ttyUSB0` listens to a board; without it this runs a host build
+of the same firmware, so the command works, demos and tests with no hardware
+at all. `--format csv` pipes somewhere, `--format json` is one object per
+line, and the banner goes to stderr so stdout stays clean.
+
+**`state=nominal`, not `state=1`.** A telemetry field carrying the runtime
+variable `state` is an index, and an index on a screen is a number somebody
+has to go and look up. The document knows it is called `nominal`. That is the
+whole argument for watching a device *through its model* rather than through
+`screen /dev/ttyUSB0` -- which in any case shows COBS-framed little-endian
+binary, which is to say nothing.
+
+This was the last mile and it was missing. The tool could flash a part, check
+its digest and compare its behaviour, and then close the only handle on it and
+exit -- leaving somebody with a node publishing at 20 Hz into nothing. The
+decoder for exactly those frames existed, was tested, and was reachable only
+over HTTP, from a route whose own docstring says it answers *"what is the part
+doing, which is the question somebody watching a node actually has"*. The
+command line never called it. The editor's **Watch it run** card had done this
+for a while; nothing in the CLI, the quick start, or `mbsys firmware`'s output
+had ever mentioned that it existed.
+
+Both surfaces share one decoder now, and both name the states.
+
 #### A run that compared nothing is not a pass
 
 `mbsys verify` is the claim this project rests on: the generated firmware and

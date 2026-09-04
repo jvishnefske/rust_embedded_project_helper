@@ -800,6 +800,62 @@ def verify(
         link.close()
 
 
+def watched(document: SystemDocument, binding: DeviceBinding,
+            observed: bytes) -> dict[str, Any]:
+    """Whatever a running device has said, decoded, with the model put back.
+
+    `compare_observed` answers "did the part do what the model said".  This
+    answers "what is the part doing", which is the question somebody with a
+    board on the desk actually has -- and there is no script behind it,
+    because a node running on its own timer is not answering anything.
+
+    The `states` map is the part a terminal emulator can never give you. A
+    telemetry field carrying the runtime variable `state` is an INDEX, and
+    `state = 1` on a screen is a number somebody has to go and look up; the
+    document knows it is called `alarm`. That is the whole argument for
+    watching a device through the model instead of through `screen`.
+
+    Lifted out of the service's `/device/live` so the command line and the
+    browser share one decoder. A second implementation would be a second
+    thing to keep right, and the two would disagree in exactly the cases
+    worth watching.
+    """
+    assert document.channels is not None and binding.telemetry is not None
+    topics = document.channels.channels_by_name()
+    types = document.channels.types_by_name()
+    telemetry = types[topics[binding.telemetry.channel].type]
+
+    samples: list[dict[str, Any]] = []
+    for frame in observed.split(b"\x00"):
+        if not frame:
+            continue
+        try:
+            decoded = cobs_decode(frame)
+        except Exception:  # noqa: BLE001 - a partial frame is not an error
+            continue
+        if len(decoded) > 1:
+            try:
+                samples.append(decode_message(telemetry, decoded[1:]))
+            except Exception:  # noqa: BLE001 - ditto, mid-frame
+                continue
+
+    machine = next((m for m in document.machines
+                    if m.name == binding.machine), None)
+    states: dict[str, list[str]] = {}
+    if machine is not None:
+        names = list(machine.state_names())
+        for field, expression in binding.telemetry.fields.items():
+            if expression.strip() == "state":
+                states[field] = names
+    return {
+        "samples": samples,
+        "fields": [f.name for f in telemetry.fields],
+        "channel": binding.telemetry.channel,
+        "node": binding.node,
+        "states": states,
+    }
+
+
 def uncomparable(binding: DeviceBinding, port: str | None) -> str | None:
     """Why a frame-for-frame comparison cannot be made here, if it cannot.
 

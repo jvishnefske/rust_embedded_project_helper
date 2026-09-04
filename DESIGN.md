@@ -269,6 +269,27 @@ rule is not "be careful"; it is that the test drives the DOM.
 build for any field that is neither. A capability nobody can reach is not a
 capability, and the register is what stops that being discovered by eye.
 
+**A capability is worth what its least convenient surface makes it worth.**
+The live telemetry view existed in the editor -- decode, tuning, range
+tracking -- and the person who has just run `mbsys verify --port` is at a
+terminal with a cable in their hand. Reaching the browser version costs them
+the service extra, a server process, a secure context, a Chromium-family
+browser, a `requestPort()` gesture and loading their document, to read six
+numbers; and the page holds the port exclusively, so it is mutually exclusive
+with the workflow they are already in. Neither is it scriptable, pipeable, or
+assertable in CI. The rule: when a capability exists on one surface, the
+question is not whether it is built but whether it is built where the user is
+standing.
+
+**Decode in one place.** `mbsys watch` and `/device/live` share `watched()`.
+A second implementation would be a second thing to keep right, and the two
+would disagree in exactly the cases worth watching.
+
+**Show what the model knows, not what the wire carries.** A telemetry field
+carrying the runtime `state` is an index. Printing `1` is printing the wire;
+printing `alarm` is printing the model, and is the only reason to watch a
+device through this tool rather than through a terminal emulator.
+
 **A gate applies to everything it claims to cover.** `mbsys verify` is the
 claim this project rests on -- the generated firmware and the model agree,
 frame for frame -- and the suite ran it against exactly one document. The

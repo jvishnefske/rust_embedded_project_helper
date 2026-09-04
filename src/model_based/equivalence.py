@@ -144,7 +144,11 @@ def observe_host(document: SystemDocument) -> Observation:
                 "the host simulator was not built; run `cargo build` in the "
                 "generated crate to see why")
         stream = b"".join(step.frame for step in steps)
-        proc = subprocess.run([str(simulator)], input=stream,
+        # The deterministic clock, for the same reason `verify` asks for it:
+        # on a wall clock the number of timer frames between two of the
+        # script's is a fact about how fast this process happened to run, and
+        # a digest over that compares nothing.
+        proc = subprocess.run([str(simulator), "--clock=stream"], input=stream,
                               capture_output=True, timeout=120)
         _ok, rows = compare_observed(document, document.device, steps, proc.stdout)
         return ([row["observed"] for row in rows if row["observed"] is not None],

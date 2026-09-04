@@ -2702,3 +2702,86 @@ is the same defect one level up.
   each somewhere else or nowhere; bare `cargo build` fails with cargo
   suggesting `cargo add esp_hal`, which would corrupt the crate; and
   `src/blocks.rs` is the one generated file with no header saying what it is.
+
+---
+
+## Iteration 46 — a board running your model, and a way to see it
+
+**The change.** `mbsys watch` decodes what a running part is saying, through
+the model — and `mbsys equivalence` stopped saying DISAGREE on a shipped
+example, because last iteration's new option had reached one of its three
+callers.
+
+**Who this is for.** The person who has just run `mbsys verify --port`. They
+are at a terminal with a cable in their hand, the board is flashed and
+running, and the tool has closed the only handle on it and exited. Since last
+iteration that is *worse*: `verify --port` on any model with a timer now
+honestly refuses the comparison and exits non-zero, and every shipped example
+has a timer. The tool leaves you in exactly the place a viewer is for.
+
+**The finding, and it is the sixth of these.** The decoder existed. It was
+written, tested, shipped, and reachable only over HTTP — `service.py`'s
+`/device/live`, whose own docstring says it answers *"what is the part doing,
+which is the question somebody watching a node actually has"*. The command
+line never called it. The editor's **Watch it run** card had offered this for
+several iterations, and the string "Watch it run" appears nowhere in the
+README or in any Python file: nothing in the CLI, the quick start, or `mbsys
+firmware`'s output had ever told anybody it was there.
+
+So this is not a missing capability. It is a capability on the wrong surface,
+which is this project's signature bug in its most literal form yet:
+`catalogue(extra=)` (32), the warning contract (35), `Timer` with no driver
+(38), `find_unknown_keys` after the raises (42), `DeviceRun.tick` with no
+caller (45), and now a decoder behind a route.
+
+**Why the browser did not already solve it.** Reaching the live view from a
+terminal costs the service extra, a server process, a secure context, a
+Chromium-family browser, a `requestPort()` gesture, and loading the document —
+six preconditions to read six numbers — and the page then holds the port
+exclusively, so it is mutually exclusive with the workflow the user is in. It
+is also not pipeable, not loggable over ssh on a bench machine, and not
+assertable in CI. A capability is worth what its least convenient surface
+makes it worth.
+
+**The part that is actually the product.** `state=nominal`, not `state=1`. A
+telemetry field carrying the runtime variable `state` is an index; the
+document knows the index is called `nominal`. Decoding alone is table stakes
+— any script with the wire format can do it. Naming the value is the thing
+only the model can do, and it is the entire argument for watching a device
+through this tool rather than through `screen /dev/ttyUSB0`, which in any
+case shows COBS-framed binary. Both surfaces share one decoder and both name
+the states now.
+
+It works with no board: without `--port` it listens to a host build of the
+same firmware, which is what makes it demonstrable to somebody deciding
+whether to buy hardware at all, and testable here.
+
+**And I had half-wired my own last iteration.** `mbsys equivalence
+examples/sensor-node.json` reported DISAGREE — the host substrate ran the
+simulator on its wall clock and the browser substrate flashed over a bridge
+that did the same, while the oracle ticked per frame. Iteration 45 gave the
+simulator a deterministic clock and passed the flag in `verify` only; it has
+three callers. All four realisations agree now, on all four shipped
+documents. To be accurate about the history: this was not a regression I
+introduced — at `HEAD~1` it was a three-way disagreement and my change made
+one more row agree — but it was mine to finish and I did not.
+
+**What I want falsified by a real user.**
+- Whether `--format fields` is the right default. I chose a flat
+  `name=value` line because it greps and eyeballs; a redrawn table is
+  prettier and unpipeable, and I would rather be wrong about prettiness.
+- Whether people will find `watch` now. `firmware` and `verify` print it,
+  `demo` lists it, and it is in `--help`. That is four signposts for a
+  command whose absence nobody complained about, because you do not miss what
+  you never knew to look for.
+- `--port` is untested against real hardware. The virtual path is exercised
+  end to end; `SerialLink` open, `reset(into_bootloader=False)` and read are
+  not. This is the second iteration running where the hardware half is
+  reasoned about rather than run.
+- Still untouched from the same session: the generated firmware crate has no
+  README, so the target triple, `rustup target add`, the build command and
+  the flash offset are each somewhere else or nowhere; bare `cargo build`
+  fails with cargo suggesting `cargo add esp_hal`, which would corrupt the
+  crate; `src/blocks.rs` is the only generated file with no header saying
+  what it is; and README:1789 claims a `rust-toolchain.toml` that RISC-V
+  parts do not get.
