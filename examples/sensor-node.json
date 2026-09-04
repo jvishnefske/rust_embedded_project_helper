@@ -87,7 +87,11 @@
     },
     {
       "id": "REQ-FILTER",
-      "text": "The reported value is smoothed, not raw."
+      "text": "The reported value is smoothed, not raw: a plus or minus 0.5 ripple on the reading reaches the report attenuated to plus or minus 0.35 or less."
+    },
+    {
+      "id": "REQ-QUIET",
+      "text": "The alarm is not raised while the reading stays below the limit."
     }
   ],
   "checks": [
@@ -109,8 +113,21 @@
     {
       "id": "smoothed",
       "signal": "filtered",
-      "expect": "x <= 40.0",
-      "verifies": "REQ-FILTER"
+      "expect": "fabs(x - 20.0) <= 0.35",
+      "verifies": "REQ-FILTER",
+      "start": 1.0,
+      "scenarios": [
+        "steady"
+      ]
+    },
+    {
+      "id": "quiet-below-the-limit",
+      "signal": "state:alarm",
+      "expect": "x == 0.0",
+      "verifies": "REQ-QUIET",
+      "scenarios": [
+        "steady"
+      ]
     }
   ],
   "scenarios": [

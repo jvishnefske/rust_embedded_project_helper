@@ -536,11 +536,40 @@ def validate_document(
 ) -> list[Finding]:
     """Every finding from every half, in one deterministically sorted list.
 
-    Subjects are prefixed with the section they came from, because
-    ``no-publisher: state`` and ``unreachable-state: state`` are otherwise
-    indistinguishable in a list nobody can trace back to a pane of the editor.
+    Never raises. Loading was made unable to raise when a document that could
+    not be built started explaining itself instead of showing a `KeyError`;
+    the same rule was never applied to VALIDATING, so a value of the wrong
+    kind got past the loader's coercion and came out of `mbsys validate` as a
+    traceback from `expr.py` or a `ZeroDivisionError` from the scheduler.
+    Whatever findings were gathered before the fault are kept -- they are
+    usually the ones that explain it.
     """
     findings: list[Finding] = []
+    try:
+        _collect_findings(document, transport_catalogue, blocks, findings)
+    except Exception as error:  # noqa: BLE001 - the whole point
+        # Silent when something already named the cause in the model's own
+        # words: `AttributeError: 'dict' object has no attribute 'strip'`
+        # beside "device.telemetry.fields.state is an expression and this
+        # document has an object there" is not a second opinion.
+        explained = any(f.code in ("wrong-shape", "missing-key")
+                        for f in findings)
+        if not explained:
+            findings.append(Finding(
+                "ERROR", "validator-stopped", "the document",
+                f"a rule could not be run against this document, so the list "
+                f"above is not the whole story ({type(error).__name__}: "
+                f"{error}). That is a fault in the tool as much as in the "
+                f"model, and worth reporting"))
+    return sort_findings(findings)
+
+
+def _collect_findings(
+    document: SystemDocument,
+    transport_catalogue: dict[str, Transport] | None,
+    blocks: dict[str, BlockKind] | None,
+    findings: list[Finding],
+) -> None:
     findings += _prefixed("equations", validate_equations(document.equations))
     for where, key, expected in document.missing_keys:
         findings.append(Finding(
@@ -777,7 +806,6 @@ def validate_document(
             validate_device(document.device, document.machines, document.channels,
                             document.blocks),
         )
-    return sort_findings(findings)
 
 
 def _machine_needs_libm(machine: StateMachine) -> bool:

@@ -192,6 +192,30 @@ def wrong_shapes(document: dict[str, Any]) -> list[tuple[str, str, str]]:
     return found
 
 
+#: What the VALUES of an open dict must be. Iteration 42 established that the
+#: KEYS of these are the user's -- named by a block's kind, by the model's
+#: inputs, by a message's fields -- so they are not validated. Their values
+#: still have a kind, and nothing looked at it: `{"a": true}` on a gain became
+#: `1.0`, because `float(True)` is, and a one-pole filter with unity gain is a
+#: pass-through. The filter is gone and the document does not say so.
+#:
+#: `channels.channels[].config` is deliberately absent: it is transport
+#: specific and has no single kind.
+VALUES: dict[str, tuple[str, tuple[type, ...]]] = {
+    "blocks.blocks[].params": ("a number", (int, float)),
+    "blocks.stimulus": ("an expression", (str,)),
+    "device.compute.inputs": ("the name of a message field", (str,)),
+    "device.telemetry.fields": ("an expression", (str,)),
+    "device.tuning.fields": ("a `<block>.<parameter>`", (str,)),
+    "scenarios[].stimulus": ("an expression", (str,)),
+    # A composite's inner parameter may be a number OR an expression over the
+    # composite's own parameters -- `-kd / dt` -- which is what makes two
+    # instances able to differ by something other than hand-worked numbers.
+    "composites[].blocks[].params": ("a number or an expression",
+                                     (int, float, str)),
+}
+
+
 def _shape(value: Any) -> str:
     """What the document has here, in words a reader of JSON recognises."""
     return {dict: "an object", list: "a list", str: "a string",
@@ -206,6 +230,13 @@ def _walk(value: Any, path: str, unknown: list, absent: list,
     if known is None or not isinstance(value, dict):
         return
     if not known:  # an open dict: the user names these
+        wanted = VALUES.get(path)
+        if wanted is not None:
+            expected, kinds = wanted
+            for key, item in value.items():
+                # `True` is an `int` in Python and is not a number here.
+                if isinstance(item, bool) or not isinstance(item, kinds):
+                    wrong.append((f"{path}.{key}", expected, _shape(item)))
         return
     for key in REQUIRED.get(path, ()):
         if key not in value:

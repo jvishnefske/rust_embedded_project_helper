@@ -269,6 +269,42 @@ rule is not "be careful"; it is that the test drives the DOM.
 build for any field that is neither. A capability nobody can reach is not a
 capability, and the register is what stops that being discovered by eye.
 
+**Ask the suite, not the check.** Every anti-vacuity rule here judges a
+check in isolation -- an empty window, an anchor that never fires, a check
+nothing ran, an `eventually` with no deadline. None of them can answer the
+question a team actually has, which is whether the suite would notice a wrong
+model. `mbsys mutate` asks it directly: change the model, re-run the checks,
+and report what nothing caught.
+
+**The equivalent-mutant problem is decidable here, and that is the whole
+reason this is buildable.** In general software, a mutant that changes no
+observable behaviour cannot be told from one the tests merely missed, and
+each is a human adjudication -- the reason mutation testing rarely survives
+contact with a real project. A trace is this model's COMPLETE observable
+behaviour and the simulator is deterministic, so it is `==` on two dicts of
+floats. And the two buckets are not signal and noise, they are two findings
+with two different fixes: behaviour changed and nothing went red means write
+a check; behaviour identical means write a scenario.
+
+The corollary for what to mutate: **only things whose mutation a user could
+act on.** Parameters, machine variable initials and guards, yes. Not
+`blockKinds` bodies -- a kind is shared by every instance, so a survivor
+names a kind rather than a block. Not the stimulus -- a scenario is the
+question being asked, not part of the answer, and "your checks do not notice
+a question nobody asked" is not a defect anybody can fix.
+
+**A measuring instrument must not round differently from the thing it
+measures.** `single()` rounded to `f32` by packing, which raises past the
+range, while Rust's `as f32` saturates to an infinity. The oracle was not
+modelling `f32`; it was modelling `f32` plus an exception -- a disagreement
+with the generated code in the one direction this project cannot afford, and
+it surfaced as a traceback the first time a mutant diverged.
+
+**A diverged run is not evidence.** `x <= 40.0` is true of `-inf`. Without a
+rule, a model that blew up reported PASS with `[-inf, 0]` printed beside it
+as its evidence. Same family as the empty window and the anchor that never
+fires.
+
 **A name that refers to nothing is an error, and the namespace it should
 have been checked against is whatever the runtime will actually read.**
 `device.compute.inputs` maps a graph input to a field name. When a message

@@ -252,7 +252,17 @@ def rates(
     from model_based.findings import Finding, sort_findings
 
     findings: list[Finding] = []
-    declared = {b.id: b.rate_hz for b in graph.blocks}
+    # `timers[].hz`, `baud` and `channels[].rate_hz` are all refused when they
+    # are not rates; this one was not, and it divides -- so a zero here was a
+    # ZeroDivisionError traceback out of `mbsys validate`.
+    for block in graph.blocks:
+        if block.rate_hz is not None and block.rate_hz <= 0:
+            findings.append(Finding(
+                "ERROR", "bad-rate", block.id,
+                f"{block.rate_hz:g} Hz is not a rate, and the schedule is "
+                f"worked out by dividing by it"))
+    declared = {b.id: b.rate_hz for b in graph.blocks
+                if b.rate_hz is None or b.rate_hz > 0}
     for block_id, rate in declared.items():
         if rate is not None and rate <= 0:
             findings.append(Finding(

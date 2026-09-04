@@ -314,6 +314,17 @@ def _run_one(trace, check: Check) -> CheckResult:
         if finish is not None and time > finish + grace:
             break
         seen += 1
+        # A model that reached an infinity or a NaN did not compute anything,
+        # and a condition over it is arithmetic on a number that is not one.
+        # `x <= 40.0` is true of `-inf`, so without this a diverged run
+        # reports PASS with `[-inf, 0]` printed beside it as its evidence.
+        if value != value or value in (float("inf"), float("-inf")):
+            return CheckResult(
+                check.id, False, samples=seen, failed_at=time,
+                failed_value=value, verifies=check.verifies,
+                signal=check.signal, low=low, high=high,
+                message=f"{check.signal} is {value!r} at t={time:g}: the model "
+                        f"diverged, so nothing here is evidence for anything")
         low = value if low is None else min(low, value)
         high = value if high is None else max(high, value)
         also = _read(trace, names, reads, index)
@@ -467,6 +478,11 @@ class Verification:
     #: scenario id -> results, in document order
     by_scenario: dict[str, list[CheckResult]] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
+    #: scenario id -> the run the verdicts were reached on. Kept because a
+    #: trace is the model's COMPLETE observable behaviour, so two of them
+    #: comparing equal is a decision, not an estimate -- which is what makes
+    #: "this change to the model made no difference at all" answerable.
+    traces: dict[str, Any] = field(default_factory=dict)
 
     @property
     def failures(self) -> list[tuple[str, CheckResult]]:
@@ -599,6 +615,7 @@ def verify(graph, scenarios, checks, *, known=None, machine=None,
 
     by_scenario: dict[str, list[CheckResult]] = {}
     findings: list[Finding] = []
+    traces: dict[str, Any] = {}
     ran: set[str] = set()
 
     for scenario in scenarios:
@@ -617,6 +634,7 @@ def verify(graph, scenarios, checks, *, known=None, machine=None,
                 Finding(f.severity, f.code, f"{scenario.id}:{f.subject}", f.message)
                 for f in telemetry_overflow(document, trace, machine)
             ]
+        traces[scenario.id] = trace
         applies = [c for c in checks if applicable(c, scenario.id)]
         ran.update(c.id for c in applies)
         by_scenario[scenario.id] = run_checks(trace, applies)
@@ -646,7 +664,7 @@ def verify(graph, scenarios, checks, *, known=None, machine=None,
             f"applies only to {', '.join(check.scenarios)}, none of which "
             f"is a scenario in this document, so it never runs. A check "
             f"nothing runs is not a check that passed."))
-    return Verification(by_scenario, findings)
+    return Verification(by_scenario, findings, traces)
 
 
 def signals_of(graph, machine=None) -> set[str]:

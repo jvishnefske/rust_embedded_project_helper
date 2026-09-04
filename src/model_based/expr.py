@@ -635,8 +635,20 @@ _EVAL_FUNCS: dict[str, Callable[..., float]] = {
 
 
 def single(value: float) -> float:
-    """Rounds to the nearest `f32`, the precision the generated code works in."""
-    return struct.unpack("<f", struct.pack("<f", value))[0]
+    """Rounds to the nearest `f32`, the precision the generated code works in.
+
+    Saturating, because that is what the generated code does. A value past
+    the range of an `f32` becomes an infinity in Rust and used to raise
+    `OverflowError` here -- so a model that diverged produced a Python
+    traceback from the simulator and an infinity on the part. That is a
+    disagreement between the oracle and the device in the one direction this
+    project cannot afford: the oracle was not modelling `f32`, it was
+    modelling `f32` plus an exception.
+    """
+    try:
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
 
 
 def evaluate(

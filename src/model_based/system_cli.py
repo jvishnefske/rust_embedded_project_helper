@@ -540,6 +540,81 @@ def _watch_link(document, binding, args):
     return VirtualLink(device), "virtual"
 
 
+def cmd_mutate(args) -> int:
+    """Which of this model's requirements are actually load-bearing.
+
+    Every other gate here asks whether the model is right. This asks whether
+    the checks would notice if it were not, which is the question a team has
+    once they have decided to trust the green tick in their pipeline.
+    """
+    from model_based.mutate import run as run_mutations
+
+    raw = json.loads(args.path.read_text(encoding="utf-8"))
+    document = _load(args.path)
+    findings = validate_document(document)
+    if any(f.severity == "ERROR" for f in findings):
+        print("error: the model does not validate, so there is nothing to "
+              "mutate. `mbsys validate` says what is wrong.", file=sys.stderr)
+        return 2
+
+    report = run_mutations(raw, jobs=max(1, args.jobs))
+    total = len(report.outcomes)
+    if not total:
+        print("nothing to mutate: this model has no block parameters, no "
+              "machine variables and no guards", file=sys.stderr)
+        return 0
+
+    print(f"{total} mutants over {args.path.name}")
+    print()
+    print(f"  killed         {len(report.killed):4}   a check noticed")
+    print(f"  survived       {len(report.survived):4}   the model behaves "
+          f"differently and every check stayed green")
+    print(f"  not exercised  {len(report.unexercised):4}   no scenario tells "
+          f"this mutant from the model")
+    print()
+    if report.score is not None:
+        moved = len(report.killed) + len(report.survived)
+        print(f"  {report.score:.0%} of the {moved} mutants that changed "
+              f"behaviour were caught")
+    print()
+
+    verifies = {c.id: c.verifies for c in document.checks}
+    text = {r.id: r.text for r in document.requirements}
+
+    if report.survived:
+        print("SURVIVED -- nothing verifies these")
+        print("-" * 62)
+        for outcome in report.survived:
+            print(f"  {outcome.mutant.describe()}   ({outcome.mutant.how})")
+        print()
+    if report.unexercised:
+        print("NOT EXERCISED -- add a scenario, not a check")
+        print("-" * 62)
+        print("  No run distinguishes these from the model, so no check could")
+        print("  have caught them. The gap is in the scenarios.")
+        for outcome in report.unexercised:
+            print(f"  {outcome.mutant.describe()}   ({outcome.mutant.how})")
+        print()
+
+    inert = report.never_failed(document.checks)
+    if inert:
+        print("CHECKS THAT NEVER WENT RED")
+        print("-" * 62)
+        for check in inert:
+            requirement = verifies.get(check.id)
+            print(f"  {check.id}")
+            if requirement:
+                print(f"      verifies {requirement}: "
+                      f"{text.get(requirement, '')}")
+        print()
+
+    if args.fail_under is not None and report.score is not None:
+        if report.score * 100 < args.fail_under:
+            print(f"below --fail-under {args.fail_under:g}%", file=sys.stderr)
+            return 1
+    return 0
+
+
 def cmd_mesh(args) -> int:
     """The pubsub topology as a service mesh: manifests, sources, or a verdict."""
     from model_based.k8s import (
@@ -1050,6 +1125,17 @@ def main(argv: list[str] | None = None) -> int:
                    default="fields",
                    help="fields (default), csv to pipe somewhere, or json")
     p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser(
+        "mutate",
+        help="change the model on purpose and see which checks notice")
+    p.add_argument("path", type=Path)
+    p.add_argument("--jobs", type=int, default=1, metavar="N",
+                   help="run this many mutants at once")
+    p.add_argument("--fail-under", type=float, metavar="PCT",
+                   help="exit non-zero if fewer than this percent of the "
+                        "mutants that changed behaviour were caught")
+    p.set_defaults(func=cmd_mutate)
 
     p = sub.add_parser("serve", help="run the editor")
     p.add_argument("--host", default="127.0.0.1")

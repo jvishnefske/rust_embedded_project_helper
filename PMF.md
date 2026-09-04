@@ -2977,3 +2977,89 @@ they have clean answers:
   and not run. I raised this with the user directly at the end of iteration
   47; it remains the largest single risk in the project and I cannot retire
   any of it myself.
+
+---
+
+## Iteration 49 — which of your requirements are load-bearing
+
+**The change.** `mbsys mutate`: change the model on purpose, one small way at
+a time, and report which checks noticed.
+
+**Who this is for, and why it is different from the last seven iterations.**
+Everything since 42 has been defensive — closing ways the tool could be
+silently wrong. This is the first one that is an *argument for switching*
+rather than the removal of a reason not to. A team on Simulink has coverage
+tools; MathWorks ships Simulink Coverage, Design Verifier and a Model Testing
+Dashboard. None of them asks whether your assessments would catch a mutated
+model. Model-level mutation for Simulink exists essentially only in academia.
+At the code level teams do pay for this — Razorcat TESSY sells it as reducing
+review labour for functional safety, Synopsys Certitude has sold it into chip
+verification for a decade — and ISO 26262's fault-injection definition
+explicitly includes "introducing code mutation".
+
+**Why it is buildable here and not elsewhere.** I would not have started this
+without the subagent's assessment, and the decisive point was one I had not
+thought of. Mutation testing usually dies on *equivalent mutants*: a mutant
+that changes no observable behaviour cannot be distinguished from one the
+tests merely missed, and each one is a human adjudication. The measured rate
+on the 71-block model here is 37%, at the high end of what the literature
+reports for real code. That would normally be fatal.
+
+It is free here. A trace is the model's **complete** observable behaviour and
+the simulator is deterministic, so "did this change anything" is `==` on two
+dicts of floats. And the two buckets are not signal and noise — they are two
+findings with two different fixes:
+
+- **survived** — behaviour changed, everything stayed green. Write a check.
+- **not exercised** — the trace is byte-identical. Write a *scenario*.
+
+The 80 unexercised mutants on `attitude.json` say that no scenario ever
+drives the deadbands or reaches the integrator clamps, so `REQ-NO-WINDUP` is
+verified by runs that never wind up. That is a true and useful thing to be
+told, and it falls out of the triage rather than being a separate feature.
+
+**It found two real faults in a shipped example on its first run.** The check
+named `smoothed`, verifying *"The reported value is smoothed, not raw"*, was
+`x <= 40.0` on a signal peaking at 20 — a bound the **raw** signal satisfies.
+And negating the alarm's guard, so the alarm rises when the reading is
+*below* the limit, left every check green: `REQ-ALARM` said when the alarm
+must rise and never that it must stay down. Both are now fixed, the second by
+writing the requirement the tool said was missing. 50% → 62% → 75%.
+
+**What I checked before believing the cheap answer.** I asked the assessment
+to argue the other side, and it did, with measurements. Cone-of-influence
+coverage on `attitude.json` says **100%** — every block is upstream of a
+watched signal — while the suite constrains 16% of the design. A cheaper
+proxy I would have been tempted by, per-check "headroom" over the existing
+trace, scores the weak `smoothed` check as *excellent* in the `hot` scenario,
+because a pass-through asymptotes to 40 exactly as the filter does. Static
+analysis of the condition cannot substitute for perturbing the model.
+
+**Three prerequisites, each a bug in its own right.** `single()` rounded to
+`f32` by packing, which *raises* past the range, so a diverging model gave an
+`OverflowError` traceback — while Rust's `as f32` saturates to an infinity.
+The oracle was not modelling `f32`, it was modelling `f32` plus an exception:
+a disagreement with the generated code in the one direction this project
+cannot afford. Then `x <= 40.0` is true of `-inf`, so a diverged run reported
+PASS with `[-inf, 0]` as its evidence. And a parameter written `true` became
+`1.0` — `float(True)` is — which on a one-pole filter is a pass-through, so
+the filter was gone and the document did not say so.
+
+**What I want falsified by a real user.**
+- Whether 16% on `attitude.json` reads as "this tool is telling me something"
+  or as "this tool is calling my work bad." The assessment was clear that
+  teams buy this framed as evidence for an auditor and resent it framed as an
+  indictment, and I have made no attempt at that framing beyond the word
+  "advisory" and defaulting `--fail-under` off.
+- The mutation operators are a guess. Doubling, halving, zeroing, negating
+  and setting to one are what I would try by hand; whether they are the
+  perturbations that correspond to real modelling mistakes is exactly the
+  thing I cannot know from here.
+- 16 s for 250 mutants with `--jobs 8` is fine before a PR and much too slow
+  on save. There is no caching and no incremental re-run.
+- I strengthened two shipped checks because mutation said they were weak.
+  That is the tool working, and it also means the example now scores better
+  partly because I tuned to the metric. A real user's model is the only
+  honest test of whether the score means anything.
+- The hardware-unverified pile is unchanged at four items and remains the
+  largest single risk. Raised with the user after iteration 47.

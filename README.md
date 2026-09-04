@@ -875,6 +875,73 @@ whole pitch in ten seconds: `check` fails naming the requirement and the range
 it reached, and `review` says which requirement regressed and which parameter
 did it.
 
+#### Which of your requirements are load-bearing
+
+Every other gate here asks whether the model is right. `mbsys mutate` asks
+whether the checks would notice if it were not — the question a team has once
+they have decided to trust a green tick in their pipeline.
+
+It changes the model deliberately, one small way at a time — a parameter
+doubled, zeroed, set to one; a machine variable's initial value moved; a
+transition guard forced true, forced false, negated, or relaxed from `>` to
+`>=` — and re-runs every check.
+
+```
+$ mbsys mutate examples/sensor-node.json
+19 mutants over sensor-node.json
+
+  killed           12   a check noticed
+  survived          4   the model behaves differently and every check stayed green
+  not exercised     3   no scenario tells this mutant from the model
+
+  75% of the 16 mutants that changed behaviour were caught
+```
+
+**The middle outcome is the reason this is worth doing here rather than
+anywhere else.** In general software, mutants that change nothing observable
+are undecidable and each is a human adjudication — the single reason mutation
+testing rarely survives contact with a real project. A trace here is the
+model's *complete* observable behaviour and the simulator is deterministic, so
+the question is `==` on two dicts of floats. What sinks it elsewhere is free,
+and it becomes a second finding rather than noise:
+
+- **survived** — the model behaves differently and everything stayed green.
+  The fix is a check.
+- **not exercised** — the trace is byte-identical. No scenario tells the
+  mutant from the model, so no check could have. The fix is a *scenario*.
+
+**It found two real faults in the shipped example the first time it ran.**
+
+The check named `smoothed`, verifying a requirement whose text was *"The
+reported value is smoothed, not raw"*, was `x <= 40.0` on a signal that peaks
+at 20 — a bound the **raw** signal also satisfies. Setting the filter
+coefficient to 1.0, which is a pass-through, left it green. It is now a real
+attenuation bound and a pass-through fails it.
+
+Worse: negating the alarm's guard, so the alarm rises when the reading is
+*below* the limit, left every check green. `REQ-ALARM` said when the alarm
+must rise and never that it must stay down. That missing sentence is now
+`REQ-QUIET`, and it exists because the tool said so.
+
+The score went 50% → 62% → 75% across those two fixes. On the 71-block
+`attitude.json` it is 16% over 250 mutants in 16 seconds with `--jobs 8`, and
+80 of those mutants are unexercised — no scenario ever drives the deadbands or
+reaches the integrator clamps, so `REQ-NO-WINDUP` is verified by runs that
+never wind up.
+
+`--fail-under PCT` is the CI knob; without it the command is advisory and
+exits 0.
+
+Three things had to be fixed before mutants could be run at all, and all three
+were bugs in their own right. `single()` rounded to `f32` by packing, which
+**raises** past the range, so a model that diverged produced an
+`OverflowError` traceback — while Rust's `as f32` saturates to an infinity.
+The oracle was not modelling `f32`, it was modelling `f32` plus an exception.
+Then `x <= 40.0` is true of `-inf`, so a diverged run reported PASS with
+`[-inf, 0]` beside it as its evidence; a window containing an infinity or a
+NaN now fails. And a parameter written `true` became `1.0`, because
+`float(True)` is — see below.
+
 #### A source that names nothing
 
 `device.compute.inputs` says which field each graph input reads. Misspell one
