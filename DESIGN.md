@@ -269,6 +269,26 @@ rule is not "be careful"; it is that the test drives the DOM.
 build for any field that is neither. A capability nobody can reach is not a
 capability, and the register is what stops that being discovered by eye.
 
+**The generated crate is a handover, not a listing.** It is read by somebody
+holding a board, and the test of it is not whether the code is good but
+whether a person who has never seen this project can get it running. Given
+that test, cold, the crate answered every hard question -- the framing, the
+scheduling, why uptime is counted rather than read from a clock -- and none of
+the easy ones: no flashing tool, no offset, the build command only as prose
+inside a comment, and no warning that plain `cargo build` fails with eight
+errors whose suggested fix corrupts the manifest.
+
+Everything the handover needed was data the generator already held. So the
+rule is: **a generated artifact carries what the generator knows and the
+reader cannot recover.** The chip table has the target and the flash offset;
+the binding has the interface, which decides which cable trap applies; the
+message type has the byte offsets; the machine has the state names; and the
+device oracle can simply be asked what a healthy board says, so the README's
+expected output and the verification's expectation are the same computation.
+
+Nothing in it may be typed twice. An offset written into prose is a second
+thing to keep right, and it will be wrong first.
+
 **A capability is worth what its least convenient surface makes it worth.**
 The live telemetry view existed in the editor -- decode, tuning, range
 tracking -- and the person who has just run `mbsys verify --port` is at a

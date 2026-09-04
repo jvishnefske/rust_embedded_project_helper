@@ -875,6 +875,51 @@ whole pitch in ten seconds: `check` fails naming the requirement and the range
 it reached, and `review` says which requirement regressed and which parameter
 did it.
 
+#### The generated crate is a handover
+
+`mbsys firmware model.json -o fw/` writes a crate somebody else will build and
+flash, so the test of it is not whether the code is good. It is whether a
+person who has never seen this project can get it onto a part.
+
+Given exactly that -- a directory of Rust, no tool, no repository, no
+colleague to ask -- an evaluator found the crate answered every hard question
+and none of the easy ones. Its concurrency, its numerics, its framing and its
+failure modes were documented better than most hand-written firmware. Then:
+plain `cargo build` failed with eight errors whose headline said a dependency
+was missing, and whose suggested fix -- `cargo add esp_hal` -- would have
+broken the target-gating the manifest exists to protect. There was no flashing
+tool named, no offset, and no `runner` in `.cargo/config.toml`, so `cargo run`
+tried to execute a RISC-V ELF on the laptop.
+
+The crate now carries a `README.md`, and every line of it is something the
+generator already knew and used to throw away:
+
+- the target triple and `rustup target add` line, or `espup install` for the
+  Xtensa part, from the chip table;
+- that bare `cargo build` fails, why it is deliberate, and that cargo's own
+  advice would corrupt the manifest;
+- the flash offset **and** the fact that the linked ELF is not itself
+  flashable until `espflash` gives it a header;
+- which cable, chosen by the model's `interface`. On a USB-serial-JTAG build
+  that is the two-socket trap, which fails in the worst way available: the
+  wrong socket **flashes successfully**, so you believe you are fine, and the
+  port is then silent forever;
+- the wire layout with offsets **including the leading channel-index byte**,
+  because getting that wrong is the likeliest mistake here and it yields a
+  plausible answer. `state = 2` looks entirely reasonable — the machine has
+  two states and `node` is 2 and sits one byte earlier — so the table says
+  outright that there is no state 2 and that you are off by one;
+- the machine's state *names*, not its indices;
+- and what a healthy board says, three frames of it, produced by asking the
+  same device oracle that `verify` compares the real part against. The
+  README's expected output and the verification's expectation are one
+  computation, so they cannot drift.
+
+`.cargo/config.toml` gained the missing line, so the whole exercise is now
+`cargo run --release --bin firmware --target <triple>`. And `src/blocks.rs`,
+the one generated file that began at `pub struct Lowpass` with nothing saying
+what it was, now says it is the block diagram and prints its schedule.
+
 #### Watching a running part
 
 ```
@@ -1865,9 +1910,13 @@ riscv32imc-unknown-none-elf` never sees the std binary.
 Four parts are offered: the RISC-V ESP32s (C3, C6, H2), whose targets ship
 with rustup, and the Xtensa S3, which needs a forked LLVM through `espup`. The
 difference is not hidden — `GET /capabilities` reports per chip whether its
-toolchain is actually installed, and the generated crate carries a
-`rust-toolchain.toml` naming it. A part whose toolchain is missing is reported
-as missing rather than failing halfway through a build.
+toolchain is actually installed, and a crate generated for the S3 carries a
+`rust-toolchain.toml` naming the forked channel. The RISC-V parts get no such
+file, because pinning `stable` for them would be a promise this project has no
+reason to make and the first thing to break when somebody's default moves on;
+their generated `README.md` gives the `rustup target add` line instead. A part
+whose toolchain is missing is reported as missing rather than failing halfway
+through a build.
 
 The original ESP32 and the S2 are absent rather than present and broken.
 

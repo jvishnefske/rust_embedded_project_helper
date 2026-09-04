@@ -346,6 +346,9 @@ def cmd_firmware(args) -> int:
         path.write_text(text, encoding="utf-8")
         print(path)
     print(file=sys.stderr)
+    print(f"  {args.out / 'README.md'} says how to build and flash it",
+          file=sys.stderr)
+    print(file=sys.stderr)
     print(f"  mbsys verify {args.path} --port DEV   flash a part and check it",
           file=sys.stderr)
     print(f"  mbsys watch  {args.path} --port DEV   decode what it then says",

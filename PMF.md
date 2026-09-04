@@ -2785,3 +2785,93 @@ one more row agree — but it was mine to finish and I did not.
   crate; `src/blocks.rs` is the only generated file with no header saying
   what it is; and README:1789 claims a `rust-toolchain.toml` that RISC-V
   parts do not get.
+
+---
+
+## Iteration 47 — the crate is a handover, not a listing
+
+**The change.** The generated firmware crate now carries a `README.md`, a
+cargo `runner`, and a header on the one file that lacked one.
+
+**The experiment.** Previous iterations sent evaluators at the *tool*. This
+one sent one at the *artifact*: `mbsys firmware examples/sensor-node.json -o
+/tmp/handover/fw`, then a hard rule — no reading this repository, no README,
+no source, no running the generator again — and one instruction, "get it on a
+board." That is what actually happens when somebody generates a crate and
+hands it to a colleague, and nobody had ever tested it.
+
+Their verdict is the whole iteration:
+
+> this crate documents its own concurrency, numerics, framing and failure
+> modes better than most production firmware, and then says nothing
+> whatsoever about how to put it on a chip. Every hard question I had was
+> answered except the easy ones.
+
+**What that looks like in practice.** The first thing anyone types produced
+eight errors headed `cannot find module or crate esp_hal` — and cargo's own
+help suggested `cargo add esp_hal`, which would move the dependency out of the
+target-gated table and destroy the exact property a manifest comment two lines
+away exists to protect. A junior engineer follows that advice and then spends
+an hour watching esp-hal fail to compile for x86_64. The second error,
+`unwinding panics are not supported without std`, points at nightly and
+`-Zbuild-std`, none of which is the problem. **The word "target" appears
+nowhere in the failure.**
+
+The build command existed only as prose inside a comment, with the triple
+written `<chip>` and never substituted. The flash offset was nowhere. And
+`.cargo/config.toml` — six lines, configuring the target — omitted the single
+line that would have turned the entire exercise into `cargo run`.
+
+**Why this is a PMF item and not a documentation chore.** The person who
+receives this crate is not the evaluator. It is the colleague, the CI job, the
+engineer who inherits the project — the people who decide whether a tool
+*stays* adopted. The evaluator can always ask the tool. They cannot.
+
+**The rule I took from it.** A generated artifact carries what the generator
+knows and the reader cannot recover. Every line of the new README is data that
+was already in hand and being discarded: the target and offset from the chip
+table, the cable trap chosen by the model's `interface`, the byte offsets from
+the message type, the state names from the machine. Nothing is typed twice —
+an offset written into prose is a second thing to keep right and it will be
+wrong first.
+
+**The nicest part, and it was free.** "What a healthy board looks like" is
+three frames produced by asking the same device oracle that `verify` compares
+the real part against. The README's expected output and the verification's
+expectation are one computation. The evaluator had worked that signature out
+by hand and called it *"exactly what you need to tell working from hung in the
+first 30 seconds"*.
+
+**And one trap that deserved naming.** `state = 2` looks completely
+reasonable: the machine has two states so `STATE_COUNT` is 2, `node` is
+hardcoded to 2, and `node` sits one byte earlier. Off-by-one on the
+channel-index prefix therefore yields a *plausible* wrong answer rather than
+an obvious one. No document listed offsets including that prefix. The table
+now does, and says outright that there is no state 2.
+
+**What I want falsified by a real user.**
+- The whole README is generated and therefore untested against reality. I have
+  no board, so `cargo run` → espflash → a part is a path I have reasoned about
+  and not walked. If espflash's argument order or the two-socket advice is
+  wrong, the README is confidently wrong, which is worse than silent.
+- Naming `espflash` in `.cargo/config.toml` is the first time this project
+  puts a specific external tool into a generated file. It is consistent with
+  the rule that the ESP firmware crate may be ESP-specific, and it is still a
+  dependency on somebody else's CLI staying stable.
+- The evaluator also found that `src/channels.rs` documents UDP ports and
+  participants this build does not implement, and spent real time hunting for
+  a Wi-Fi bring-up that is not there. The README now says to ignore it; the
+  honest fix is for the generated comment to scope itself to what the binary
+  actually does, and I did not do that.
+- `hal.rs::I2cLink` is generated and instantiated by neither binary. Nothing
+  explains why it is there.
+- Still open: `mbsys demo`'s closing instruction names a file that is not in
+  the working directory; sub-command `--help` has no descriptions;
+  `device.compute.inputs` values are unvalidated; leaf lists are untyped.
+
+**A note on the session.** This iteration was researched, then blocked for a
+turn: the shell died session-wide, including in a subagent with a fresh one.
+The cause was `EDQUOT` — a filesystem quota exhausted, largely by cargo build
+trees I had left in the scratchpad across earlier iterations. Freed 2.2 GB of
+my own leavings and it recovered. Worth recording because the failure looked
+like a broken tool and was in fact my own housekeeping.

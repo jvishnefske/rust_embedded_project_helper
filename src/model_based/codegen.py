@@ -118,6 +118,28 @@ def tunable_setter(block: str, param: str) -> str:
     return f"set_{block}_{param}"
 
 
+def _blocks_header(graph: BlockGraph, order: list[str]) -> list[str]:
+    """What this file is, for somebody who opened it first.
+
+    It was the only generated Rust file with nothing at the top saying what
+    it was: it began at `pub struct Lowpass`, and a reader handed the crate
+    cold could not tell that this is the block diagram, that its order is the
+    schedule, or where it came from.
+    """
+    return [
+        f"//! `{graph.name}`: the block diagram, as straight-line Rust.",
+        "//!",
+        "//! Generated from the `blocks` section of the model document. Each",
+        "//! block is a struct with its parameters; `Model::step` runs one",
+        "//! period of the schedule, in the order below, which is a Kahn",
+        "//! ordering of the graph and is the same order the diagram numbers.",
+        "//!",
+        f"//! Schedule: {' -> '.join(order) if order else '(empty)'}",
+        "//!",
+        "//! No allocation and no `dyn`: the optimiser sees the whole model.",
+    ]
+
+
 def generate_lib_rs(
     graph: BlockGraph, catalogue: dict[str, BlockKind], *, crate_attrs: bool = True,
     tunable: tuple[tuple[str, str], ...] = (),
@@ -155,7 +177,8 @@ def generate_lib_rs(
         if kind not in used_kinds:
             used_kinds.append(kind)
 
-    out: list[str] = [_HEADER] + (["#![no_std]", ""] if crate_attrs else [])
+    out: list[str] = [_HEADER, *_blocks_header(graph, order), ""]
+    out += ["#![no_std]", ""] if crate_attrs else []
     out.extend(_kind_decl(k) + "\n" for k in used_kinds)
 
     multi_rate = any(factors[bid] > 1 for bid in order)
