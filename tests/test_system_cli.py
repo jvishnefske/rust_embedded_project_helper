@@ -197,7 +197,7 @@ class TestCheck(unittest.TestCase):
     def test_the_example_meets_its_requirements_under_every_scenario(self):
         code, out, _ = run("check", str(EXAMPLE))
         self.assertEqual(code, 0, out)
-        self.assertIn("8/8 judgement(s) passed across 3 scenario(s)", out)
+        self.assertIn("22/22 judgement(s) passed across 5 scenario(s)", out)
         self.assertIn("REQ-COMMAND-LIMIT", out)
         for scenario in ("step-up", "step-down", "hard-over"):
             self.assertIn(scenario, out)

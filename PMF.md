@@ -3063,3 +3063,84 @@ the filter was gone and the document did not say so.
   honest test of whether the score means anything.
 - The hardware-unverified pile is unchanged at four items and remains the
   largest single risk. Raised with the user after iteration 47.
+
+---
+
+## Iteration 50 — the supervisor no scenario could reach
+
+**The change.** A scenario can schedule events (`raises`), not just repeat
+one — and the worked example gained the five requirements it was missing.
+
+**How it started.** I pointed last iteration's `mbsys mutate` at every shipped
+example. The spread: thermostat 81%, mesh 100%, sensor-node 75%, attitude
+16%, and **the worked example 28%** — the model `mbsys demo` runs and `mbsys
+example` prints, the first thing anyone sees. Its proportional gain could be
+**zeroed** and its integral gain **negated** with every check green.
+
+Reading the survivors made the gap obvious in a sentence: the example's three
+requirements are a safety envelope (`|command| <= 1`, guaranteed by the
+`Saturate` block, so no gain change can break it), a sign check, and "produces
+*a* command". **It verified that the controller is safe and never that it
+controls.** Two requirements fixed that — an immediate proportional response,
+and a standing error being integrated past what proportional action alone
+gives — and the score went 28% → 72%.
+
+**Then the interesting part.** Every remaining unexercised mutant was the
+state machine. All four guards could be forced true, forced false, negated or
+relaxed, and no run distinguished any of it. I assumed the example was lazy.
+It was not: **a scenario could name exactly one event**, raised every step,
+and `hatch` starts `closed`, needs `cmd_open` to reach `opening`, then needs
+tick after tick to travel. There was no way to write that scenario. The half
+of this tool that competes with Stateflow was structurally unreachable from
+`check`, and had been for fifty iterations.
+
+So `event` is now the clock and `raises` is the operator pressing a button.
+Two scenarios follow immediately: commanding the hatch open, and commanding
+it open while the control law is pinned against its limit — which is the jam
+the supervisor exists to detect, and which no run had ever reached. Three
+requirements went with them, including the converse nobody writes: *a hatch
+that is moving normally is never faulted*. 28% → 72% → 83%, and unexercised
+mutants fell from 19 to 3.
+
+**One of my own new checks was immediately too tight, and `mbsys review`
+said so.** The first `integral-term-acts` demanded the command exceed 0.9
+within 0.4 s, which conflates proportional and integral contribution: retuning
+the gain by 4% — the most ordinary edit there is — broke it, and the review
+gate went red on a change no reviewer would question. The fix was to test the
+thing only integral action can do, reach the actuator's limit, over a window
+wide enough to survive a retune and narrow enough to catch the integral being
+halved. A check that fails on ordinary edits is a check a team turns off.
+
+**What I want to be honest about.** I tuned to my own metric. The score
+improved because I wrote checks aimed at the mutants that survived, which is
+the intended workflow but is also exactly how a metric stops meaning
+anything. Two defences: every requirement I added is one a reviewer would say
+was missing without ever seeing the score, and the capability gap — a
+supervisor that cannot be exercised — is real whatever number you attach to
+it. A third-party model is still the only honest test.
+
+**And the editor got it too.** The reachability register failed the build the
+moment `raises` existed, which is what it is for. Deferring would have put
+the capability on the CLI only — the "capability on the wrong surface" bug I
+named in iteration 46 — so the scenario card has a Raises table.
+
+**What I did not do.** `attitude.json` is untouched at 16%. The subagent I
+sent to review it as a control engineer stalled without reporting — the third
+stall this session — and I am not going to invent flight-control requirements
+without domain review. Its 80 unexercised mutants still say no scenario drives
+the deadbands or reaches the integrator clamps, so `REQ-NO-WINDUP` remains
+verified by runs that never wind up. That is now a documented, reproducible
+finding rather than a hidden one, which is worth something but is not a fix.
+
+**What I want falsified by a real user.**
+- Whether `raises` is the right shape. A list of `(time, event)` is the
+  simplest thing that works; a real test sequence may want conditions
+  ("when `pos > 0.5`, command close") rather than times, and I have no
+  evidence either way.
+- Scheduled events fire before the periodic one, which is the order a device
+  sees. I could not make that observable in this model — `dispatch` fires at
+  most one transition, so a command and a tick in the same period do not
+  compose — so the comment states the order without claiming a consequence,
+  and the test asserts only the timing. If a machine exists where it matters,
+  the semantics deserve a decision rather than an implementation detail.
+- The hardware-unverified pile is unchanged at four items.

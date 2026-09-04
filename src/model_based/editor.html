@@ -2753,6 +2753,39 @@ function renderCheckEditor() {
   );
 }
 
+/* `Raises` above is the clock -- what happens every period. This is the
+ * operator pressing a button, at a time. Without it a scenario could raise
+ * exactly one event name, repeatedly, so a machine that needs a command and
+ * THEN a run of ticks could never leave its initial state: the worked
+ * example's own supervisor was impossible to exercise from a scenario, and
+ * mutation testing found it by reporting that every guard in it could be
+ * inverted with nothing noticing. */
+function renderRaises(scenario) {
+  const events = eventNames(state.doc.device || {});
+  const rows = scenario.raises || [];
+  if (!events.length) return null;
+  return h("div", { style: "margin:6px 0 10px" },
+    h("table", {},
+      h("thead", {}, h("tr", {},
+        h("th", { style: "width:120px" }, "At (s)"),
+        h("th", {}, "also raises"),
+        h("th", { class: "shrink" }, ""))),
+      h("tbody", {}, ...rows.map((row, index) => h("tr", {},
+        h("td", {}, numberInput(row, "at", { blank: 0 })),
+        h("td", {}, selectInput(row, "event", events)),
+        h("td", { class: "shrink" }, removeButton(rows, index)))))),
+    h("button", {
+      onclick: () => {
+        if (!scenario.raises) scenario.raises = [];
+        scenario.raises.push({ at: 0, event: events[0] });
+        touch({ rerender: true });
+      },
+    }, "+ Raise one event, once"),
+    h("p", { class: "hint" },
+      "A command arrives before the tick that acts on it, which is the order "
+      + "a device sees: the byte lands, then the period elapses."));
+}
+
 function renderScope(graph) {
   const scenario = currentScenario();
   const stimulus = stimulusOf(scenario);
@@ -2798,6 +2831,7 @@ function renderScope(graph) {
       ...field("dt (s)", numberInput(scenario, "dt", { blank: null }),
                "blank uses the deployment's control period"),
     ),
+    renderRaises(scenario),
     h("p", { class: "hint" },
       "A stimulus is an expression in the same language as the equations, " +
       "with `t` in seconds: `t < 0.05 ? 0.0 : 1.0` is a step, " +

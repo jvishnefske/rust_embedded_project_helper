@@ -598,7 +598,7 @@ class TestTheEditorInABrowser(unittest.TestCase):
                                timeout=15_000)
         # The card heading is upper-cased by the stylesheet.
         card = page.inner_text(".card:has-text('REQUIREMENTS')").lower()
-        self.assertIn("all 3 met", card)
+        self.assertIn("all 5 met", card)
         self.assertNotIn("not met", card)
         # The id is editable now, so it is a field value rather than text.
         ids = page.eval_on_selector_all(
@@ -630,7 +630,7 @@ class TestTheEditorInABrowser(unittest.TestCase):
         page.wait_for_selector(".card:has-text('REQUIREMENTS') span:has-text('NOT MET')",
                                timeout=15_000)
         card = page.inner_text(".card:has-text('REQUIREMENTS')").lower()
-        self.assertIn("1 of 3 not met", card)
+        self.assertIn("1 of 5 not met", card)
         self.assertIn("is false", card, "it should name the sample that broke it")
 
         marked = page.eval_on_selector_all(
@@ -662,7 +662,7 @@ class TestTheEditorInABrowser(unittest.TestCase):
         self.assertEqual([], cell.locator("span.warn").all(),
                          "a scope somebody chose is not a hole to warn about")
         card = page.inner_text(".card:has-text('REQUIREMENTS')").lower()
-        self.assertIn("all 2 met", card, "the summary counts only what was asked")
+        self.assertIn("all 4 met", card, "the summary counts only what was asked")
         self.assertEqual(self.errors, [])
         page.close()
 

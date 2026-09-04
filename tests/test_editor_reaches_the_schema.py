@@ -224,6 +224,8 @@ DEFERRED = {
     "source_blocks[].connections[].target[].port": "see source_blocks",
     "composite_error": "what went wrong expanding a composite; reported as a "
                        "finding, never authored",
+    "scenarios[].raises": "the Raises table on the scenario card: a time and "
+                          "an event, added with `+ Raise one event, once`",
     "wrong_shapes": "values of the right name and the wrong kind; reported "
                     "as a finding naming what belongs there, never authored "
                     "-- the editor cannot produce one, since every input it "

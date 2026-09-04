@@ -88,7 +88,9 @@ SCHEMA: dict[str, frozenset[str]] = {
                            "scenarios", "after", "mode"}),
     "checks[].after": frozenset({"signal", "holds"}),
 
-    "scenarios[]": frozenset({"id", "stimulus", "steps", "dt", "doc", "event"}),
+    "scenarios[]": frozenset({"id", "stimulus", "steps", "dt", "doc", "event",
+                              "raises"}),
+    "scenarios[].raises[]": frozenset({"at", "event"}),
     "scenarios[].stimulus": OPEN,            # named by the model's inputs
 
     # `state_fields` and the raw-Rust bodies are deliberately absent: a
@@ -140,6 +142,7 @@ REQUIRED: dict[str, frozenset[str]] = {
     "checks[]": frozenset({"id", "signal", "expect"}),
     "checks[].after": frozenset({"signal", "holds"}),
     "scenarios[]": frozenset({"id"}),
+    "scenarios[].raises[]": frozenset({"at", "event"}),
     "blockKinds[].updates[]": frozenset({"field", "expr"}),
     "composites[].blocks[]": frozenset({"id", "kind"}),
     "composites[].connections[]": frozenset({"source", "target"}),

@@ -120,6 +120,18 @@ class TestAMachineNothingFires(unittest.TestCase):
         """
         document = json.loads(
             (ROOT / "src/model_based/example-system.json").read_text())
+        # Built rather than borrowed: the worked example now DOES drive its
+        # supervisor from a scenario, and a test of "the device is the only
+        # driver" must construct that rather than depend on an example
+        # staying incomplete.
+        for scenario in document["scenarios"]:
+            scenario.pop("event", None)
+            scenario.pop("raises", None)
+        document["checks"] = [c for c in document["checks"]
+                              if not c["signal"].startswith("state:")]
+        document["requirements"] = [
+            r for r in document["requirements"]
+            if r["id"] in {c.get("verifies") for c in document["checks"]}]
         self.assertEqual([], [f.code for f in validate_document(
             document_from_dict(document))])
         # The premise, so this test cannot quietly stop testing anything.

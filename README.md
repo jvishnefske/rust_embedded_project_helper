@@ -875,6 +875,28 @@ whole pitch in ten seconds: `check` fails naming the requirement and the range
 it reached, and `review` says which requirement regressed and which parameter
 did it.
 
+#### A scenario can drive a supervisor
+
+`event` on a scenario is the clock — what is raised every period. `raises` is
+the operator pressing a button:
+
+```json
+{ "id": "open-the-hatch", "event": "tick",
+  "raises": [{ "at": 0.05, "event": "cmd_open" }] }
+```
+
+Until now a scenario could name exactly **one** event, raised every step. The
+worked example's supervisor starts `closed`, needs `cmd_open` to reach
+`opening`, and then needs tick after tick to travel — so there was no way to
+write a scenario that exercised it, and the half of this tool that competes
+with Stateflow could not be reached from `check` at all.
+
+Nobody had noticed. `mbsys mutate` noticed immediately: every mutation of the
+machine — all four guards forced true, forced false, negated, relaxed — came
+back as *not exercised*, meaning no run distinguished the mutant from the
+model. The report's advice for that bucket is "add a scenario, not a check",
+and it was right.
+
 #### Which of your requirements are load-bearing
 
 Every other gate here asks whether the model is right. `mbsys mutate` asks

@@ -62,7 +62,9 @@ class TestWhatAChangeDid(unittest.TestCase):
         self.assertEqual({v.verifies for v in broken}, {"REQ-COMMAND-LIMIT"})
         # Every scenario, not just the one somebody happened to look at.
         self.assertEqual({v.scenario for v in broken},
-                         {"step-up", "step-down", "hard-over"})
+                         {"step-up", "step-down", "hard-over",
+                          "open-the-hatch", "jammed"},
+                         "a safety envelope applies to every run there is")
         for verdict in broken:
             self.assertIs(verdict.before, True)
             self.assertIs(verdict.after, False)
@@ -197,8 +199,9 @@ class TestWhatAChangeDid(unittest.TestCase):
 
         result = compare(edited(narrow))
         self.assertFalse(result.ok)
-        self.assertEqual({"step-down", "hard-over"},
-                         {v.scenario for v in result.regressions})
+        self.assertEqual({"step-down", "hard-over", "open-the-hatch", "jammed"},
+                         {v.scenario for v in result.regressions},
+                         "every scenario the check no longer runs in")
         for verdict in result.regressions:
             self.assertIs(verdict.before, True)
             self.assertIsNone(verdict.after)

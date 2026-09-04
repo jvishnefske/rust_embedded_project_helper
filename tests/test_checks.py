@@ -154,8 +154,13 @@ class TestTheWorkedExample(unittest.TestCase):
     def test_every_requirement_is_verified_and_every_check_passes(self):
         from model_based.checks import verify
 
+        from model_based.project import _verified_machine
+
         result = verify(self.document.blocks, self.document.scenarios,
-                        self.document.checks)
+                        self.document.checks,
+                        machine=_verified_machine(self.document),
+                        period=self.document.control_period(),
+                        kinds=self.document.catalogue())
         self.assertTrue(result.ok, [r.message for _, r in result.failures])
         self.assertEqual({c.verifies for c in self.document.checks},
                          {r.id for r in self.document.requirements})
@@ -225,19 +230,22 @@ class TestScenarios(unittest.TestCase):
 
     def verified(self, document, scenarios=None):
         from model_based.checks import verify
+        from model_based.project import _verified_machine
 
         return verify(document.blocks,
                       scenarios if scenarios is not None else document.scenarios,
-                      document.checks)
+                      document.checks, machine=_verified_machine(document),
+                      period=document.control_period(),
+                      kinds=document.catalogue())
 
     def test_the_example_is_judged_under_every_scenario(self):
         document = self.document()
         result = self.verified(document)
         self.assertTrue(result.ok, [r.message for _, r in result.failures])
-        self.assertEqual(set(result.by_scenario), {"step-up", "step-down",
-                                                   "hard-over"})
-        self.assertEqual(result.total, 8,
-                         "3 limit + 2 step + 3 never-opposes judgements")
+        self.assertEqual(set(result.by_scenario),
+                         {"step-up", "step-down", "hard-over",
+                          "open-the-hatch", "jammed"})
+        self.assertEqual(result.total, 22)
 
     def test_a_check_scoped_to_scenarios_runs_only_in_those(self):
         """`x > 0` is a true requirement of a positive step and a false one of
@@ -245,8 +253,10 @@ class TestScenarios(unittest.TestCase):
         result = self.verified(self.document())
         self.assertEqual(
             sorted(r.id for r in result.by_scenario["step-down"]),
-            ["never-opposes-the-error", "within-actuator-range"],
-            "`responds-to-a-step` is the one scoped away from step-down")
+            ["answers-at-once", "integral-term-acts",
+             "never-opposes-the-error", "within-actuator-range"],
+            "`responds-to-a-step` is scoped away from step-down, and so are "
+            "the three that are about the supervisor")
 
     def test_only_the_lower_bound_breaking_is_invisible_to_one_scenario(self):
         """The case that justifies the whole idea.
@@ -263,8 +273,13 @@ class TestScenarios(unittest.TestCase):
 
         result = self.verified(document)
         self.assertFalse(result.ok)
-        self.assertEqual([(scenario, r.id) for scenario, r in result.failures],
-                         [("step-down", "within-actuator-range")])
+        self.assertIn(("step-down", "within-actuator-range"),
+                      [(scenario, r.id) for scenario, r in result.failures])
+        self.assertEqual(
+            {"step-down"},
+            {scenario for scenario, r in result.failures
+             if r.id == "within-actuator-range"},
+            "only the downward step reaches the bound that was widened")
         self.assertLess(result.failures[0][1].failed_value, -1.0)
 
     def test_a_check_naming_no_existing_scenario_never_runs_and_says_so(self):

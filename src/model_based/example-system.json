@@ -162,6 +162,26 @@
     {
       "id": "REQ-DRIVES-TOWARD",
       "text": "The command never drives away from the setpoint."
+    },
+    {
+      "id": "REQ-PROPORTIONAL",
+      "text": "The command answers the error at once: a step of 0.35 produces at least 0.8 within one control period, not a ramp from zero."
+    },
+    {
+      "id": "REQ-INTEGRATES",
+      "text": "A standing error is integrated until the actuator is commanded to its limit. Proportional action alone would settle at a fixed offset and stay there."
+    },
+    {
+      "id": "REQ-OPENS",
+      "text": "A command to open drives the hatch fully open within 0.25 s of the supervisor starting to move it."
+    },
+    {
+      "id": "REQ-JAM",
+      "text": "A hatch held against the actuator's limit for three control periods is faulted, rather than driven at something that will not move."
+    },
+    {
+      "id": "REQ-NO-FALSE-JAM",
+      "text": "A hatch that is moving normally is never faulted."
     }
   ],
   "checks": [
@@ -187,6 +207,73 @@
       "signal": "command",
       "expect": "x * (in_setpoint - in_measured) >= 0.0",
       "verifies": "REQ-DRIVES-TOWARD"
+    },
+    {
+      "id": "answers-at-once",
+      "signal": "command",
+      "expect": "fabs(x) >= 0.8",
+      "verifies": "REQ-PROPORTIONAL",
+      "end": 0.02,
+      "after": {
+        "signal": "in:setpoint",
+        "holds": "fabs(x) > 0.1"
+      },
+      "mode": "eventually"
+    },
+    {
+      "id": "integral-term-acts",
+      "signal": "command",
+      "expect": "fabs(x) >= 0.999",
+      "verifies": "REQ-INTEGRATES",
+      "end": 1.5,
+      "scenarios": [
+        "step-up",
+        "step-down"
+      ],
+      "after": {
+        "signal": "in:setpoint",
+        "holds": "fabs(x) > 0.1"
+      },
+      "mode": "eventually"
+    },
+    {
+      "id": "opens-when-commanded",
+      "signal": "state:open",
+      "expect": "x == 1.0",
+      "verifies": "REQ-OPENS",
+      "end": 0.25,
+      "scenarios": [
+        "open-the-hatch"
+      ],
+      "after": {
+        "signal": "state:opening",
+        "holds": "x > 0.5"
+      },
+      "mode": "eventually"
+    },
+    {
+      "id": "faults-when-jammed",
+      "signal": "state:fault",
+      "expect": "x == 1.0",
+      "verifies": "REQ-JAM",
+      "end": 0.1,
+      "scenarios": [
+        "jammed"
+      ],
+      "after": {
+        "signal": "state:opening",
+        "holds": "x > 0.5"
+      },
+      "mode": "eventually"
+    },
+    {
+      "id": "no-false-jam",
+      "signal": "state:fault",
+      "expect": "x == 0.0",
+      "verifies": "REQ-NO-FALSE-JAM",
+      "scenarios": [
+        "open-the-hatch"
+      ]
     }
   ],
   "scenarios": [
@@ -216,6 +303,38 @@
       },
       "dt": 0.01,
       "doc": "A setpoint far past anything the actuator can do."
+    },
+    {
+      "id": "open-the-hatch",
+      "stimulus": {
+        "setpoint": "t < 0.05 ? 0.0 : 0.35",
+        "measured": "0.0"
+      },
+      "dt": 0.01,
+      "doc": "the operator commands open at 50 ms and the control period then runs the hatch out. Without `raises` a scenario could raise only one event name, so the supervisor never left `closed`.",
+      "event": "tick",
+      "raises": [
+        {
+          "at": 0.05,
+          "event": "cmd_open"
+        }
+      ]
+    },
+    {
+      "id": "jammed",
+      "stimulus": {
+        "setpoint": "t < 0.05 ? 0.0 : 5.0",
+        "measured": "0.0"
+      },
+      "dt": 0.01,
+      "doc": "the same command, with the control law pinned against its limit: the hatch is against something it cannot move, and the supervisor is supposed to notice without being told.",
+      "event": "tick",
+      "raises": [
+        {
+          "at": 0.05,
+          "event": "cmd_open"
+        }
+      ]
     }
   ],
   "channels": {

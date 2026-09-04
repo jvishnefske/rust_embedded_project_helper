@@ -57,6 +57,16 @@ class Scenario:
     #: at all. Without it a scenario exercises only the block graph, and a
     #: requirement about what mode the system is in has nothing to attach to.
     event: str | None = None
+    #: Events raised once, at a time, as `[{"at": 0.05, "event": "cmd_open"}]`.
+    #:
+    #: `event` is the clock -- what happens every period. This is the operator
+    #: pressing a button. Without it a scenario could raise exactly one event
+    #: name, repeatedly, so a machine needing a command and THEN a sequence of
+    #: ticks could never leave its initial state. The worked example's
+    #: supervisor was structurally impossible to exercise from `check`, and
+    #: mutation testing found it by reporting that every guard in it could be
+    #: inverted with nothing noticing.
+    raises: tuple[tuple[float, str], ...] = ()
 
 
 def scenario_from_dict(raw: dict) -> Scenario:
@@ -67,6 +77,8 @@ def scenario_from_dict(raw: dict) -> Scenario:
         dt=None if raw.get("dt") is None else float(raw["dt"]),
         doc=raw.get("doc", ""),
         event=raw.get("event"),
+        raises=tuple((float(r["at"]), r["event"])
+                     for r in raw.get("raises", [])),
     )
 
 
@@ -80,6 +92,9 @@ def scenario_to_dict(scenario: Scenario) -> dict:
         out["doc"] = scenario.doc
     if scenario.event is not None:
         out["event"] = scenario.event
+    if scenario.raises:
+        out["raises"] = [{"at": at, "event": name}
+                         for at, name in scenario.raises]
     return out
 
 
@@ -93,7 +108,7 @@ def run_scenario(graph: BlockGraph, scenario: Scenario, *, period: float | None 
     """
     return run(graph, dict(scenario.stimulus), steps=scenario.steps,
                dt=scenario.dt if scenario.dt is not None else period,
-               event=scenario.event, **kwargs)
+               event=scenario.event, raises=scenario.raises, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -142,6 +157,7 @@ def run(
     kinds: dict[str, BlockKind] | None = None,
     machine=None,
     event: str | None = None,
+    raises: tuple[tuple[float, str], ...] = (),
 ) -> Trace:
     """Steps the graph `steps` times, recording every signal.
 
@@ -186,16 +202,17 @@ def run(
 
     run = BlockRun(graph, resolved)
     stepper = None
-    if machine is not None and event is not None:
+    if machine is not None and (event is not None or raises):
         from model_based.device import MachineRun
 
-        if event not in machine.event_names():
-            raise ExprError(
-                f"{event!r} is not an event of {machine.name!r}; there is "
-                f"{', '.join(machine.event_names())}")
+        for name in ([event] if event is not None else []) + [n for _, n in raises]:
+            if name not in machine.event_names():
+                raise ExprError(
+                    f"{name!r} is not an event of {machine.name!r}; there is "
+                    f"{', '.join(machine.event_names())}")
         stepper = MachineRun(machine)
         stepper.start() if hasattr(stepper, "start") else None
-    elif machine is not None or event is not None:
+    elif machine is not None or event is not None or raises:
         findings.append(Finding(
             "WARNING", "machine-not-run",
             machine.name if machine is not None else str(event),
@@ -221,7 +238,16 @@ def run(
             # follows, so a trace and a board cannot disagree about it.
             for name in machine.inputs:
                 stepper.inputs[name] = float(run.last.get(name, 0.0))
-            stepper.dispatch(event)
+            # Scheduled events go first, which is the order a device sees:
+            # a byte lands, and then the period elapses. Whether that is
+            # observable depends on the machine -- `dispatch` fires at most
+            # one transition, so a command and a tick in the same period do
+            # not compose into two moves.
+            for at, name in raises:
+                if abs(now - at) < period / 2:
+                    stepper.dispatch(name)
+            if event is not None:
+                stepper.dispatch(event)
             for state in machine.state_names():
                 series.setdefault(f"state:{state}", []).append(
                     1.0 if stepper.state == state else 0.0)

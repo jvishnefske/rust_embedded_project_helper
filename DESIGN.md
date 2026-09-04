@@ -269,6 +269,14 @@ rule is not "be careful"; it is that the test drives the DOM.
 build for any field that is neither. A capability nobody can reach is not a
 capability, and the register is what stops that being discovered by eye.
 
+**A scenario is a sequence, not a setting.** A scenario could raise one
+event name, every step, which is enough for a periodic control law and not
+enough for any supervisor that has to be commanded. `event` is now the clock
+and `raises` is the schedule. The worked example's own state machine had
+never been simulated by `check` because it *could not be*, and nothing said
+so until mutation testing reported that every guard in it could be inverted
+unobserved.
+
 **Ask the suite, not the check.** Every anti-vacuity rule here judges a
 check in isolation -- an empty window, an anchor that never fires, a check
 nothing ran, an `eventually` with no deadline. None of them can answer the
