@@ -784,6 +784,21 @@ def validate_checks(
                                         "two scenarios share this id"))
             seen_scenarios.add(scenario.id)
 
+    # The classic merge accident: two branches each add REQ-042. The second
+    # one silently inherits the first's verification status and vanishes from
+    # the coverage count, because everything downstream keys requirements by
+    # id. The other half of this project refuses duplicates when a
+    # `RequirementSet` is built; the system document did not.
+    seen_requirements: set[str] = set()
+    for requirement in requirements:
+        if requirement.id in seen_requirements:
+            findings.append(Finding(
+                "ERROR", "duplicate-requirement", requirement.id,
+                "two requirements share this id, so a check verifying it "
+                "cannot say which, and one of them disappears from the "
+                "coverage count"))
+        seen_requirements.add(requirement.id)
+
     verified = {c.verifies for c in checks if c.verifies}
     for requirement in requirements:
         if requirement.id not in verified:

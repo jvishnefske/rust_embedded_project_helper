@@ -2875,3 +2875,105 @@ The cause was `EDQUOT` — a filesystem quota exhausted, largely by cargo build
 trees I had left in the scratchpad across earlier iterations. Freed 2.2 GB of
 my own leavings and it recovered. Worth recording because the failure looked
 like a broken tool and was in fact my own housekeeping.
+
+---
+
+## Iteration 48 — a name that refers to nothing
+
+**The change.** Six rules, all one idea: a string in the document that names
+something must resolve, and a number that means a rate must be one.
+
+**Who this is for.** The team six months in, not the evaluator. Everything
+here is invisible until it is expensive.
+
+**How it started.** `device.compute.inputs` maps a graph input to a field it
+reads. Misspell one and:
+
+```
+$ mbsys validate node.json
+0 error(s), 0 warning(s)
+$ mbsys check node.json
+3/3 judgement(s) passed across 2 scenario(s)
+$ mbsys verify node.json
+FAIL generate   generator raised StopIteration
+```
+
+Three gates; the only one that noticed said `StopIteration`. The sources
+*were* checked — against the fields of the message that raises the compute.
+When a **timer** raises it, which is what a sensor node does, there is no
+such message, so the check was skipped. The runtime reads
+`retained.get(source, 0.0)`, so the right namespace is the union of the
+fields of every message the device subscribes to — a namespace the code
+generator knew and searched, and the validator did not.
+
+**Then a subagent swept for the same shape and found a worse one.**
+`device.tuning` was validated **nowhere**. A misspelled channel emits no
+handler; a misspelled field key matches nothing; a target without a dot is
+dropped by `targets()`. The device accepts the channel, publishes it,
+documents it, and ignores every frame written to it. Somebody turns a knob on
+a running fleet and nothing moves.
+
+That one is worse than the one I set out to fix in a specific way: it is
+invisible to `verify` **against real hardware**. `DeviceRun.apply_tuning`
+uses the same channel guard, the same `targets()` and the same silent skip,
+so the oracle and the generated Rust are wrong identically and the frames
+agree. The project's central claim — the generated code is checked against
+the model rather than trusted — is structurally unable to see it. That is the
+second instance of the shape `clamped_in` exists for, and it means faults
+where both halves read the same unvalidated string can only ever be caught by
+inspection, never by comparison.
+
+**Why I widened the iteration rather than shipping one rule.** Fixing
+`compute.inputs` and leaving `tuning` unvalidated would have been precisely
+the half-application I have spent five iterations criticising. And that is
+the pattern, stated plainly: `timers[].hz <= 0` was refused while `baud` and
+`rate_hz` were not; duplicate check, scenario, block, channel and machine ids
+were refused while requirement ids were not; `compute.inputs` was checked on
+one of the two ways a compute can be raised. Each rule was written once,
+correctly, and left unapplied to its siblings — and every gap was silent.
+
+**What I asked the sweep and what it answered.** I asked specifically whether
+validating leaf-list element types would help, since that has been on the
+standing list for four iterations. The answer was a useful no: of thirteen
+silent findings it would fix **one**. Everything else in that class is
+already loud — just humiliating, because a string where a list of names
+belongs produces `publishes to 's'`, `publishes to 'e'`, `publishes to 'n'`
+and eleven more. So it is a message-quality job, not a soundness one, and I
+have stopped calling it the latter.
+
+**What I did not fix, and it is the more interesting half.** The sweep's
+remaining findings are about the *semantics of checks*, and I do not think
+they have clean answers:
+
+- `"a": true` on a filter coefficient makes `y += 1.0 * (u - y)` — the
+  low-pass is gone — and the check named `smoothed`, verifying a requirement
+  whose text is *"The reported value is smoothed, not raw"*, reports PASS
+  with the raw signal's own range beside it. Green, false, and false in
+  exactly the sentence the requirement states.
+- A check may be narrowed to the one scenario where the interesting thing
+  cannot happen. `hot` is then covered by nothing and the tool says nothing.
+  It already knows how to say "a check nothing ran is not a check that
+  passed"; it has no way to say "a scenario nothing checks is not a scenario
+  that passed."
+- `x == x` passes. `condition-ignores-its-signal` fires only when `x` is
+  absent, so a tautology slips through the middle of it.
+- A telemetry field can silently saturate: `state` is a `u8` fed
+  `uptime_ms`, generating `as u8`, which pins at 255 after a quarter of a
+  second. Caught only at runtime by `clamped`, so a CI job running
+  `validate` + `check` never sees it. The shipped example already maps an
+  unbounded counter into a `u16` that saturates after 55 minutes.
+
+**What I want falsified by a real user.**
+- Whether `unknown-node` should be an ERROR. It is the strictest thing here:
+  a document with a `node` that is not in `channels.nodes` may be someone
+  mid-edit, and I have made that unbuildable rather than merely warned about.
+- Whether the tuning rules are too strict for a document that binds a device
+  before the graph exists. Every shipped example survives, which is the only
+  evidence I have.
+- The hardware-unverified pile has not shrunk and now has a fourth entry:
+  `mbsys watch --port`, the timer path on a board, the generated README's
+  flashing advice, and now the claim that a *correct* tuning binding actually
+  moves a parameter on a running part. Every one of those is reasoned about
+  and not run. I raised this with the user directly at the end of iteration
+  47; it remains the largest single risk in the project and I cannot retire
+  any of it myself.

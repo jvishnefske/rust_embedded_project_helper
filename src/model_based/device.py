@@ -443,6 +443,29 @@ def validate_device(
                     message_fields = {
                         f.name for f in channels.types_by_name()[channel.type].fields
                     }
+            # When a TIMER raises the compute there is no triggering message,
+            # so the sources are read out of whatever arrived last -- the
+            # union of the fields of every message this device subscribes to.
+            # That namespace was known only to the code generator, which
+            # searched it and raised a bare `StopIteration` into the
+            # verification report when it found nothing. So a misspelled
+            # source validated clean, passed `check` (scenarios drive the
+            # graph directly and never exercise the binding at all), and
+            # surfaced as "generator raised StopIteration".
+            #
+            # The reasoning is already written down one finding above, for a
+            # port with no source at all: a law with an unbound input computes
+            # from a zero nobody wrote. A source that names nothing is the
+            # same fault spelled differently -- `retained.get(source, 0.0)`.
+            retained: set[str] = set(message_fields)
+            if channels is not None and not message_fields:
+                for item in binding.inputs:
+                    channel = channels.channels_by_name().get(item.channel)
+                    if channel is None:
+                        continue
+                    message = channels.types_by_name().get(channel.type)
+                    if message is not None:
+                        retained |= {f.name for f in message.fields}
             for port, source in binding.compute.inputs.items():
                 if port not in blocks.inputs:
                     findings.append(Finding(
@@ -456,6 +479,104 @@ def validate_device(
                         f"reads {source!r}, which the triggering message does "
                         f"not carry ({', '.join(sorted(message_fields))})",
                     ))
+                elif not message_fields and source not in retained:
+                    findings.append(Finding(
+                        "ERROR", "unknown-field", f"compute.{port}",
+                        f"reads {source!r}, which no message this device "
+                        f"subscribes to carries, so it would be read as zero "
+                        f"on every tick -- a law computing from a number "
+                        f"nobody wrote. "
+                        + (f"The messages here carry "
+                           f"{', '.join(sorted(retained))}" if retained else
+                           "This device subscribes to nothing, so there is "
+                           "nothing for a timer-driven compute to read"),
+                    ))
+
+    # Nothing looked at `tuning` at all, and every way of getting it wrong
+    # was invisible at every gate this project has. A misspelled channel
+    # emits no dispatch; a misspelled field key matches nothing; a target
+    # without a dot is dropped by `targets()`. The device then accepts the
+    # channel, publishes it, documents it -- and ignores every frame written
+    # to it, while `validate`, `check` and `generate` all say nothing.
+    #
+    # And `verify` cannot help: `DeviceRun.apply_tuning` uses the same
+    # channel guard, the same `targets()` and the same "skip a field that is
+    # not in the message", so the oracle is wrong identically and the frames
+    # agree. Both halves reading the same unvalidated string is the shape
+    # `clamped_in` exists for, and inspection is the only thing that catches
+    # it.
+    # `timers[].hz <= 0` was refused and its siblings were not, so a baud of
+    # zero and a negative channel rate both validated clean -- and a rate of
+    # zero divides straight through the bus-load arithmetic and the schedule.
+    if binding.baud <= 0:
+        findings.append(Finding(
+            "ERROR", "bad-rate", "baud",
+            f"{binding.baud:g} is not a baud rate"))
+
+    if binding.tuning is not None:
+        subject = "tuning"
+        channel = by_topic.get(binding.tuning.channel)
+        if channel is None:
+            findings.append(Finding(
+                "ERROR", "unknown-channel", subject,
+                f"{binding.tuning.channel!r} is not a declared channel, so "
+                f"nothing would ever be tuned: the generated device emits no "
+                f"handler for a channel it does not have"
+                + (f"; there is {', '.join(sorted(by_topic))}"
+                   if by_topic else ""),
+            ))
+        message = None
+        if channel is not None and channels is not None:
+            message = channels.types_by_name().get(channel.type)
+        for name, target in binding.tuning.fields.items():
+            if message is not None and name not in {f.name for f in message.fields}:
+                findings.append(Finding(
+                    "ERROR", "unknown-field", f"{subject}.{name}",
+                    f"{binding.tuning.channel!r} carries no field {name!r}, so "
+                    f"a frame on it would leave this parameter alone; it "
+                    f"carries {', '.join(f.name for f in message.fields)}",
+                ))
+            block, dot, param = target.partition(".")
+            if not (block and dot and param):
+                findings.append(Finding(
+                    "ERROR", "bad-tuning-target", f"{subject}.{name}",
+                    f"{target!r} is not a `<block>.<parameter>`, so it is "
+                    f"silently dropped and this field tunes nothing",
+                ))
+                continue
+            if blocks is None:
+                continue
+            instance = blocks.by_id().get(block)
+            if instance is None:
+                findings.append(Finding(
+                    "ERROR", "unknown-block", f"{subject}.{name}",
+                    f"tunes {block!r}, which is not a block in this graph"
+                    + (f"; there is {', '.join(sorted(b.id for b in blocks.blocks))}"
+                       if blocks.blocks else ""),
+                ))
+            elif param not in instance.params:
+                findings.append(Finding(
+                    "ERROR", "unknown-parameter", f"{subject}.{name}",
+                    f"{block!r} has no parameter {param!r}"
+                    + (f"; it has {', '.join(sorted(instance.params))}"
+                       if instance.params else " (it has none)"),
+                ))
+
+    # A node identity that names nothing became ordinal 0 -- the identity of
+    # whichever node happens to be first. A fleet flashed from documents that
+    # differ only in `node` would then all report as the same one, and the
+    # telemetry field that exists so a reading can say where it came from
+    # would lie. Silent in the oracle too, by the same `if ... else 0`.
+    if binding.node and channels is not None:
+        names = [n.name for n in channels.nodes]
+        if binding.node not in names:
+            findings.append(Finding(
+                "ERROR", "unknown-node", "node",
+                f"{binding.node!r} is not a node of this document, so this "
+                f"part would report the identity of whichever node is first"
+                + (f"; there is {', '.join(names)}" if names else
+                   " (the document declares none)"),
+            ))
 
     if binding.telemetry is None:
         findings.append(Finding(

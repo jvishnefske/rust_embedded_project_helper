@@ -269,6 +269,41 @@ rule is not "be careful"; it is that the test drives the DOM.
 build for any field that is neither. A capability nobody can reach is not a
 capability, and the register is what stops that being discovered by eye.
 
+**A name that refers to nothing is an error, and the namespace it should
+have been checked against is whatever the runtime will actually read.**
+`device.compute.inputs` maps a graph input to a field name. When a message
+raises the compute, the sources were checked against that message. When a
+TIMER raises it -- the ordinary shape of a sensor node -- they were checked
+against nothing, because the code took the triggering message's fields and a
+timer has none.
+
+The runtime reads `retained.get(source, 0.0)`, so the right namespace is the
+union of the fields of every message the device subscribes to. The code
+generator knew that namespace, searched it, and raised a bare
+`StopIteration` into the verification report when it came up empty. The
+validator did not know it.
+
+The reasoning was already written down, one finding away, for a port with no
+source at all: *a law with an unbound input computes from a zero nobody
+wrote*. A source that names nothing is the same fault spelled differently.
+
+The corollary that keeps catching this project out: **when a rule is right,
+apply it to every sibling at once.** `timers[].hz <= 0` was refused and
+`baud` and `rate_hz` were not. Duplicate check, scenario, block, channel and
+machine ids were refused and requirement ids were not. `compute.inputs` was
+checked on one of the two ways a compute can be raised. Each of those was
+written once, correctly, and left half-applied — and every gap was silent.
+
+**Where three gates all say yes, ask which of them could have said no.** A
+typo here passed `validate`, passed `check` 3/3, and would have passed the
+frame comparison as well -- because a scenario drives the block graph
+directly and never exercises the device binding, and because the oracle and
+the firmware both read the same missing name as the same zero. Agreement
+between two halves that are wrong identically is the failure `clamped_in`
+already exists to catch; this is a second instance of it, and it means such
+faults have to be caught by *inspection* at validate time, never by
+comparison downstream.
+
 **The generated crate is a handover, not a listing.** It is read by somebody
 holding a board, and the test of it is not whether the code is good but
 whether a person who has never seen this project can get it running. Given

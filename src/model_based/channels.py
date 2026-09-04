@@ -349,6 +349,15 @@ def validate_channels(
                 f"{channel.type} has no fields, so the channel carries only its "
                 "own arrival as information",
             ))
+        # A rate that is not a rate feeds the bus-load arithmetic directly and
+        # sizes the mesh. `device.timers[].hz` refused this and its siblings
+        # did not.
+        if channel.rate_hz is not None and channel.rate_hz <= 0:
+            findings.append(Finding(
+                "ERROR", "bad-rate", channel.name,
+                f"{channel.rate_hz:g} Hz is not a rate, and it is what the "
+                f"bus-load figures are computed from",
+            ))
         offered = bandwidth_bps(channel, msg, transport)
         if offered is not None:
             load.setdefault(_bus_of(channel, transport), []).append((channel, offered))

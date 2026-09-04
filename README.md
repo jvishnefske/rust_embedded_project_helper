@@ -875,6 +875,71 @@ whole pitch in ten seconds: `check` fails naming the requirement and the range
 it reached, and `review` says which requirement regressed and which parameter
 did it.
 
+#### A source that names nothing
+
+`device.compute.inputs` says which field each graph input reads. Misspell one
+and, until now:
+
+```
+$ mbsys validate node.json
+0 error(s), 0 warning(s)
+
+$ mbsys check node.json
+3/3 judgement(s) passed across 2 scenario(s)
+
+$ mbsys verify node.json
+FAIL generate   generator raised StopIteration
+```
+
+Three gates, and the only one that noticed said `StopIteration`.
+
+The sources *were* checked — against the fields of the message that raises
+the compute. When a **timer** raises it, which is what a sensor node does,
+there is no such message, so the check was skipped entirely. At runtime the
+device reads `retained.get(source, 0.0)`: the union of the fields of every
+message it subscribes to, defaulting to zero. That namespace was known to the
+code generator, which searched it and raised when it found nothing, and was
+not known to the validator.
+
+```
+ERROR unknown-field [device:compute.raw]
+  reads 'zzz', which no message this device subscribes to carries, so it
+  would be read as zero on every tick -- a law computing from a number
+  nobody wrote. The messages here carry raw
+```
+
+The reasoning was already in the file, one finding away, for a port with no
+source at all: *a law with an unbound input computes from a zero nobody
+wrote*. It was applied to missing ports and not to misspelled sources.
+
+An adversarial sweep for the same shape then found a worse one. **`device.
+tuning` was not validated at all.** Misspell the channel and the generated
+device emits no handler; misspell a field and it matches nothing; write
+`lp_a` instead of `lp.a` and `targets()` drops it. The part accepts the
+channel, publishes it, documents it, and ignores every frame written to it —
+so somebody turns a knob on a running fleet and nothing moves. And this one
+was invisible even to `verify` **against real hardware**, because the oracle
+uses the same channel guard, the same target parsing and the same silent
+skip: both halves are wrong identically and the frames agree.
+
+Three more of the same kind went with it. A `device.node` naming nothing
+became ordinal 0 — the identity of whichever node is listed first, so a fleet
+flashed from documents differing only in `node` would all claim to be the
+same one, in the field that exists precisely so a reading can say where it
+came from. Duplicate *requirement* ids were accepted, though duplicate check,
+scenario, block, channel and machine ids were all refused. And `baud` and a
+channel's `rate_hz` were unchecked while `timers[].hz <= 0` was refused — the
+same rule, never applied to its siblings.
+
+**Why the gates downstream could not have caught it.** A scenario drives the
+block graph directly, so `check` never exercises the device binding — that is
+correct, a scenario is about the model rather than the wiring, and it is
+exactly why the binding needs a gate of its own. And the frame comparison
+could not help either: the oracle and the generated firmware both read the
+missing name as the same zero, so they agree, which is the shape
+`clamped_in` already exists to catch. A fault where both halves are wrong
+identically has to be found by inspection, never by comparison.
+
 #### The generated crate is a handover
 
 `mbsys firmware model.json -o fw/` writes a crate somebody else will build and

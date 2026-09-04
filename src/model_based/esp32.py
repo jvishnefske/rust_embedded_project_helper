@@ -275,9 +275,16 @@ def _message_field_type(
         (i for i in binding.inputs if i.event == binding.compute.on),
         # Timer-driven: nothing raises it, so take the channel that carries
         # the field, which is the one the retained sample comes from.
-        next(i for i in binding.inputs
-             if any(f.name == wanted_field for f in
-                    _message_for(document.channels, i.channel).fields)))
+        next((i for i in binding.inputs
+              if any(f.name == wanted_field for f in
+                     _message_for(document.channels, i.channel).fields)), None))
+    if raiser is None:
+        # `validate_device` reports this properly, with the names that would
+        # have worked. Reaching here means somebody generated without
+        # validating, and a bare StopIteration in the report is not an answer.
+        raise DeviceError(
+            f"compute input {port!r} reads {wanted_field!r}, which no message "
+            f"this device subscribes to carries")
     channel = document.channels.channels_by_name()[raiser.channel]
     message = document.channels.types_by_name()[channel.type]
     wanted = binding.compute.inputs[port]
