@@ -20,6 +20,74 @@
     {
       "id": "REQ-IDLE-STILL",
       "text": "With no stick and no rotation, every motor sits at throttle."
+    },
+    {
+      "id": "REQ-HOVER-QUIESCENT",
+      "text": "With centred sticks, no measured rotation and a steady throttle, every axis demand is exactly zero and every motor sits exactly on the filtered throttle. No state may leak a bias into the mixer."
+    },
+    {
+      "id": "REQ-THROTTLE-SLEW",
+      "text": "The throttle filter attenuates a throttle step to at most 60% of the commanded value for the first 12 ms, reaches 90% of it within 50 ms, and never exceeds the commanded throttle."
+    },
+    {
+      "id": "REQ-RATE-FILTER",
+      "text": "Each gyro filter attenuates a rate step to at most 60% of it for the first 6 ms and reaches 90% of it within 24 ms. Slower loses phase margin; faster passes gyro noise into the motors."
+    },
+    {
+      "id": "REQ-DEADBAND-QUIET",
+      "text": "Stick dither whose amplitude is inside the 0.02 deadband produces exactly zero demand on every axis, and every motor stays exactly on the filtered throttle."
+    },
+    {
+      "id": "REQ-DEADBAND-WIDTH",
+      "text": "On a slow ramp of 0.05 per second the deadband must still be closed at 0.38 s and must have opened by 0.42 s: the edge is at a stick deflection of 0.02 plus or minus 10%."
+    },
+    {
+      "id": "REQ-WINDUP-CLAMP",
+      "text": "Held hard over against an axis that cannot respond, each integrator reaches its clamp and stops there: the integral contribution never exceeds the clamp times the integral gain, on any axis."
+    },
+    {
+      "id": "REQ-WINDUP-RATE",
+      "text": "The roll integrator must not reach half its clamp before 0.3 s of a 0.5 rad/s step, and must reach the clamp by 0.7 s. This pins the integration rate, which the clamp value alone does not."
+    },
+    {
+      "id": "REQ-WINDUP-RESIDUAL",
+      "text": "After the stick is centred following a saturating hold, the residual demand left by the wound-up integrator does not exceed 0.03, so no motor is biased by more than 3% of full scale."
+    },
+    {
+      "id": "REQ-WINDUP-RECOVER",
+      "text": "After a full command reversal the roll integrator leaves its clamp within 0.75 s. NOTE: 0.75 s is the measured behaviour of the present design, not a handling-qualities target; the clamp is applied downstream of the accumulator, so the accumulator itself is unbounded and this figure grows with the length of the preceding hold."
+    },
+    {
+      "id": "REQ-AXIS-TRACKS",
+      "text": "A step of 0.5 on any axis produces a demand of the correct sign within 100 ms, and the settled demand lies inside the design envelope for that axis -- a band wide enough for an ordinary retune and narrow enough that a gain error of a factor of two leaves it."
+    },
+    {
+      "id": "REQ-DEMAND-RANGE",
+      "text": "No axis demand ever leaves the actuator range of -1 to 1, and a command far beyond the controller's authority drives the demand to the full range rather than somewhere short of it."
+    },
+    {
+      "id": "REQ-MIXER-ROLL",
+      "text": "Positive roll demand raises m1 and m4 by exactly the demand and lowers m2 and m3 by exactly the demand, above the filtered throttle. m1 and m4 are on one side of the roll axis, m2 and m3 on the other."
+    },
+    {
+      "id": "REQ-MIXER-PITCH",
+      "text": "Positive pitch demand raises m3 and m4 by exactly the demand and lowers m1 and m2 by exactly the demand, above the filtered throttle. m3 and m4 are on one end of the pitch axis, m1 and m2 on the other."
+    },
+    {
+      "id": "REQ-MIXER-YAW",
+      "text": "Positive yaw demand raises m1 and m3 by exactly the demand and lowers m2 and m4 by exactly the demand, above the filtered throttle. m1 and m3 are the diagonal pair turning one way, m2 and m4 the diagonal pair turning the other."
+    },
+    {
+      "id": "REQ-AUTHORITY-DEGRADE",
+      "text": "When the demands exceed what the mixer can deliver, every motor is clipped into 0 to 1 and the sign of each axis differential still follows the sign of that axis demand: an axis may lose magnitude at saturation but must not reverse."
+    },
+    {
+      "id": "REQ-YAW-NO-D",
+      "text": "No derivative term is applied to yaw: the yaw derivative path contributes exactly zero, so gyro noise on the yaw axis cannot reach the motors through it."
+    },
+    {
+      "id": "REQ-D-DAMPS",
+      "text": "The derivative path opposes a rise in measured rate on roll and pitch: it is damping, and a sign error there is positive feedback on the fastest path in the loop."
     }
   ],
   "checks": [
@@ -79,6 +147,690 @@
       "scenarios": [
         "hover"
       ]
+    },
+    {
+      "id": "hover-demands-zero",
+      "signal": "roll_demand",
+      "expect": "fabs(x) <= 1.0e-6 && fabs(pitch_demand) <= 1.0e-6 && fabs(yaw_demand) <= 1.0e-6",
+      "verifies": "REQ-HOVER-QUIESCENT",
+      "scenarios": [
+        "hover"
+      ]
+    },
+    {
+      "id": "hover-motors-at-throttle",
+      "signal": "m1",
+      "expect": "fabs(x - thr_filt) <= 1.0e-6 && fabs(m2 - thr_filt) <= 1.0e-6 && fabs(m3 - thr_filt) <= 1.0e-6 && fabs(m4 - thr_filt) <= 1.0e-6",
+      "verifies": "REQ-HOVER-QUIESCENT",
+      "scenarios": [
+        "hover"
+      ]
+    },
+    {
+      "id": "deadband-quiet-demands",
+      "signal": "roll_demand",
+      "expect": "fabs(x) <= 1.0e-6 && fabs(pitch_demand) <= 1.0e-6 && fabs(yaw_demand) <= 1.0e-6",
+      "verifies": "REQ-DEADBAND-QUIET",
+      "scenarios": [
+        "stick-noise"
+      ]
+    },
+    {
+      "id": "deadband-quiet-motors",
+      "signal": "m1",
+      "expect": "fabs(x - thr_filt) <= 1.0e-6 && fabs(m2 - thr_filt) <= 1.0e-6 && fabs(m3 - thr_filt) <= 1.0e-6 && fabs(m4 - thr_filt) <= 1.0e-6",
+      "verifies": "REQ-DEADBAND-QUIET",
+      "scenarios": [
+        "stick-noise"
+      ]
+    },
+    {
+      "id": "roll-deadband-closed",
+      "signal": "roll_db",
+      "expect": "x == 0.0",
+      "verifies": "REQ-DEADBAND-WIDTH",
+      "end": 0.38,
+      "scenarios": [
+        "stick-ramp"
+      ]
+    },
+    {
+      "id": "roll-deadband-opens",
+      "signal": "roll_db",
+      "expect": "x > 0.0",
+      "verifies": "REQ-DEADBAND-WIDTH",
+      "end": 0.42,
+      "scenarios": [
+        "stick-ramp"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "pitch-deadband-closed",
+      "signal": "pitch_db",
+      "expect": "x == 0.0",
+      "verifies": "REQ-DEADBAND-WIDTH",
+      "end": 0.38,
+      "scenarios": [
+        "stick-ramp"
+      ]
+    },
+    {
+      "id": "pitch-deadband-opens",
+      "signal": "pitch_db",
+      "expect": "x > 0.0",
+      "verifies": "REQ-DEADBAND-WIDTH",
+      "end": 0.42,
+      "scenarios": [
+        "stick-ramp"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "yaw-deadband-closed",
+      "signal": "yaw_db",
+      "expect": "x == 0.0",
+      "verifies": "REQ-DEADBAND-WIDTH",
+      "end": 0.38,
+      "scenarios": [
+        "stick-ramp"
+      ]
+    },
+    {
+      "id": "yaw-deadband-opens",
+      "signal": "yaw_db",
+      "expect": "x > 0.0",
+      "verifies": "REQ-DEADBAND-WIDTH",
+      "end": 0.42,
+      "scenarios": [
+        "stick-ramp"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "throttle-filter-attenuates",
+      "signal": "thr_filt",
+      "expect": "x <= 0.6 * in_throttle",
+      "verifies": "REQ-THROTTLE-SLEW",
+      "end": 0.012,
+      "scenarios": [
+        "throttle-step"
+      ]
+    },
+    {
+      "id": "throttle-filter-catches-up",
+      "signal": "thr_filt",
+      "expect": "x >= 0.9 * in_throttle",
+      "verifies": "REQ-THROTTLE-SLEW",
+      "end": 0.05,
+      "scenarios": [
+        "throttle-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "throttle-filter-no-overshoot",
+      "signal": "thr_filt",
+      "expect": "x <= in_throttle + 1.0e-6",
+      "verifies": "REQ-THROTTLE-SLEW"
+    },
+    {
+      "id": "roll-rate-filter-attenuates",
+      "signal": "roll_filt",
+      "expect": "x <= 0.6 * in_roll_gyro",
+      "verifies": "REQ-RATE-FILTER",
+      "end": 0.006,
+      "scenarios": [
+        "gyro-step"
+      ]
+    },
+    {
+      "id": "roll-rate-filter-catches-up",
+      "signal": "roll_filt",
+      "expect": "x >= 0.9 * in_roll_gyro",
+      "verifies": "REQ-RATE-FILTER",
+      "end": 0.024,
+      "scenarios": [
+        "gyro-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "pitch-rate-filter-attenuates",
+      "signal": "pitch_filt",
+      "expect": "x <= 0.6 * in_pitch_gyro",
+      "verifies": "REQ-RATE-FILTER",
+      "end": 0.006,
+      "scenarios": [
+        "gyro-step"
+      ]
+    },
+    {
+      "id": "pitch-rate-filter-catches-up",
+      "signal": "pitch_filt",
+      "expect": "x >= 0.9 * in_pitch_gyro",
+      "verifies": "REQ-RATE-FILTER",
+      "end": 0.024,
+      "scenarios": [
+        "gyro-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "yaw-rate-filter-attenuates",
+      "signal": "yaw_filt",
+      "expect": "x <= 0.6 * in_yaw_gyro",
+      "verifies": "REQ-RATE-FILTER",
+      "end": 0.006,
+      "scenarios": [
+        "gyro-step"
+      ]
+    },
+    {
+      "id": "yaw-rate-filter-catches-up",
+      "signal": "yaw_filt",
+      "expect": "x >= 0.9 * in_yaw_gyro",
+      "verifies": "REQ-RATE-FILTER",
+      "end": 0.024,
+      "scenarios": [
+        "gyro-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "roll-d-opposes-rate",
+      "signal": "roll_dfilt",
+      "expect": "x <= 1.0e-9",
+      "verifies": "REQ-D-DAMPS",
+      "end": 0.05,
+      "scenarios": [
+        "gyro-step"
+      ]
+    },
+    {
+      "id": "roll-d-bounded",
+      "signal": "roll_dfilt",
+      "expect": "x >= -0.06",
+      "verifies": "REQ-D-DAMPS",
+      "scenarios": [
+        "gyro-step"
+      ]
+    },
+    {
+      "id": "roll-d-has-authority",
+      "signal": "roll_dfilt",
+      "expect": "x <= -0.05",
+      "verifies": "REQ-D-DAMPS",
+      "end": 0.03,
+      "scenarios": [
+        "gyro-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "pitch-d-opposes-rate",
+      "signal": "pitch_dfilt",
+      "expect": "x <= 1.0e-9",
+      "verifies": "REQ-D-DAMPS",
+      "end": 0.05,
+      "scenarios": [
+        "gyro-step"
+      ]
+    },
+    {
+      "id": "pitch-d-bounded",
+      "signal": "pitch_dfilt",
+      "expect": "x >= -0.06",
+      "verifies": "REQ-D-DAMPS",
+      "scenarios": [
+        "gyro-step"
+      ]
+    },
+    {
+      "id": "pitch-d-has-authority",
+      "signal": "pitch_dfilt",
+      "expect": "x <= -0.05",
+      "verifies": "REQ-D-DAMPS",
+      "end": 0.03,
+      "scenarios": [
+        "gyro-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "yaw-has-no-d",
+      "signal": "yaw_dfilt",
+      "expect": "fabs(x) <= 1.0e-9",
+      "verifies": "REQ-YAW-NO-D"
+    },
+    {
+      "id": "roll-integral-authority",
+      "signal": "roll_i",
+      "expect": "fabs(x) <= 0.02700001",
+      "verifies": "REQ-WINDUP-CLAMP"
+    },
+    {
+      "id": "pitch-integral-authority",
+      "signal": "pitch_i",
+      "expect": "fabs(x) <= 0.02700001",
+      "verifies": "REQ-WINDUP-CLAMP"
+    },
+    {
+      "id": "yaw-integral-authority",
+      "signal": "yaw_i",
+      "expect": "fabs(x) <= 0.03600001",
+      "verifies": "REQ-WINDUP-CLAMP"
+    },
+    {
+      "id": "pitch-integrator-clamped",
+      "signal": "pitch_iclamp",
+      "expect": "fabs(x) <= 0.3",
+      "verifies": "REQ-WINDUP-CLAMP"
+    },
+    {
+      "id": "yaw-integrator-clamped",
+      "signal": "yaw_iclamp",
+      "expect": "fabs(x) <= 0.3",
+      "verifies": "REQ-WINDUP-CLAMP"
+    },
+    {
+      "id": "roll-integrator-reaches-clamp",
+      "signal": "roll_iclamp",
+      "expect": "x >= 0.2995",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 0.7,
+      "scenarios": [
+        "roll-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "pitch-integrator-reaches-clamp",
+      "signal": "pitch_iclamp",
+      "expect": "x >= 0.2995",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 0.7,
+      "scenarios": [
+        "pitch-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "yaw-integrator-reaches-clamp",
+      "signal": "yaw_iclamp",
+      "expect": "x >= 0.2995",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 0.7,
+      "scenarios": [
+        "yaw-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "roll-integrator-reaches-negative-clamp",
+      "signal": "roll_iclamp",
+      "expect": "x <= -0.2995",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 0.7,
+      "scenarios": [
+        "windup-negative"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "pitch-integrator-reaches-negative-clamp",
+      "signal": "pitch_iclamp",
+      "expect": "x <= -0.2995",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 0.7,
+      "scenarios": [
+        "windup-negative"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "yaw-integrator-reaches-negative-clamp",
+      "signal": "yaw_iclamp",
+      "expect": "x <= -0.2995",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 0.7,
+      "scenarios": [
+        "windup-negative"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "roll-integrator-not-too-fast",
+      "signal": "roll_iclamp",
+      "expect": "x <= 0.15",
+      "verifies": "REQ-WINDUP-RATE",
+      "end": 0.3,
+      "scenarios": [
+        "roll-step"
+      ]
+    },
+    {
+      "id": "pitch-integrator-not-too-fast",
+      "signal": "pitch_iclamp",
+      "expect": "x <= 0.15",
+      "verifies": "REQ-WINDUP-RATE",
+      "end": 0.3,
+      "scenarios": [
+        "pitch-step"
+      ]
+    },
+    {
+      "id": "yaw-integrator-not-too-fast",
+      "signal": "yaw_iclamp",
+      "expect": "x <= 0.15",
+      "verifies": "REQ-WINDUP-RATE",
+      "end": 0.3,
+      "scenarios": [
+        "yaw-step"
+      ]
+    },
+    {
+      "id": "windup-residual-bounded",
+      "signal": "roll_demand",
+      "expect": "fabs(x) <= 0.03",
+      "verifies": "REQ-WINDUP-RESIDUAL",
+      "start": 1.1,
+      "scenarios": [
+        "windup-hold"
+      ]
+    },
+    {
+      "id": "windup-residual-motors",
+      "signal": "m1",
+      "expect": "fabs(x - thr_filt) <= 0.03",
+      "verifies": "REQ-WINDUP-RESIDUAL",
+      "start": 1.1,
+      "scenarios": [
+        "windup-hold"
+      ]
+    },
+    {
+      "id": "windup-unwinds-after-reversal",
+      "signal": "roll_iclamp",
+      "expect": "x <= 0.29",
+      "verifies": "REQ-WINDUP-RECOVER",
+      "end": 0.75,
+      "scenarios": [
+        "windup-reversal"
+      ],
+      "after": {
+        "signal": "in:roll_cmd",
+        "holds": "x < -0.5"
+      },
+      "mode": "eventually"
+    },
+    {
+      "id": "roll-settles-in-envelope",
+      "signal": "roll_demand",
+      "expect": "x >= 0.07 && x <= 0.125",
+      "verifies": "REQ-AXIS-TRACKS",
+      "start": 0.5,
+      "scenarios": [
+        "roll-step"
+      ]
+    },
+    {
+      "id": "pitch-settles-in-envelope",
+      "signal": "pitch_demand",
+      "expect": "x >= 0.07 && x <= 0.125",
+      "verifies": "REQ-AXIS-TRACKS",
+      "start": 0.5,
+      "scenarios": [
+        "pitch-step"
+      ]
+    },
+    {
+      "id": "yaw-settles-in-envelope",
+      "signal": "yaw_demand",
+      "expect": "x >= 0.105 && x <= 0.19",
+      "verifies": "REQ-AXIS-TRACKS",
+      "start": 0.5,
+      "scenarios": [
+        "yaw-step"
+      ]
+    },
+    {
+      "id": "pitch-follows",
+      "signal": "pitch_demand",
+      "expect": "x > 0.05",
+      "verifies": "REQ-AXIS-TRACKS",
+      "end": 0.1,
+      "scenarios": [
+        "pitch-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "yaw-follows",
+      "signal": "yaw_demand",
+      "expect": "x > 0.05",
+      "verifies": "REQ-AXIS-TRACKS",
+      "end": 0.1,
+      "scenarios": [
+        "yaw-step"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "roll-demand-range",
+      "signal": "roll_demand",
+      "expect": "fabs(x) <= 1.0",
+      "verifies": "REQ-DEMAND-RANGE"
+    },
+    {
+      "id": "pitch-demand-range",
+      "signal": "pitch_demand",
+      "expect": "fabs(x) <= 1.0",
+      "verifies": "REQ-DEMAND-RANGE"
+    },
+    {
+      "id": "all-axes-reach-positive-authority",
+      "signal": "roll_demand",
+      "expect": "x >= 0.999 && pitch_demand >= 0.999 && yaw_demand >= 0.999",
+      "verifies": "REQ-DEMAND-RANGE",
+      "end": 0.2,
+      "scenarios": [
+        "authority-limit"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "all-axes-reach-negative-authority",
+      "signal": "roll_demand",
+      "expect": "x <= -0.999 && pitch_demand <= -0.999 && yaw_demand <= -0.999",
+      "verifies": "REQ-DEMAND-RANGE",
+      "start": 0.5,
+      "end": 0.9,
+      "scenarios": [
+        "authority-limit"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "roll-reaches-full-authority",
+      "signal": "roll_demand",
+      "expect": "x >= 0.999",
+      "verifies": "REQ-DEMAND-RANGE",
+      "end": 0.1,
+      "scenarios": [
+        "windup-hold"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "mixer-roll-m1",
+      "signal": "m1",
+      "expect": "fabs(x - (thr_filt + roll_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-ROLL",
+      "scenarios": [
+        "roll-step"
+      ]
+    },
+    {
+      "id": "mixer-roll-m2",
+      "signal": "m2",
+      "expect": "fabs(x - (thr_filt - roll_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-ROLL",
+      "scenarios": [
+        "roll-step"
+      ]
+    },
+    {
+      "id": "mixer-roll-m3",
+      "signal": "m3",
+      "expect": "fabs(x - (thr_filt - roll_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-ROLL",
+      "scenarios": [
+        "roll-step"
+      ]
+    },
+    {
+      "id": "mixer-roll-m4",
+      "signal": "m4",
+      "expect": "fabs(x - (thr_filt + roll_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-ROLL",
+      "scenarios": [
+        "roll-step"
+      ]
+    },
+    {
+      "id": "mixer-pitch-m1",
+      "signal": "m1",
+      "expect": "fabs(x - (thr_filt - pitch_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-PITCH",
+      "scenarios": [
+        "pitch-step"
+      ]
+    },
+    {
+      "id": "mixer-pitch-m2",
+      "signal": "m2",
+      "expect": "fabs(x - (thr_filt - pitch_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-PITCH",
+      "scenarios": [
+        "pitch-step"
+      ]
+    },
+    {
+      "id": "mixer-pitch-m3",
+      "signal": "m3",
+      "expect": "fabs(x - (thr_filt + pitch_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-PITCH",
+      "scenarios": [
+        "pitch-step"
+      ]
+    },
+    {
+      "id": "mixer-pitch-m4",
+      "signal": "m4",
+      "expect": "fabs(x - (thr_filt + pitch_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-PITCH",
+      "scenarios": [
+        "pitch-step"
+      ]
+    },
+    {
+      "id": "mixer-yaw-m1",
+      "signal": "m1",
+      "expect": "fabs(x - (thr_filt + yaw_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-YAW",
+      "scenarios": [
+        "yaw-step"
+      ]
+    },
+    {
+      "id": "mixer-yaw-m2",
+      "signal": "m2",
+      "expect": "fabs(x - (thr_filt - yaw_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-YAW",
+      "scenarios": [
+        "yaw-step"
+      ]
+    },
+    {
+      "id": "mixer-yaw-m3",
+      "signal": "m3",
+      "expect": "fabs(x - (thr_filt + yaw_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-YAW",
+      "scenarios": [
+        "yaw-step"
+      ]
+    },
+    {
+      "id": "mixer-yaw-m4",
+      "signal": "m4",
+      "expect": "fabs(x - (thr_filt - yaw_demand)) <= 1.0e-5",
+      "verifies": "REQ-MIXER-YAW",
+      "scenarios": [
+        "yaw-step"
+      ]
+    },
+    {
+      "id": "roll-differential-follows-demand",
+      "signal": "m1",
+      "expect": "(x + m4 - m2 - m3) * roll_demand >= 0.0",
+      "verifies": "REQ-AUTHORITY-DEGRADE"
+    },
+    {
+      "id": "pitch-differential-follows-demand",
+      "signal": "m1",
+      "expect": "(m3 + m4 - x - m2) * pitch_demand >= 0.0",
+      "verifies": "REQ-AUTHORITY-DEGRADE"
+    },
+    {
+      "id": "yaw-differential-follows-demand",
+      "signal": "m1",
+      "expect": "(x + m3 - m2 - m4) * yaw_demand >= 0.0",
+      "verifies": "REQ-AUTHORITY-DEGRADE"
+    },
+    {
+      "id": "motors-clip-both-ends-at-saturation",
+      "signal": "m2",
+      "expect": "x <= 1.0e-6 && m1 >= 0.999999 && m3 >= 0.999999 && m4 >= 0.999999",
+      "verifies": "REQ-AUTHORITY-DEGRADE",
+      "end": 0.5,
+      "scenarios": [
+        "authority-limit"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "roll-integral-reaches-authority",
+      "signal": "roll_i",
+      "expect": "fabs(x) >= 0.0265",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 1.0,
+      "scenarios": [
+        "windup-hold"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "pitch-integral-reaches-authority",
+      "signal": "pitch_i",
+      "expect": "fabs(x) >= 0.0265",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 1.0,
+      "scenarios": [
+        "windup-negative"
+      ],
+      "mode": "eventually"
+    },
+    {
+      "id": "yaw-integral-reaches-authority",
+      "signal": "yaw_i",
+      "expect": "fabs(x) >= 0.0355",
+      "verifies": "REQ-WINDUP-CLAMP",
+      "end": 1.0,
+      "scenarios": [
+        "windup-negative"
+      ],
+      "mode": "eventually"
     }
   ],
   "scenarios": [
@@ -108,6 +860,113 @@
       },
       "steps": 400,
       "dt": 0.002
+    },
+    {
+      "id": "pitch-step",
+      "stimulus": {
+        "pitch_cmd": "t < 0.05 ? 0.0 : 0.5",
+        "throttle": "0.4"
+      },
+      "steps": 400,
+      "dt": 0.002,
+      "doc": "the roll step, on pitch. Without it half the mixer is never driven."
+    },
+    {
+      "id": "yaw-step",
+      "stimulus": {
+        "yaw_cmd": "t < 0.05 ? 0.0 : 0.5",
+        "throttle": "0.4"
+      },
+      "steps": 400,
+      "dt": 0.002,
+      "doc": "the roll step, on yaw. Before this scenario existed no stimulus reached the yaw axis at all and every yaw parameter was unexercised."
+    },
+    {
+      "id": "throttle-step",
+      "stimulus": {
+        "throttle": "0.6"
+      },
+      "dt": 0.002,
+      "doc": "a throttle step from cold, to pin the throttle filter's rise rather than only its final value."
+    },
+    {
+      "id": "gyro-step",
+      "stimulus": {
+        "throttle": "0.4",
+        "roll_gyro": "0.4",
+        "pitch_gyro": "0.4",
+        "yaw_gyro": "0.4"
+      },
+      "dt": 0.002,
+      "doc": "a step of measured rate on all three axes with the sticks centred: the disturbance case. It pins the rate filters' rise and the sign of the derivative path."
+    },
+    {
+      "id": "stick-noise",
+      "stimulus": {
+        "throttle": "0.4",
+        "roll_cmd": "0.015 * sin(40.0 * t)",
+        "pitch_cmd": "0.015 * cos(33.0 * t)",
+        "yaw_cmd": "0.015 * sin(27.0 * t)"
+      },
+      "steps": 500,
+      "dt": 0.002,
+      "doc": "the stick dithers by 0.015, inside the 0.02 deadband, on all three axes at once. Nothing should come out."
+    },
+    {
+      "id": "stick-ramp",
+      "stimulus": {
+        "throttle": "0.4",
+        "roll_cmd": "0.05 * t",
+        "pitch_cmd": "0.05 * t",
+        "yaw_cmd": "0.05 * t"
+      },
+      "steps": 500,
+      "dt": 0.002,
+      "doc": "a 0.05/s ramp on every axis walks the stick out through the deadband edge. At 0.05/s the 0.02 edge is crossed at 0.4 s, which is what makes the width measurable rather than merely present."
+    },
+    {
+      "id": "windup-hold",
+      "stimulus": {
+        "throttle": "0.4",
+        "roll_cmd": "t < 0.05 ? 0.0 : (t < 1.05 ? 8.0 : 0.0)"
+      },
+      "steps": 800,
+      "dt": 0.002,
+      "doc": "the airframe is restrained -- the stick is held hard over at 8 rad/s for a full second and the gyro never moves, so the error never goes away. This is what actually winds the integrator up: the demand is past the actuator's authority and stays there. At 1.05 s the stick is centred."
+    },
+    {
+      "id": "windup-reversal",
+      "stimulus": {
+        "throttle": "0.4",
+        "roll_cmd": "t < 0.05 ? 0.0 : (t < 1.05 ? 1.0 : -1.0)"
+      },
+      "steps": 1100,
+      "dt": 0.002,
+      "doc": "a full second of held command, then a full reversal. The accumulator has to unwind before the integral term can change sign, and how long that takes is the measure of the anti-windup."
+    },
+    {
+      "id": "windup-negative",
+      "stimulus": {
+        "throttle": "0.4",
+        "roll_cmd": "t < 0.05 ? 0.0 : (t < 1.05 ? -8.0 : 0.0)",
+        "pitch_cmd": "t < 0.05 ? 0.0 : (t < 1.05 ? -8.0 : 0.0)",
+        "yaw_cmd": "t < 0.05 ? 0.0 : (t < 1.05 ? -8.0 : 0.0)"
+      },
+      "steps": 800,
+      "dt": 0.002,
+      "doc": "the restrained hold again, hard over the other way, on all three axes at once. Without it the lower half of every integrator clamp is a number no run has ever reached."
+    },
+    {
+      "id": "authority-limit",
+      "stimulus": {
+        "throttle": "0.9",
+        "roll_cmd": "t < 0.05 ? 0.0 : (t < 0.5 ? 9.0 : -9.0)",
+        "pitch_cmd": "t < 0.05 ? 0.0 : (t < 0.5 ? 9.0 : -9.0)",
+        "yaw_cmd": "t < 0.05 ? 0.0 : (t < 0.5 ? 9.0 : -9.0)"
+      },
+      "steps": 500,
+      "dt": 0.002,
+      "doc": "every axis commanded far past what the mixer can deliver, at 0.9 throttle, then reversed. Three motors clip high and one clips low; this is the case where an axis can be silently lost."
     }
   ],
   "blockKinds": [

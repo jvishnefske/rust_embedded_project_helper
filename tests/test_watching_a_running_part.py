@@ -231,3 +231,83 @@ class TestEveryRealisationAgrees(unittest.TestCase):
         result = equivalence(document, substrates=("oracle", "host"))
         self.assertFalse(result.vacuous, result.table())
         self.assertTrue(result.agree, result.table())
+
+
+class TestAListenerDoesNotDisturbTheBoard(unittest.TestCase):
+    """`watch` opened the port the way a FLASHER does and then reset the part.
+
+    Opening a serial port asserts DTR and RTS by default. On a board with a
+    bridge chip that pair is wired to IO0 and EN, so opening it IS a reset;
+    on a native USB-serial-JTAG part the reset takes the whole USB device
+    down and every handle onto it dies -- including the one `watch` is
+    holding. And `verify` derived its reset strategy from the model's
+    `interface` while `watch` did not, so a model declaring
+    `usb-serial-jtag` got the bridge-chip dance anyway.
+
+    The board is already running. A listener resets nothing and touches no
+    control line.
+    """
+
+    def test_the_link_is_opened_without_control_lines(self):
+        import inspect
+
+        from model_based import system_cli
+        source = inspect.getsource(system_cli._watch_link)
+        self.assertIn("control_lines=False", source)
+
+    def test_the_serial_branch_does_not_reset(self):
+        """The virtual branch still starts its device -- that one is ours to
+        start. A board is not."""
+        import inspect
+
+        from model_based import system_cli
+        source = inspect.getsource(system_cli._watch_link)
+        serial_branch = source[source.index("if args.port:"):
+                               source.index("if CARGO is None:")]
+        self.assertIn("SerialLink", serial_branch)
+        self.assertNotIn("reset(", serial_branch)
+
+    def test_the_link_supports_being_opened_quietly(self):
+        import inspect
+
+        from model_based.esp_rom import SerialLink
+        self.assertIn("control_lines",
+                      inspect.signature(SerialLink.__init__).parameters)
+
+    def test_a_flasher_still_asserts_them(self):
+        """`verify` is about to write an image and must be able to reset."""
+        import inspect
+
+        from model_based import verify
+        source = inspect.getsource(verify.verify)
+        self.assertIn('strategy = "usb-jtag" if binding.interface', source)
+
+    def test_the_silence_message_does_not_blame_a_timer_that_exists(self):
+        """It ended with "a model with no timer only answers when asked",
+        which is untrue of the one model anybody will point this at."""
+        import inspect
+
+        from model_based import system_cli
+        source = inspect.getsource(system_cli.cmd_watch)
+        self.assertIn("if not binding.timers", source)
+
+
+class TestAnUnreachedDeviceIsNotVerified(unittest.TestCase):
+    """`--no-build` against a port that does not exist printed VERIFIED and
+    exited 0, two lines above "Nothing was connected, so nothing ran"."""
+
+    def test_the_verdict_is_guarded(self):
+        import inspect
+
+        from model_based import system_cli
+        source = inspect.getsource(system_cli.cmd_verify)
+        self.assertIn('nothing_ran = report.device_kind == "none"', source)
+        self.assertIn("not nothing_ran", source)
+
+    def test_it_reaches_the_exit_code(self):
+        import inspect
+
+        from model_based import system_cli
+        source = inspect.getsource(system_cli.cmd_verify)
+        verdict = source[source.index("return 0 if report.ok"):]
+        self.assertIn("nothing_ran", verdict)

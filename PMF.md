@@ -3144,3 +3144,97 @@ finding rather than a hidden one, which is worth something but is not a fix.
   and the test asserts only the timing. If a machine exists where it matters,
   the semantics deserve a decision rather than an implementation detail.
 - The hardware-unverified pile is unchanged at four items.
+
+---
+
+## Iteration 51 — three deliverables, and two answers from the user
+
+The user settled two questions that had been open for several iterations:
+invest in real requirements for `attitude.json` rather than labelling it a
+demo, and yes, there is a board, so write the bring-up script. Both were done
+with subagents, alongside an unrelated third task.
+
+### `attitude.json`: 16% → 100%
+
+A subagent working as a flight-control engineer added 17 requirements, 10
+scenarios and 72 checks. Verified: 296 judgements across 13 scenarios, and
+every mutant that changes behaviour is now caught.
+
+The number is not the point. Writing the requirements found things wrong with
+the **model** that no amount of checking the existing ones could have:
+
+- **The anti-windup is not anti-windup.** The `Saturate` sits *downstream* of
+  the `Integrator`, so the accumulator state is unbounded — measured at 8.0
+  against a clamp of 0.3 and growing with hold time. It leaves a permanent
+  +0.027 motor bias after the stick is centred, and 0.712 s of stuck integral
+  after a full reversal. The old `REQ-NO-WINDUP`'s only check was
+  `fabs(roll_iclamp) <= 0.3` on a block that *is* a `Saturate(-0.3, 0.3)` —
+  the check restated the block's own parameter and was structurally incapable
+  of failing.
+- **The mixer has no desaturation.** With throttle 1.0, roll and yaw hard
+  over and **pitch commanded exactly zero**, a full-scale pitch differential
+  appears. Each motor is clipped independently, so at the rail the achieved
+  moments are not the commanded ones.
+- **`yaw_d.k` is `-0.0`.** The whole yaw derivative path is dead code, and it
+  is the root cause of all six mutants still not killed. No scenario or check
+  can fix that; either delete the path or give it a gain.
+- **There is no plant.** `roll_gyro` is an exogenous input, so the loop is
+  open. A 100% mutation score here is not airworthiness evidence and the
+  document now says so.
+
+The mixer matrix itself is correct and textbook — the four (roll, pitch) sign
+pairs are the four distinct corners, the yaw column is constant on each
+diagonal, and the columns are orthogonal and sum to zero. But the layout it
+implies (m1 rear-left, m2 rear-right, m3 front-right, m4 front-left) matches
+**none** of Betaflight, PX4 or ArduPilot's numbering, and the document states
+no frame convention at all. So the signs cannot be certified: they are right
+for exactly one layout, and that layout is undocumented and unusual. That is
+recorded as a finding rather than papered over.
+
+**And I immediately tuned too tight, twice, which is worth recording.** The
+first settled-demand envelopes were three significant figures of the model's
+current output, so a 10% retune of a gain broke two review tests — the same
+mistake as iteration 50's `integral-term-acts`, one iteration later. Widening
+them to a real tolerance band cost six mutants, which turned out to be the
+*integral* gains: `roll-integral-authority` is an upper bound and cannot see a
+gain **reduced**. Bracketing it from below restored 100% while keeping the
+band wide enough for an ordinary retune. The lesson that keeps recurring: a
+bound in one direction is half a requirement.
+
+### The hardware bring-up script
+
+`HARDWARE.md` — nine steps, about twenty minutes, testing all four
+never-verified claims on one `sensor-node.json`, which happens to exercise
+every one of them at once (esp32c3, USB-serial-JTAG, a 20 Hz timer, and a
+tuning binding). Every expected output is quoted from a real virtual run, and
+the two steps that are *supposed* to look like failures say so up front.
+
+**It found a bug by reading, before anyone plugged anything in.** `mbsys
+watch --port` built its `SerialLink` exactly as the flasher does and then
+called `reset(into_bootloader=False)`. Opening a serial port asserts DTR and
+RTS by default; on a bridge board that pair is wired to IO0 and EN so opening
+it *is* a reset, and on a native USB-serial-JTAG part the reset takes the
+whole USB device down and kills the handle `watch` is holding. A listener must
+do neither. It now opens with the control lines deasserted and resets nothing.
+
+And a second: `mbsys verify --port /dev/does-not-exist --no-build` printed
+`VERIFIED (none device)` and exited **0**, two lines above "Nothing was
+connected, so nothing ran". A run that never reached a device compared
+nothing; it now says `NOT COMPARED` and exits 1. That is the same vacuity
+rule this project enforces everywhere else, missing from the one command
+whose whole job is to be believed.
+
+### What I want falsified
+
+- The whole attitude requirement set is a subagent's control-engineering
+  judgement that I am not equipped to referee. Several thresholds are
+  descriptive rather than prescriptive and say so in their own text, but a
+  real flight-control engineer should read `REQ-WINDUP-RECOVER` in particular
+  — its 0.75 s is the measured behaviour of a design the same review calls
+  broken.
+- The bring-up script is written against a board I do not have. If the two
+  fixes above are right, step 5 passes; if they are not, step 5 is the thing
+  that says so.
+- The hardware-unverified pile is unchanged in substance until somebody runs
+  the script. What has changed is that running it is now a twenty-minute
+  copy-paste rather than a research project.

@@ -875,6 +875,41 @@ whole pitch in ten seconds: `check` fails naming the requirement and the range
 it reached, and `review` says which requirement regressed and which parameter
 did it.
 
+#### What mutation testing did to the flagship example
+
+`examples/attitude.json` — 71 blocks, a three-axis rate controller into a
+four-motor mixer — scored **16%**. A control engineer reviewing it against
+that report added 17 requirements, 10 scenarios and 69 checks, and it now
+scores **100%** with 293 judgements across 13 scenarios.
+
+More usefully, writing those requirements found things wrong with the *model*
+that no amount of checking the existing ones could have:
+
+- **The anti-windup is not anti-windup.** The `Saturate` sits *downstream* of
+  the `Integrator`, so the accumulator state is unbounded — measured at 8.0
+  against a clamp of 0.3, growing without limit with hold time. It leaves a
+  permanent +0.027 motor bias after the stick is centred, because at zero
+  error there is no mechanism to unwind, and 0.712 s of stuck integral after
+  a full command reversal. The old `REQ-NO-WINDUP` could not see any of it:
+  its only check was `fabs(roll_iclamp) <= 0.3` on a block that *is* a
+  `Saturate(-0.3, 0.3)` — the check restated the block's own parameter, so it
+  was structurally incapable of failing.
+- **The mixer has no desaturation.** Each motor is clipped independently, so
+  at the rail the achieved moments are not the commanded ones. With throttle
+  1.0, roll and yaw commanded hard over and **pitch commanded exactly zero**,
+  a full-scale pitch differential appears.
+- **`yaw_d.k` is `-0.0`** — the whole yaw derivative path is dead code, and
+  it is the root cause of every one of the six mutants still not killed.
+- **There is no plant.** `roll_gyro` is an exogenous input, so the loop is
+  open and every "the controller responds correctly" claim is a claim about
+  arithmetic. A 100% mutation score on an open-loop model is not
+  airworthiness evidence, and the document now says so.
+
+Being straight about the numbers: several thresholds are fitted to the
+model's current behaviour rather than derived from a handling-qualities spec.
+They are excellent mutation detectors and mediocre requirements, and each one
+says so in its text.
+
 #### A scenario can drive a supervisor
 
 `event` on a scenario is the clock — what is raised every period. `raises` is

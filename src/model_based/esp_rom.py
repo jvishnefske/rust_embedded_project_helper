@@ -561,6 +561,7 @@ class SerialLink(Link):
         baud: int = 115200,
         timeout: float = 0.05,
         strategy: str = "classic",
+        control_lines: bool = True,
     ) -> None:
         try:
             import serial
@@ -576,7 +577,22 @@ class SerialLink(Link):
         #: ``usb-jtag`` is the sequence the ESP32's own USB controller watches
         #: for, which is a different order and needs the port reopened after.
         self.strategy = strategy
-        self.port = serial.Serial(port, baudrate=baud, timeout=timeout)
+        if control_lines:
+            self.port = serial.Serial(port, baudrate=baud, timeout=timeout)
+            return
+        # Opening a port asserts DTR and RTS by default. On a board with a
+        # bridge chip that pair is wired to IO0 and EN, so opening it IS a
+        # reset; on a native USB-serial-JTAG part the reset takes the whole
+        # USB device down with it and every handle onto it dies. A LISTENER
+        # must do neither -- the board is already running and the entire point
+        # is to hear what it is saying.
+        self.port = serial.Serial()
+        self.port.port = port
+        self.port.baudrate = baud
+        self.port.timeout = timeout
+        self.port.dtr = False
+        self.port.rts = False
+        self.port.open()
 
     def write(self, data: bytes) -> None:
         try:

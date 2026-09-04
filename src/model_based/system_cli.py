@@ -381,7 +381,13 @@ def cmd_verify(args) -> int:
                 continue
             print(f"       {key:<22} {value}")
     print()
-    if report.uncompared:
+    # A run that never reached a device compared nothing, whatever the
+    # stages that did run say. `--no-build` against an unreachable port used
+    # to print VERIFIED and exit 0, two lines above "Nothing was connected,
+    # so nothing ran" -- which is the vacuity this project refuses everywhere
+    # else, in the one command whose whole job is to be believed.
+    nothing_ran = report.device_kind == "none"
+    if report.uncompared or nothing_ran:
         print("NOT COMPARED", f"({report.device_kind} device)")
         for stage in report.uncompared:
             print(f"{stage.detail}.")
@@ -410,7 +416,7 @@ def cmd_verify(args) -> int:
     # A stage nobody could score is not a stage that passed. Exiting zero here
     # would put a green tick in somebody's CI for a comparison that never ran,
     # which is the failure `checks.py` refuses on the model side.
-    return 0 if report.ok and not report.uncompared else 1
+    return 0 if report.ok and not report.uncompared and not nothing_ran else 1
 
 
 def cmd_watch(args) -> int:
@@ -475,9 +481,15 @@ def cmd_watch(args) -> int:
     finally:
         link.close()
     if not seen:
-        print("# nothing arrived. A part flashed over UART0 does not speak on "
-              "its own USB socket; and a model with no timer only answers when "
-              "asked.", file=sys.stderr)
+        reason = ("a part flashed over UART0 does not speak on its own USB "
+                  "socket -- check which connector the cable is in"
+                  if binding.interface == "uart0" else
+                  "the cable may be in the bridge socket rather than the "
+                  "chip's own USB one")
+        if not binding.timers:
+            reason += ("; and this model declares no timer, so the part only "
+                       "answers when something is sent to it")
+        print(f"# nothing arrived. {reason}.", file=sys.stderr)
         return 1
     return 0
 
@@ -513,13 +525,16 @@ def _watch_link(document, binding, args):
     if args.port:
         from model_based.esp_rom import SerialLink
         try:
-            link = SerialLink(args.port, binding.baud)
+            # Not a flasher: no reset at all, and the control lines left
+            # alone. `verify` resets because it is about to write an image;
+            # this is about to listen to an image that is already running,
+            # and resetting it would restart the thing being observed -- or,
+            # on a native USB-serial-JTAG part, re-enumerate the device and
+            # kill the handle we are holding.
+            link = SerialLink(args.port, binding.baud, control_lines=False)
         except (RuntimeError, OSError) as error:
             print(f"error: {error}", file=sys.stderr)
             return None, ""
-        # Do NOT reset into the bootloader: the part is already running and
-        # this is a listener, not a flasher.
-        link.reset(into_bootloader=False)
         return link, "real"
 
     if CARGO is None:

@@ -137,14 +137,19 @@ class TestTheReviewStaysReadable(unittest.TestCase):
                         f"only outputs should be named, got {named}")
 
         text = render(result)
-        self.assertLess(len(text.splitlines()), 20, text)
+        # The invariant is the RATIO, not a line count: 150-odd signals move
+        # and only the handful that leave the model are named. The absolute
+        # number grew when this model gained ten scenarios, which is the
+        # report doing its job across more runs rather than getting worse.
+        self.assertLess(len(text.splitlines()), 40, text)
+        self.assertLess(len(text.splitlines()), len(result.signals) // 3, text)
         self.assertIn("internal signal(s) downstream", text)
         self.assertIn("roll_p].params.k", text)
 
-    def test_it_names_the_output_that_nothing_judges(self):
-        """`roll-follows` is scoped to one scenario, so under the others the
-        roll demand escapes unjudged. That is the whole point of the section
-        and it is invisible in a green build."""
+    def test_a_retune_of_that_size_is_not_a_regression(self):
+        """It is the most ordinary edit there is, and the settled-demand
+        envelopes are a tolerance band for exactly this reason. A check that
+        goes red when somebody retunes by a tenth is a check they turn off."""
         from model_based.review import review
 
         before = json.loads(MODEL.read_text(encoding="utf-8"))
@@ -152,11 +157,42 @@ class TestTheReviewStaysReadable(unittest.TestCase):
         for block in after["blocks"]["blocks"]:
             if block["id"] == "roll_p":
                 block["params"]["k"] = 0.18
+        result = review(document_from_dict(before), document_from_dict(after))
+        self.assertTrue(result.ok, [v.check for v in result.regressions])
+
+    def test_it_names_the_output_that_nothing_judges(self):
+        """An output that moves and that no check watches is the hole a
+        reviewer has to decide about, and it is invisible in a green build.
+
+        This model no longer has such a hole -- every output is judged in
+        every scenario now -- so the hole is CONSTRUCTED, which is the
+        stronger test anyway: it does not depend on an example staying
+        incomplete.
+        """
+        from model_based.review import review
+
+        before = json.loads(MODEL.read_text(encoding="utf-8"))
+        # Narrow every check that watches the roll demand down to one
+        # scenario, so under the rest it escapes unjudged. A signal counts as
+        # watched if any check's CONDITION reads it, not only if it is the
+        # check's own signal -- the mixer checks name `roll_demand` inside
+        # their expressions -- so both have to be narrowed.
+        for check in before["checks"]:
+            if (check["signal"] == "roll_demand"
+                    or "roll_demand" in check["expect"]):
+                check["scenarios"] = ["roll-step"]
+        after = json.loads(json.dumps(before))
+        for block in after["blocks"]["blocks"]:
+            if block["id"] == "roll_p":
+                block["params"]["k"] = 0.18
 
         result = review(document_from_dict(before), document_from_dict(after))
-        self.assertTrue(result.ok, "nothing broke")
-        self.assertEqual({("gust", "roll_demand")},
-                         {(s.scenario, s.signal) for s in result.unwatched})
+        self.assertTrue(result.ok, "nothing broke; this is a coverage warning")
+        holes = {(s.scenario, s.signal) for s in result.unwatched}
+        self.assertTrue(holes, "the constructed hole was not reported")
+        self.assertEqual({"roll_demand"}, {signal for _, signal in holes})
+        self.assertNotIn("roll-step", {scenario for scenario, _ in holes},
+                         "the one scenario it is still checked in")
 
 
 if __name__ == "__main__":
