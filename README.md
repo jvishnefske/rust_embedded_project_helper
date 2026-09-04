@@ -875,6 +875,54 @@ whole pitch in ten seconds: `check` fails naming the requirement and the range
 it reached, and `review` says which requirement regressed and which parameter
 did it.
 
+#### A run that compared nothing is not a pass
+
+`mbsys verify` is the claim this project rests on: the generated firmware and
+the model agree, frame for frame. It ran against one document in the test
+suite, and `examples/sensor-node.json` -- the timer-driven sensor node, the
+model that matches an actual devkit -- reported
+
+```
+FAIL behaviour  0.52s  Device agrees with the model
+                       0/19 telemetry frames match the model
+NOT VERIFIED (virtual device)
+```
+
+for as long as timers have existed. Two causes.
+
+`DeviceRun.tick`, the oracle's model of a timer expiry, **had no caller in
+the verification harness.** It was written when timers were, documented, and
+covered by six tests -- and the script that drives a device delivered
+messages and never advanced the clock, so every frame the timer produced was
+one the model had not predicted.
+
+And the host simulator fired its timers on `Instant::now()`, so how many
+ticks landed between two arriving messages was a fact about how fast the
+harness happened to run. That is not merely unpredicted, it is unpredictable,
+and a comparison against it is not a test. So the simulator has two clocks. By default the wall
+clock, because a node that reports without being asked is the entire point of
+a timer and the live view in the browser needs one. With `--clock=stream`,
+which is what `verify` runs, each timer fires once per frame delimiter -- and
+a lone zero is an empty frame the decoder already ignores, so a clock pulse
+costs nothing on the wire and needs no second protocol.
+
+Every shipped document with a device binding is inside the gate now, and a
+premise test fails if none of them declares a timer.
+
+The trade is stated where it is made. The boot stage reads *"the timers fire
+on the input stream, so their frames are exact and their PERIOD is not
+tested"* -- and against a real board, where the part runs its own clock, the
+frames it volunteers between the ones we asked for are not ours to predict,
+so the comparison is refused rather than scored:
+
+```
+NOT COMPARED (real device)
+```
+
+which exits non-zero. A stage nobody could score is not a stage that passed;
+that argument was settled on the model side by `checks.py`, where a check
+nothing ran against fails, and it is the same claim one layer down.
+
 #### The errors are the reference
 
 There is no schema document, and that is on purpose. Put a key this document

@@ -89,6 +89,18 @@ class Report:
     def ok(self) -> bool:
         return all(stage.ok for stage in self.stages)
 
+    @property
+    def uncompared(self) -> list["Stage"]:
+        """Stages that could not honestly be scored either way.
+
+        Distinct from a failure and distinct from a pass. `checks.py` settled
+        this argument for the model side -- a check nothing ran against is
+        not a pass -- and a verification that compared nothing is the same
+        claim one layer down, so it must not report VERIFIED and must not
+        exit zero into somebody's CI.
+        """
+        return [s for s in self.stages if s.evidence.get("compared") is False]
+
     def add(self, stage: Stage) -> Stage:
         self.stages.append(stage)
         return stage
@@ -96,6 +108,7 @@ class Report:
     def as_dict(self) -> dict[str, Any]:
         return {
             "ok": self.ok,
+            "compared": not self.uncompared,
             "device_kind": self.device_kind,
             "stages": [s.as_dict() for s in self.stages],
         }
@@ -401,8 +414,28 @@ def default_script(
             expected = oracle.deliver(item.channel, {
                 name: float(value) for name, value in values.items()
             })
+            # And then the clock. The device fires each timer once per frame
+            # boundary, so a frame arriving is also a tick -- and a tick
+            # publishes whether or not anything moved. `DeviceRun.tick` has
+            # existed since timers did and nothing here had ever called it,
+            # so every frame the timer produced was a frame the model had not
+            # predicted and the comparison was hopeless by construction.
+            for timer in binding.timers:
+                expected += oracle.tick(timer.event)
             payload = bytes([order[item.channel]]) + encode_message(message, values)
             steps.append(Step(label, item.channel, values, cobs_encode(payload), expected))
+
+    # A model may have timers and no inbound bindings at all -- a sensor that
+    # only reports is the ordinary shape of one -- and such a document had no
+    # steps, so `verify` compared an empty list and called it a failure. A
+    # lone delimiter is an empty frame the decoder ignores and the clock
+    # counts, which is exactly a tick with nothing else in it.
+    if binding.timers and not steps:
+        for index in range(repeats):
+            expected = []
+            for timer in binding.timers:
+                expected += oracle.tick(timer.event)
+            steps.append(Step(f"tick ×{index + 1}", "", {}, b"\x00", expected))
     return steps
 
 
@@ -625,7 +658,10 @@ def verify(
         else:
             device = VirtualDevice(
                 chip=binding.chip,
-                application=Application(artifact(root, "sim")),
+                # The deterministic clock: see `uncomparable` and
+                # `_ticking_sim_bin`. Harmless for a model with no timers.
+                application=Application(artifact(root, "sim"),
+                                        ("--clock=stream",)),
             )
             link = VirtualLink(device)
             report.device_kind = "virtual"
@@ -709,15 +745,34 @@ def verify(
             "running the image that was just written"
             if port is not None else
             "running a HOST BUILD of the generated firmware: same app, same "
-            "state machine, same wire format, with the UART replaced by a pipe",
+            "state machine, same wire format, with the UART replaced by a pipe"
+            + (" and the clock by the input stream" if binding.timers else ""),
             note=(
                 f"this is the flashed {architecture(chip)} image, on the part"
                 if port is not None else
                 f"the flashed {architecture(chip)} image is verified by digest, "
                 "not executed here"
+                # Timers are the one thing a host run cannot ask about
+                # honestly. Their frames are compared exactly, because the
+                # harness owns the clock -- which is also why nothing here is
+                # evidence that the chip's timer keeps its period.
+                + ("; the timers fire on the input stream, so their frames are "
+                   "exact and their PERIOD is not tested" if binding.timers else "")
             ),
         )
 
+        # `equivalence` already refuses a comparison it cannot make honestly.
+        # So does this one.
+        why = uncomparable(binding, port)
+        if why is not None:
+            finish = _timed(report, "behaviour", "Device agrees with the model")
+            finish(
+                True, f"NOT COMPARED: {why}",
+                note="run without --port to compare frames exactly; that run "
+                     "drives the timer from the input stream",
+                compared=False,
+            )
+            return report
         finish = _timed(report, "behaviour", "Device agrees with the model")
         observed = exchange(link, steps)
         ok, rows = compare_observed(document, binding, steps, observed)
@@ -743,6 +798,25 @@ def verify(
         return report
     finally:
         link.close()
+
+
+def uncomparable(binding: DeviceBinding, port: str | None) -> str | None:
+    """Why a frame-for-frame comparison cannot be made here, if it cannot.
+
+    A real board runs its own clock. How many timer frames it volunteers
+    between two of the harness's is a fact about the board, not about the
+    model, so the sequence is not ours to predict and scoring it either way
+    would be a confident statement about arithmetic nobody got wrong.
+
+    The host simulator has no such problem: its clock IS the input stream, so
+    the comparison there is exact -- which is the whole reason that trade was
+    made.
+    """
+    if port is not None and binding.timers:
+        return ("this model declares a timer and the part is running its own "
+                "clock, so the frames it volunteers between the ones we asked "
+                "for are not ours to predict")
+    return None
 
 
 def clamped_in(

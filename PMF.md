@@ -2595,3 +2595,110 @@ too.
 - Still untouched, and now the oldest item on the list: the generated crate
   ships no README, no `rust-toolchain.toml` and no flash command, so the last
   mile to a board is folklore.
+
+---
+
+## Iteration 45 — the gate had one document inside it
+
+**The change.** `mbsys verify` now actually verifies a timer-driven device,
+and every shipped model with a device binding is inside the gate.
+
+**What the subagent found.** A firmware engineer given forty minutes and a
+notional ESP32 on the desk generated the crate for `examples/sensor-node.json`
+— the timer-driven, USB-serial-JTAG example, the one that matches a real
+devkit — and ran the tool's own verification:
+
+```
+FAIL behaviour  0.52s  Device agrees with the model
+                       0/19 telemetry frames match the model
+NOT VERIFIED (virtual device)
+```
+
+Zero of nineteen. Exit 1. On a shipped example, of the exact use case this
+project chose to be about. Their remark: *I would have flashed a board and
+stared at garbage.*
+
+**Why this over the documentation gaps they also found.** Their report is
+full of real omissions — the flash offset exists only in the stdout of a
+command you must already have run, `cargo build` with no arguments fails with
+cargo suggesting exactly the wrong fix, there is no way to watch a running
+board, the generated firmware crate has no README. Every one of those costs a
+newcomer time. None of them is a claim that is false.
+
+This one is. The sentence the whole project rests on — *the generated Rust
+and the model agree, frame for frame* — could not be demonstrated for any
+model with a timer, which is every distributed sensor node, which is the case
+the tool was pointed at. Documentation gaps lose an afternoon. A verification
+gate that fails on the vendor's own example loses the argument.
+
+**Two causes, and the first is this project's signature bug, for the fifth
+time.** `DeviceRun.tick` — the oracle's model of a timer expiry, written when
+timers were, carefully documented, covered by six tests in
+`test_external_mode.py` — **had no caller in `verify.py`.** The script
+delivered messages and never advanced the clock, so every frame the device's
+timer produced was a frame the model had not predicted. Designed, documented,
+tested in isolation, unreachable from the path that matters: after
+`catalogue(extra=)` (32), the warning contract (35), `Timer` with no driver
+(38), `find_unknown_keys` after the raises (42), and `DeviceRun.tick` now.
+
+The second cause is subtler and I think more interesting. The host simulator
+fired its timers on `Instant::now()`. So the number of ticks between two
+arriving messages was a fact about how fast the harness happened to run —
+unpredictable in principle, not merely unpredicted. Even with the oracle
+ticking, the comparison could not have been exact. The simulator's UART was already
+replaced by a pipe; its clock could be too.
+
+**And making that the only clock was wrong, which five tests said immediately.**
+A node that reports without being asked is what a timer is *for*, and the
+browser's live view depends on exactly that — `test_it_reports_without_being_
+asked_anything` failed, correctly. So the simulator has two clocks: the wall
+clock by default, and `--clock=stream` when the caller needs the frame
+sequence to be a function of the input. `verify` asks for the second; the live
+view keeps the first. A lone zero is an empty frame the decoder already
+ignores, so a clock pulse costs nothing on the wire and needs no second
+protocol.
+
+16/16 frames now, and all four shipped documents with a device binding
+verify.
+
+**What it cost, said out loud.** Replacing the clock buys an exact comparison
+and gives up the one question a timer exists to answer. The boot stage now
+reads *"the timers fire on the input stream, so their frames are exact and
+their PERIOD is not tested"* — the same discipline as `NOT COMPARED — a
+matrix with one row agrees with itself`, which the previous evaluator singled
+out as the thing that made them trust the tool. An instrument that changes
+what it measures has to change what it claims.
+
+**The test that would have caught it.** `test_verify.py` ran the chain
+against `example-system.json` and nothing else. Every shipped document with a
+device is inside it now, plus a premise test that fails if none of them
+declares a timer — because a suite that quietly stops covering the timer path
+is the same defect one level up.
+
+**What I want falsified by a real user.**
+- Whether replacing the clock is honest enough. I believe the frames are the
+  interesting content and the period is a hardware question, but somebody
+  whose requirement is "the node reports at 20 Hz ± 1%" will read
+  `VERIFIED (virtual device)` and want more than a footnote saying period is
+  untested.
+- `verify --port` against real silicon. Working through this I realised the
+  change makes the real-board comparison *worse-founded*, not better: the
+  harness's delimiters now imply a tick count, and a board's own timer fires
+  as well, so the frame sequences cannot line up. They never could — before
+  this iteration the same run mismatched for the opposite reason — but the
+  tool used to report that as a confident `FAIL`. It now refuses: `NOT
+  COMPARED (real device)`, non-zero exit, with the reason. That is the honest
+  state of the art and it is also an admission that **the timer path is not
+  verified on hardware at all**, only in simulation. Solving it properly
+  means the harness reading the board's own uptime out of the frames and
+  aligning on that, which is a real piece of work and not this iteration's.
+  This is the thing I would most want a board pointed at.
+- The documentation gaps the same session found and this iteration did not
+  touch, in their priority order: no way to watch a running board (`mbsys
+  monitor` does not exist, and the wire is COBS binary so a terminal is
+  useless — while the generated crate contains a complete decoder no binary
+  exposes); the generated firmware crate has no README, so the target triple,
+  the `rustup target add` line, the build command and the flash offset are
+  each somewhere else or nowhere; bare `cargo build` fails with cargo
+  suggesting `cargo add esp_hal`, which would corrupt the crate; and
+  `src/blocks.rs` is the one generated file with no header saying what it is.

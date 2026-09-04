@@ -269,6 +269,35 @@ rule is not "be careful"; it is that the test drives the DOM.
 build for any field that is neither. A capability nobody can reach is not a
 capability, and the register is what stops that being discovered by eye.
 
+**A gate applies to everything it claims to cover.** `mbsys verify` is the
+claim this project rests on -- the generated firmware and the model agree,
+frame for frame -- and the suite ran it against exactly one document. The
+distributed sensor node, the model that matches an actual devkit, reported
+`0/19 telemetry frames match` and had done since timers existed. Nobody saw
+it because nothing ran it. Every shipped document with a device binding is
+inside the gate now, and a premise test fails if none of them declares a
+timer, because a suite that silently stops covering the timer path is the
+same defect one level up.
+
+**A measuring instrument may have a clock the harness owns; a device may
+not.** The host simulator fired its timers on `Instant::now()`, so how many
+ticks landed between two arriving messages was a fact about how fast the
+harness happened to run. Nothing can predict that, and comparing a model
+against it is not a test.
+
+It has two clocks now. The default is still the wall clock, because a node
+that reports without being asked is what a timer is FOR and the live view
+depends on it -- making the deterministic one the default broke five tests
+that were right. `verify` passes `--clock=stream`, where each timer fires
+once per frame delimiter; a lone zero is already an empty frame the decoder
+ignores, so a clock pulse costs nothing on the wire. Which clock is running
+is the caller's choice and is named at the call site.
+
+That is a real narrowing and the report says so: *the timers fire on the
+input stream, so their frames are exact and their PERIOD is not tested*. The
+same rule as `NOT COMPARED -- a matrix with one row agrees with itself`. An
+instrument that changes what it measures has to change what it claims.
+
 **A model that will not RUN says so, not only one that will not load.** A
 two-state machine that no scenario fires validated silently: no error, no
 warning, and the failure surfaced later at `check` as *"no signal named

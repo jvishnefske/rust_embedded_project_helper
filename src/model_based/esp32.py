@@ -754,25 +754,42 @@ fn main() {{
 
 
 def _ticking_sim_bin(document: SystemDocument, binding: DeviceBinding) -> str:
-    """The simulator for a model with timers.
+    """The simulator for a model with timers, with two clocks.
 
-    Reading stdin blocks, and a node that only speaks when spoken to is the
-    thing timers exist to stop -- so the read moves to a thread and the main
-    loop polls it between ticks. The device does this with a non-blocking
-    peripheral read; the shape is the same and so is the order.
+    By default it runs on the wall clock, which is what a node on a desk does
+    and what the live view in the browser needs: a sensor holding steady still
+    reports, and a device that only spoke when spoken to would be
+    indistinguishable from one that had stopped.
+
+    `--clock=stream` replaces that with the input stream: each timer fires
+    once per frame boundary, per zero byte. That is what `verify` runs,
+    because on a wall clock the number of ticks between two arriving messages
+    is a fact about how fast the harness happened to run -- not merely
+    unpredicted but unpredictable, and a comparison against it is not a test.
+    `verify` reported 0/19 on this project's own sensor-node example for as
+    long as timers have existed.
+
+    A lone zero is an empty frame the decoder already ignores, so a clock
+    pulse costs nothing on the wire and needs no second protocol. What
+    neither mode can tell you is whether the chip's timer keeps its period;
+    only a board answers that.
     """
     crate = document.crate_name
-    init = "".join(
+    wall_init = "".join(
         f"    // {t.event}: every {t.period_ms:g} ms.\n"
         f"    let mut due_{t.event} = Instant::now();\n"
         f"    let every_{t.event} = Duration::from_micros({round(t.period_ms * 1000)});\n"
         for t in binding.timers
     )
-    tick = "".join(
-        f"        if Instant::now() >= due_{t.event} {{\n"
-        f"            due_{t.event} += every_{t.event};\n"
-        f"            app.on_{t.event}(&mut StdoutSink);\n"
-        f"        }}\n"
+    wall_tick = "".join(
+        f"            if Instant::now() >= due_{t.event} {{\n"
+        f"                due_{t.event} += every_{t.event};\n"
+        f"                app.on_{t.event}(&mut StdoutSink);\n"
+        f"            }}\n"
+        for t in binding.timers
+    )
+    stream_tick = "".join(
+        f"                app.on_{t.event}(&mut StdoutSink);\n"
         for t in binding.timers
     )
     return (
@@ -781,7 +798,13 @@ def _ticking_sim_bin(document: SystemDocument, binding: DeviceBinding) -> str:
 //!
 //! This is not a second implementation of the device. It links the same
 //! `app`, the same generated state machine and the same wire format; only the
-//! UART is replaced. What it cannot tell you about is the HAL.
+//! UART is replaced by a pipe. What it cannot tell you about is the HAL.
+//!
+//! Two clocks. By default the timers run on the wall clock, which is what a
+//! node on a desk does. With `--clock=stream` each timer fires once per frame
+//! boundary on stdin instead, so the same input always produces the same
+//! frames -- which is what makes them predictable, and what `verify` uses.
+//! Neither says anything about whether the chip's timer keeps its period.
 
 use std::io::{{Read, Write}};
 use std::sync::mpsc::{{channel, RecvTimeoutError}};
@@ -802,6 +825,23 @@ impl Sink for StdoutSink {{
 }}
 
 fn main() {{
+    let from_stream = std::env::args().any(|arg| arg == "--clock=stream");
+    let mut app = App::new();
+    app.start();
+
+    if from_stream {{
+        // The delimiter is the clock, so the frame sequence is a function of
+        // the input and nothing else.
+        let mut byte = [0u8; 1];
+        let mut input = std::io::stdin();
+        while let Ok(1) = input.read(&mut byte) {{
+            app.push(byte[0], &mut StdoutSink);
+            if byte[0] == 0 {{
+{stream_tick}            }}
+        }}
+        return;
+    }}
+
     // stdin blocks, and the timers must not wait on it.
     let (tx, rx) = channel::<u8>();
     std::thread::spawn(move || {{
@@ -814,16 +854,14 @@ fn main() {{
         }}
     }});
 
-    let mut app = App::new();
-    app.start();
-{init}
+{wall_init}
     loop {{
         match rx.recv_timeout(Duration::from_millis(1)) {{
             Ok(byte) => app.push(byte, &mut StdoutSink),
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {{}}
         }}
-{tick}    }}
+{wall_tick}    }}
 }}
 '''
     )

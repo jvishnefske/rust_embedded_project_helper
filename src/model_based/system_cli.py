@@ -370,7 +370,15 @@ def cmd_verify(args) -> int:
                 continue
             print(f"       {key:<22} {value}")
     print()
-    print("VERIFIED" if report.ok else "NOT VERIFIED", f"({report.device_kind} device)")
+    if report.uncompared:
+        print("NOT COMPARED", f"({report.device_kind} device)")
+        for stage in report.uncompared:
+            print(f"{stage.detail}.")
+            if stage.evidence.get("note"):
+                print(f"{stage.evidence['note']}.")
+    else:
+        print("VERIFIED" if report.ok else "NOT VERIFIED",
+              f"({report.device_kind} device)")
     if report.device_kind == "virtual":
         print(
             "The image was built and written and its digest checked, but what ran\n"
@@ -379,7 +387,10 @@ def cmd_verify(args) -> int:
         )
     else:
         print("The image was executed by the part itself.")
-    return 0 if report.ok else 1
+    # A stage nobody could score is not a stage that passed. Exiting zero here
+    # would put a green tick in somebody's CI for a comparison that never ran,
+    # which is the failure `checks.py` refuses on the model side.
+    return 0 if report.ok and not report.uncompared else 1
 
 
 def cmd_mesh(args) -> int:

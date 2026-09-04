@@ -227,8 +227,14 @@ class Application:
     rather than letting "flashed and talking" imply more than it is.
     """
 
-    def __init__(self, executable: str | Path) -> None:
+    def __init__(self, executable: str | Path, args: tuple[str, ...] = ()) -> None:
         self.executable = str(executable)
+        #: What the caller needs the simulator to be. `verify` asks for
+        #: `--clock=stream` so the frame sequence is a function of the input
+        #: and can be predicted; the live view leaves it on the wall clock,
+        #: because a node that only speaks when spoken to is not the thing
+        #: being demonstrated.
+        self.args = tuple(args)
         self.process: subprocess.Popen | None = None
         self.output: queue.Queue[bytes] = queue.Queue()
         self._reader: threading.Thread | None = None
@@ -236,7 +242,7 @@ class Application:
     def start(self) -> None:
         self.stop()
         self.process = subprocess.Popen(
-            [self.executable],
+            [self.executable, *self.args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
