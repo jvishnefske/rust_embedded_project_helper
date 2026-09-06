@@ -170,9 +170,20 @@ jobs:
           chmod +x "$HOME/.local/bin/espup"
           "$HOME/.local/bin/espup" install --targets esp32s3
           # export-esp.sh is written for an interactive shell; each step here
-          # gets a fresh one, so its exports go to the job environment instead.
+          # gets a fresh one, so its exports have to reach the job environment.
+          #
+          # Not all of them the same way. Its PATH line ends in a literal
+          # ":$PATH", and GITHUB_ENV does no variable expansion - writing it
+          # there sets PATH to a string containing the four characters $PATH
+          # and nothing else useful, after which the next step cannot even
+          # find sudo. Variables go to GITHUB_ENV; PATH entries go to
+          # GITHUB_PATH, which is what it is for.
           grep '^export ' "$HOME/export-esp.sh" \
-            | sed 's/^export //; s/"//g' >> "$GITHUB_ENV"
+            | sed 's/^export //; s/"//g' \
+            | grep -v '^PATH=' >> "$GITHUB_ENV"
+          grep '^export PATH=' "$HOME/export-esp.sh" \
+            | sed 's/^export PATH=//; s/"//g; s/:\$PATH$//' \
+            | tr ':' '\n' >> "$GITHUB_PATH"
           rustup toolchain list
 
       - name: Install
@@ -182,6 +193,15 @@ jobs:
 
       - name: Install browser
         run: python -m playwright install --with-deps chromium
+
+      # The same generate-build-flash-boot-compare chain the browser tests
+      # drive, run headlessly first. It takes about a minute and warms the
+      # shared target directory, but the real reason it is here is diagnosis:
+      # when the toolchain is wrong the browser test just waits ten minutes
+      # for a stage that will never appear, while this prints the failing
+      # stage and cargo's own error straight away.
+      - name: Device chain, headless
+        run: mbsys verify src/model_based/example-system.json
 
       - name: Test
         run: make py-e2e
