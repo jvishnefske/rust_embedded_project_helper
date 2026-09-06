@@ -79,7 +79,14 @@ jobs:
       # Not incidental. Several tests generate Rust, compile it, run it, and
       # compare its behaviour against the model — the project's central claim.
       # Without cargo they skip, quietly, and the suite still goes green.
+      #
+      # The bare-metal targets are part of that: seven tests cross-compile the
+      # generated crate for Cortex-M, and skip with "thumbv6m-none-eabi not
+      # installed" if it is absent. Adding a target is seconds; not adding it
+      # costs the coverage the job exists for.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv6m-none-eabi
 
       - uses: Swatinem/rust-cache@v2
 
@@ -97,15 +104,21 @@ jobs:
       # less than it claims. Fail on those specifically.
       - name: No silent skips
         run: |
-          if grep -q "cargo not on PATH" pytest.log; then
-            echo "::error::Codegen tests skipped because cargo was missing."
-            echo "This job installs Rust precisely so they run. Something broke the toolchain step."
-            grep "cargo not on PATH" pytest.log | head
-            exit 1
-          fi
-          echo "Codegen tests ran against a real Rust toolchain."
+          # A skip is a test that did not run. Most here are honest — no board,
+          # no cluster, no serial port. A skip for a toolchain THIS JOB INSTALLS
+          # is different: it is a green run that verified less than it claims,
+          # and it is invisible unless something looks for it.
+          bad=0
+          for reason in "cargo not on PATH" "thumbv6m-none-eabi not installed"; do
+            if grep -q "$reason" pytest.log; then
+              echo "::error::Tests skipped for '$reason', which this job provides."
+              grep "$reason" pytest.log | head -3
+              bad=1
+            fi
+          done
           echo "Skips in this run, by reason:"
           grep "^SKIPPED" pytest.log | sed 's/.*: //' | sort | uniq -c | sort -rn || true
+          exit $bad
 
       - name: Upload log
         if: always()
@@ -130,6 +143,16 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
+
+      # These tests build real firmware and run it against the virtual device.
+      # The default part is the ESP32-C3, which is RISC-V, so rustup ships its
+      # target and no espup fork is needed. Without it the build fails and the
+      # test sits waiting for a "Device agrees" stage that can never appear.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imc-unknown-none-elf, thumbv6m-none-eabi
+
+      - uses: Swatinem/rust-cache@v2
 
       - name: Install
         run: |
