@@ -145,14 +145,35 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       # These tests build real firmware and run it against the virtual device.
-      # The default part is the ESP32-C3, which is RISC-V, so rustup ships its
-      # target and no espup fork is needed. Without it the build fails and the
-      # test sits waiting for a "Device agrees" stage that can never appear.
+      # Two toolchains are needed, for two different parts.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: riscv32imc-unknown-none-elf, thumbv6m-none-eabi
+          targets: riscv32imc-unknown-none-elf, riscv32imac-unknown-none-elf, thumbv6m-none-eabi
 
       - uses: Swatinem/rust-cache@v2
+
+      # The editor's worked example targets an ESP32-S3, which is Xtensa, and
+      # no toolchain rustup ships can build for it. The generated crate pins
+      # `toolchain = "esp"` in rust-toolchain.toml, and cargo then refuses
+      # EVERY build in that directory - including the host simulator - so
+      # /device/plan returns ok:false and the page waits for a "Device agrees"
+      # stage that can never arrive. That is the ten-minute timeout these
+      # tests used to die on, and no amount of RISC-V targets fixes it.
+      #
+      # espup takes about a minute and 2.5 GB, which is the price of these
+      # tests running at all rather than being quietly skipped.
+      - name: Xtensa toolchain
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSfL https://github.com/esp-rs/espup/releases/latest/download/espup-x86_64-unknown-linux-gnu \
+            -o "$HOME/.local/bin/espup"
+          chmod +x "$HOME/.local/bin/espup"
+          "$HOME/.local/bin/espup" install --targets esp32s3
+          # export-esp.sh is written for an interactive shell; each step here
+          # gets a fresh one, so its exports go to the job environment instead.
+          grep '^export ' "$HOME/export-esp.sh" \
+            | sed 's/^export //; s/"//g' >> "$GITHUB_ENV"
+          rustup toolchain list
 
       - name: Install
         run: |
