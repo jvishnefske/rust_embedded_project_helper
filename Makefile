@@ -1,54 +1,87 @@
-.PHONY: build test coverage clean fmt lint check all
+# This repository holds two projects sharing one tree:
+#
+#   Rust CLI            Cargo.toml, src/main.rs, tests/cli_project_test.rs
+#   model-based         pyproject.toml, src/model_based/, tests/*.py
+#
+# The bare `build`/`test`/`lint` targets are the Rust ones, as they always
+# were. Python targets are prefixed `py-`. `make all` runs both.
 
-# Default target
-all: check build test
+.PHONY: all check build test coverage clean fmt fmt-check lint \
+        py-install py-test py-test-bare py-e2e test-all help
 
-# Build the project
+# ---------------------------------------------------------------- everything
+all: check build test py-test
+
+# Both suites, nothing else.
+test-all: test py-test
+
+# ---------------------------------------------------------------- Rust CLI
 build:
 	cargo build --release
 
-# Run tests
 test:
 	cargo test --all-targets
 
-# Run tests with coverage using tarpaulin
 coverage:
 	cargo tarpaulin --out Html --out Lcov --output-dir coverage --ignore-tests
 
-# Clean build artifacts
-clean:
-	cargo clean
-	rm -rf coverage
-
-# Format code
 fmt:
 	cargo fmt --all
 
-# Check formatting
 fmt-check:
 	cargo fmt --all -- --check
 
-# Run clippy lints
 lint:
 	cargo clippy --all-targets -- -D warnings
 
-# Run all checks (format, lint, test)
 check: fmt-check lint
 
-# Install development dependencies
-dev-deps:
-	cargo install cargo-tarpaulin
+# ---------------------------------------------------------------- model-based
+py-install:
+	pip install -e '.[dev]' pytest
 
-# Help target
+# The main suite. `-rs` lists the reason for every skip: roughly ninety tests
+# need a board, a cluster, a browser or a serial port, and a run that quietly
+# skips more than usual is a run that verified less than you think.
+py-test:
+	pytest -rs
+
+# The README claims the suite runs on a bare interpreter with nothing
+# installed. It does not, today: twelve tests fail or error without fastapi or
+# cargo rather than skipping with a reason. This target exists so the claim is
+# measurable; it is deliberately not wired into CI while it is untrue.
+py-test-bare:
+	PYTHONPATH=src python3 -m unittest discover -s tests -q
+
+# Drives the editor in a real browser. Needs: pip install -e '.[e2e]' and
+# python -m playwright install chromium
+py-e2e:
+	pytest -rs tests/test_e2e_browser.py
+
+# ---------------------------------------------------------------- housekeeping
+clean:
+	cargo clean
+	rm -rf coverage .pytest_cache
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +
+
 help:
-	@echo "Available targets:"
-	@echo "  all       - Run check, build, and test"
-	@echo "  build     - Build release binary"
-	@echo "  test      - Run all tests"
-	@echo "  coverage  - Generate code coverage report"
-	@echo "  clean     - Remove build artifacts and coverage"
-	@echo "  fmt       - Format code"
-	@echo "  fmt-check - Check code formatting"
-	@echo "  lint      - Run clippy lints"
-	@echo "  check     - Run fmt-check and lint"
-	@echo "  dev-deps  - Install development dependencies"
+	@echo "Everything"
+	@echo "  all           - Rust check+build+test, then the Python suite"
+	@echo "  test-all      - both test suites only"
+	@echo ""
+	@echo "Rust CLI"
+	@echo "  build         - cargo build --release"
+	@echo "  test          - cargo test --all-targets"
+	@echo "  check         - fmt-check + lint"
+	@echo "  fmt           - cargo fmt"
+	@echo "  fmt-check     - cargo fmt --check"
+	@echo "  lint          - cargo clippy, warnings denied"
+	@echo "  coverage      - tarpaulin HTML + lcov into coverage/"
+	@echo ""
+	@echo "model-based (Python)"
+	@echo "  py-install    - pip install -e '.[dev]' pytest"
+	@echo "  py-test       - pytest, listing why each test skipped"
+	@echo "  py-test-bare  - unittest on a bare interpreter (currently fails; see target)"
+	@echo "  py-e2e        - the browser end-to-end tests"
+	@echo ""
+	@echo "  clean         - build artifacts, coverage, __pycache__"

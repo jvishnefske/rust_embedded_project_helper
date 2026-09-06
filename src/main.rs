@@ -459,13 +459,12 @@ impl MultiTargetTool {
                     if let Some(preferred_tool) = build_config.target_preferences.get(target) {
                         match preferred_tool.as_str() {
                             "cargo" => return Ok(BuildTool::Cargo),
-                            "cross" => {
+                            "cross"
                                 if available_tools
                                     .iter()
-                                    .any(|t| matches!(t, BuildTool::Cross))
-                                {
-                                    return Ok(BuildTool::Cross);
-                                }
+                                    .any(|t| matches!(t, BuildTool::Cross)) =>
+                            {
+                                return Ok(BuildTool::Cross)
                             }
                             _ => {}
                         }
