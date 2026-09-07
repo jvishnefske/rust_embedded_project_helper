@@ -1,12 +1,13 @@
 """One document, several realisations, and the claim that they behave alike.
 
 The project's premise is that a model can be realised more than one way. It is
-realised four ways here -- as a native binary, as firmware on a part, as a pod
-in a mesh, and as whatever the browser drives -- and each of those is already
-compared against the model's own interpreter. So pairwise agreement between
-them FOLLOWS: if every substrate matches the oracle, they match each other.
-This module does not add a logical guarantee, and pretending otherwise would
-be the kind of claim the rest of this project exists to avoid.
+realised five ways here -- as a native binary, as a WebAssembly module, as
+firmware on a part, as a pod in a mesh, and as whatever the browser drives --
+and each of those is already compared against the model's own interpreter. So
+pairwise agreement between them FOLLOWS: if every substrate matches the oracle,
+they match each other. This module does not add a logical guarantee, and
+pretending otherwise would be the kind of claim the rest of this project
+exists to avoid.
 
 What it adds is two things a stack of separate green ticks does not give you:
 
@@ -43,7 +44,7 @@ from model_based.verify import (
 
 #: Substrates, in the order a report lists them: cheapest and most abstract
 #: first, most physical last.
-SUBSTRATES = ("oracle", "host", "virtual", "browser", "mesh", "mcu")
+SUBSTRATES = ("oracle", "host", "wasm", "virtual", "browser", "mesh", "mcu")
 
 
 @dataclass
@@ -154,6 +155,91 @@ def observe_host(document: SystemDocument) -> Observation:
         return ([row["observed"] for row in rows if row["observed"] is not None],
                 f"{len(proc.stdout)} bytes from {simulator.name}")
     return _timed("host", work)
+
+
+def drive_wasm(module: bytes, stream: bytes) -> bytes:
+    """Runs a generated module over an input stream and returns what it said.
+
+    The whole host side of the ABI, and it is this short on purpose: one byte
+    in per call, one `static` buffer out, no allocator and no glue. The three
+    lines of JavaScript in `editor.html` that do the same job are the reason
+    `wasm-bindgen` is not a dependency of this project.
+
+    `push_stream` rather than `push`, because the frame delimiter is the clock:
+    the rule lives in the generated Rust, so this driver and the page's driver
+    cannot implement it differently.
+    """
+    import wasmtime
+
+    engine = wasmtime.Engine()
+    store = wasmtime.Store(engine)
+    instance = wasmtime.Instance(store, wasmtime.Module(engine, module), [])
+    exports = instance.exports(store)
+    memory = exports["memory"]
+    out_ptr = exports["out_ptr"](store)
+
+    said = bytearray()
+
+    def drain(count: int) -> None:
+        if count:
+            said.extend(memory.read(store, out_ptr, out_ptr + count))
+
+    drain(exports["start"](store))
+    for byte in stream:
+        drain(exports["push_stream"](store, byte))
+    if exports["overflowed"](store):
+        # Louder than a short answer that looks like a model which stopped.
+        raise RuntimeError(
+            "the module's output buffer overflowed; the capture is truncated")
+    return bytes(said)
+
+
+def observe_wasm(document: SystemDocument) -> Observation:
+    """The generated crate as a WebAssembly module, in a runtime.
+
+    Under `wasmtime` rather than under a browser, deliberately. The browser job
+    in CI is `if: github.event_name != 'pull_request'`, so a substrate that
+    needed Playwright would never gate a pull request -- which is most of what
+    a substrate is for.
+
+    The honest limit, said here rather than discovered later: this proves that
+    THE MODULE matches the model. It does not prove that the editor's
+    hand-written JavaScript drives it correctly. That claim belongs to a
+    browser test, and one substrate covering both would be a pleasing sentence
+    and a false one.
+    """
+    def work():
+        from model_based.verify import (
+            CARGO, WASM_TARGET, artifact, build_pipeline, build_root,
+            compare_observed, installed_targets,
+        )
+
+        try:
+            import wasmtime  # noqa: F401
+        except ImportError:
+            raise _Skip("wasmtime is not installed") from None
+        if CARGO is None:
+            raise _Skip("cargo is not on PATH")
+        if WASM_TARGET not in installed_targets():
+            raise _Skip(f"{WASM_TARGET} not installed")
+        assert document.device is not None
+
+        # Stopped at the module: the chip build is a minute of work this
+        # substrate has no use for, and on a machine without the part's
+        # toolchain it is a minute of failing at something unrelated.
+        report, _image, steps = build_pipeline(
+            document, wasm=True, stop_after="build-wasm")
+        built = next((s for s in report.stages if s.name == "build-wasm"), None)
+        if built is None or not built.ok:
+            detail = built.detail if built is not None else "the build stopped earlier"
+            raise _Skip(f"the module was not built: {detail[:120]}")
+        module = artifact(build_root(document, document.device), "wasm.wasm")
+        said = drive_wasm(module.read_bytes(),
+                          b"".join(step.frame for step in steps))
+        _ok, rows = compare_observed(document, document.device, steps, said)
+        return ([row["observed"] for row in rows if row["observed"] is not None],
+                f"{len(said)} bytes from a {module.stat().st_size:,}-byte module")
+    return _timed("wasm", work)
 
 
 def observe_virtual(document: SystemDocument) -> Observation:
@@ -395,6 +481,7 @@ def equivalence(
     runners: dict[str, Callable[[], Observation]] = {
         "oracle": lambda: observe_oracle(document),
         "host": lambda: observe_host(document),
+        "wasm": lambda: observe_wasm(document),
         "virtual": lambda: observe_virtual(document),
         "browser": lambda: observe_browser(document, base_url),
         "mesh": lambda: observe_mesh(document, namespace),

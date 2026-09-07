@@ -36,31 +36,155 @@ class DeviceError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class Chip:
-    """What the flasher and the image builder need to know about a part."""
+class EspFlash:
+    """What the ESP ROM loader and the image builder need, and only they.
 
-    name: str
+    Split out of `Chip` when a second family appeared. Keeping these as fields
+    on a flat `Chip` and zeroing them for a non-ESP part looked cheaper and was
+    the worse answer, because every one of them has a plausible-looking zero:
+    `is_flash_mapped` would quietly answer `False` for every address, `magic=()`
+    would quietly mean "identify never matches anything", and `chip_id=0` would
+    quietly build an image header for a part that does not exist. None of those
+    is an error message. `chip.esp is None` is.
+    """
+
     chip_id: int              # the id in an ESP-IDF image header
     magic: tuple[int, ...]    # values of the chip-detect register, per revision
-    target: str               # the Rust target triple
     hal_feature: str
-    #: The rustup toolchain that can build for it. The Xtensa parts need the
-    #: forked one espup installs, and naming it here is what lets a generated
-    #: crate pin it rather than fail with "invalid instruction set".
-    toolchain: str = "stable"
     flash_offset: int = 0x10000
     #: Address windows the MMU maps from flash. A segment landing in one of
     #: these has to be 64 KiB-aligned in the image, which is the only reason
     #: the image builder needs to know anything about the part's memory map.
     drom: tuple[int, int] = (0, 0)
     irom: tuple[int, int] = (0, 0)
-    doc: str = ""
 
     def is_flash_mapped(self, address: int) -> bool:
         return (
             self.drom[0] <= address < self.drom[1]
             or self.irom[0] <= address < self.irom[1]
         )
+
+
+@dataclass(frozen=True, slots=True)
+class Stm32:
+    """What embassy-stm32 and probe-rs need in order to name this part.
+
+    The mirror image of `EspFlash`, and separate for the same reason: a
+    default here is a wrong answer that looks like a right one. There is no
+    plausible zero for a chip feature name -- `embassy-stm32` refuses to build
+    without exactly one -- which is precisely why it belongs in the catalogue
+    entry rather than in the generator.
+    """
+
+    #: `embassy-stm32`'s per-part cargo feature, e.g. `stm32f407vg`. It also
+    #: selects the `memory.x` that crate generates, which is why this project
+    #: writes no linker script of its own: two descriptions of one part's
+    #: memory map would eventually disagree, and the disagreement would show
+    #: up as a board that links and does not boot.
+    hal_feature: str
+    #: probe-rs's `--chip` name, e.g. `STM32F407VGTx`. Different spelling,
+    #: different vocabulary, same part; written down because guessing the
+    #: transformation between the two is how a runner ends up naming a
+    #: neighbouring die.
+    probe_target: str
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryLayout:
+    """Where the flash and the RAM are, for a part whose linker script we write.
+
+    The ESP parts do not need this: esp-hal ships `linkall.x` and the layout
+    comes with it. A Cortex-M crate is linked against a `memory.x` the project
+    supplies, so the numbers have to live somewhere, and the catalogue is the
+    only place that already knows which part this is.
+    """
+
+    flash_origin: int
+    flash_bytes: int
+    ram_origin: int
+    ram_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class Chip:
+    """What the flasher and the image builder need to know about a part."""
+
+    name: str
+    #: Which build, flash and attestation route this part takes. Every place
+    #: that used to assume "ESP" now dispatches on this, so adding a family is
+    #: a branch somebody wrote rather than a default somebody inherited.
+    family: str               # "esp" | "stm32"
+    target: str               # the Rust target triple
+    #: The rustup toolchain that can build for it. The Xtensa parts need the
+    #: forked one espup installs, and naming it here is what lets a generated
+    #: crate pin it rather than fail with "invalid instruction set".
+    toolchain: str = "stable"
+    #: How an image gets onto the part. `esp-rom` is the ROM serial loader this
+    #: project implements twice (`esp_rom.py` and the browser's flasher);
+    #: `probe-rs` is an external tool driving SWD; `none` means this project
+    #: does not write the flash and says so rather than implying it does.
+    flash_method: str = "esp-rom"
+    #: What `verify` opens when no interface is given by the binding.
+    default_interface: str = "uart0"
+    #: Size limits, so an image too large for the part is caught by the tool
+    #: that built it rather than by the tool that writes it. Zero means "not
+    #: recorded", which is honest and is what every ESP entry says today.
+    flash_bytes: int = 0
+    ram_bytes: int = 0
+    doc: str = ""
+    #: Present exactly when `family == "esp"`.
+    esp: EspFlash | None = None
+    #: Present exactly when `family == "stm32"`.
+    stm32: Stm32 | None = None
+    #: Present when this project generates the part's linker script.
+    memory: MemoryLayout | None = None
+
+    def requires_esp(self) -> EspFlash:
+        """The ESP flash description, or a refusal that names the reason.
+
+        Every caller of this is on the ESP ROM loader's path. Reaching it with
+        another family is a routing bug, and it should read as one instead of
+        computing quietly with zeros.
+        """
+        if self.esp is None:
+            raise DeviceError(
+                f"{self.name} is a {self.family} part: it has no ESP flash "
+                "description, and this is the ESP ROM loader's path. The "
+                "caller should have dispatched on `chip.family` first."
+            )
+        return self.esp
+
+    def requires_stm32(self) -> Stm32:
+        """The STM32 description, or a refusal that names the reason."""
+        if self.stm32 is None:
+            raise DeviceError(
+                f"{self.name} is a {self.family} part: it carries no "
+                "embassy-stm32 feature name or probe-rs target, and this is "
+                "the STM32 path. The caller should have dispatched on "
+                "`chip.family` first."
+            )
+        return self.stm32
+
+    # Kept so the several call sites that predate the split read the same.
+    # They are all inside the image builder, which is ESP-only by definition.
+    def is_flash_mapped(self, address: int) -> bool:
+        return self.requires_esp().is_flash_mapped(address)
+
+    @property
+    def chip_id(self) -> int:
+        return self.requires_esp().chip_id
+
+    @property
+    def magic(self) -> tuple[int, ...]:
+        return self.requires_esp().magic
+
+    @property
+    def hal_feature(self) -> str:
+        return self.requires_esp().hal_feature
+
+    @property
+    def flash_offset(self) -> int:
+        return self.requires_esp().flash_offset
 
 
 #: The parts this can build for. Most have a target rustup ships; the ESP32-S3
@@ -74,19 +198,30 @@ class Chip:
 CHIPS: dict[str, Chip] = {
     c.name: c
     for c in (
-        Chip("esp32c3", 5, (0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F),
-             "riscv32imc-unknown-none-elf", "esp32c3",
-             drom=(0x3C000000, 0x3C800000), irom=(0x42000000, 0x42800000),
+        Chip("esp32c3", "esp", "riscv32imc-unknown-none-elf",
+             flash_bytes=4 * 1024 * 1024, ram_bytes=400 * 1024,
+             esp=EspFlash(5, (0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F),
+                          "esp32c3",
+                          drom=(0x3C000000, 0x3C800000),
+                          irom=(0x42000000, 0x42800000)),
              doc="RISC-V, single core; the default here because rustup has its target"),
-        Chip("esp32c6", 13, (0x2CE0806F,), "riscv32imac-unknown-none-elf", "esp32c6",
-             drom=(0x42800000, 0x43000000), irom=(0x42000000, 0x42800000),
+        Chip("esp32c6", "esp", "riscv32imac-unknown-none-elf",
+             flash_bytes=4 * 1024 * 1024, ram_bytes=512 * 1024,
+             esp=EspFlash(13, (0x2CE0806F,), "esp32c6",
+                          drom=(0x42800000, 0x43000000),
+                          irom=(0x42000000, 0x42800000)),
              doc="RISC-V with atomics"),
-        Chip("esp32h2", 16, (0xD7B73E80,), "riscv32imac-unknown-none-elf", "esp32h2",
-             drom=(0x42800000, 0x43000000), irom=(0x42000000, 0x42800000),
+        Chip("esp32h2", "esp", "riscv32imac-unknown-none-elf",
+             flash_bytes=4 * 1024 * 1024, ram_bytes=320 * 1024,
+             esp=EspFlash(16, (0xD7B73E80,), "esp32h2",
+                          drom=(0x42800000, 0x43000000),
+                          irom=(0x42000000, 0x42800000)),
              doc="RISC-V, 802.15.4"),
-        Chip("esp32s3", 9, (0x00000009,), "xtensa-esp32s3-none-elf", "esp32s3",
-             toolchain="esp",
-             drom=(0x3C000000, 0x3E000000), irom=(0x42000000, 0x44000000),
+        Chip("esp32s3", "esp", "xtensa-esp32s3-none-elf", toolchain="esp",
+             flash_bytes=8 * 1024 * 1024, ram_bytes=512 * 1024,
+             esp=EspFlash(9, (0x00000009,), "esp32s3",
+                          drom=(0x3C000000, 0x3E000000),
+                          irom=(0x42000000, 0x44000000)),
              doc="Xtensa dual core; needs the forked toolchain from espup"),
     )
 }
@@ -114,11 +249,21 @@ def architecture(chip: "Chip") -> str:
     `xtensa-esp32s3-none-elf`. The S3 and S2 are Xtensa; only the C and H
     parts are RISC-V. A report that contradicts itself is the one thing the
     evidence chain cannot afford.
+
+    The Arm answers stop where the triple stops. `thumbv7em-none-eabihf` does
+    not distinguish a Cortex-M4F from a Cortex-M7F -- both build for it -- so
+    naming a core would be inventing the very kind of detail this function
+    exists to stop the report inventing. What the triple DOES say is the
+    profile and whether floating point is in the ABI, and the second half
+    matters: an image built for `eabihf` faults on a part with no FPU.
     """
     if chip.target.startswith("xtensa"):
         return "Xtensa"
     if chip.target.startswith("riscv"):
         return "RISC-V"
+    if chip.target.startswith("thumb"):
+        return "Arm Cortex-M with FPU" if chip.target.endswith("hf") \
+            else "Arm Cortex-M"
     return chip.target.split("-")[0]
 
 
@@ -256,7 +401,28 @@ class Tuning:
 #: flashed with a UART0 firmware boots fine, flashes fine, verifies its digest
 #: fine, and then says nothing at all, because its output is going to two pins
 #: nobody is listening to.
-INTERFACES = ("uart0", "usb-serial-jtag")
+#: Which byte-stream interface each family's generator can actually emit.
+#:
+#: Family-scoped rather than global, because "the model names an interface the
+#: generator ignores" is a silent wrong answer: a binding asking for USB on a
+#: part whose generator only writes a UART would produce a firmware that runs
+#: perfectly and says nothing into the socket somebody is watching, which is
+#: indistinguishable from a firmware that crashed.
+#:
+#: `stm32` offers only `uart0` today, and that is a statement about this
+#: project rather than about the silicon: `embassy_stm32::usart` implements
+#: the blocking `embedded_io` traits `hal.rs` binds to, and `embassy-usb`'s
+#: `CdcAcmClass` is async-only and has not been made to. Adding it means doing
+#: that work, not adding a string here.
+INTERFACES_BY_FAMILY: dict[str, tuple[str, ...]] = {
+    "esp": ("uart0", "usb-serial-jtag"),
+    "stm32": ("uart0",),
+}
+
+#: Every interface any family offers. Kept for the schema and for messages.
+INTERFACES = tuple(sorted({
+    name for offered in INTERFACES_BY_FAMILY.values() for name in offered
+}))
 
 
 @dataclass
@@ -355,6 +521,17 @@ def validate_device(
             "ERROR", "unknown-chip", binding.chip,
             f"not a supported part; known: {', '.join(sorted(CHIPS))}",
         ))
+    else:
+        family = CHIPS[binding.chip].family
+        offered = INTERFACES_BY_FAMILY.get(family, ())
+        if binding.interface in INTERFACES and binding.interface not in offered:
+            findings.append(Finding(
+                "ERROR", "unsupported-interface", binding.interface,
+                f"{binding.chip} is a {family} part and this project can only "
+                f"generate {', '.join(offered) or 'nothing'} for it. The "
+                "binding would otherwise produce a firmware that runs and says "
+                "nothing into the port you are watching.",
+            ))
 
     machine = next((m for m in machines if m.name == binding.machine), None)
     if machine is None:

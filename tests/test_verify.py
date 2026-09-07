@@ -355,13 +355,56 @@ class TestTheReportDoesNotContradictItself(unittest.TestCase):
     whatever else is true of it.
     """
 
+    #: Target prefix -> what the report is allowed to call it. Explicit and
+    #: exhaustive, for the same reason `test_device.TOOLCHAINS` is: the cheap
+    #: way to admit a new family would be a fallback, and a fallback is how the
+    #: report came to say "RISC-V" about an Xtensa build in the first place.
+    #:
+    #: `thumbv7em-none-eabihf` gets "Arm Cortex-M with FPU" and NOT
+    #: "Arm Cortex-M4F", because the triple does not distinguish a Cortex-M4F
+    #: from a Cortex-M7F -- both build for it. Naming a core would be inventing
+    #: exactly the kind of detail this function exists to stop the report
+    #: inventing. What the triple does say is the profile and whether floating
+    #: point is in the ABI, and the second half is load-bearing: an image built
+    #: for `eabihf` faults on a part with no FPU.
+    ARCHITECTURES = {
+        "xtensa": "Xtensa",
+        "riscv32": "RISC-V",
+        "thumbv6m": "Arm Cortex-M",
+        "thumbv7em-none-eabi": "Arm Cortex-M",
+        "thumbv7em-none-eabihf": "Arm Cortex-M with FPU",
+    }
+
     def test_the_architecture_comes_from_the_target_triple(self):
         from model_based.device import CHIPS, architecture
 
         for name, chip in CHIPS.items():
             with self.subTest(name):
-                expected = "Xtensa" if chip.target.startswith("xtensa") else "RISC-V"
-                self.assertEqual(architecture(chip), expected)
+                # Longest prefix wins, so `-eabihf` is not answered by `-eabi`.
+                prefix = max(
+                    (p for p in self.ARCHITECTURES if chip.target.startswith(p)),
+                    key=len, default=None)
+                self.assertIsNotNone(
+                    prefix,
+                    f"{name} targets {chip.target}; add it to ARCHITECTURES "
+                    "deliberately rather than letting a fallback name it")
+                self.assertEqual(self.ARCHITECTURES[prefix], architecture(chip))
+
+    def test_every_architecture_the_table_names_is_derived_the_same_way(self):
+        """The table is checked against the function, not only the catalogue.
+
+        `CHIPS` holds no Arm part yet and will not until a board answers, so
+        the rows for one would otherwise be untested prose sitting in a test
+        file -- which is where wrong prose survives longest.
+        """
+        from model_based.device import Chip, architecture
+
+        for target, expected in self.ARCHITECTURES.items():
+            triple = target if target.count("-") >= 2 else f"{target}-none-elf"
+            with self.subTest(target):
+                self.assertEqual(
+                    expected,
+                    architecture(Chip("hypothetical", "esp", triple)))
 
     def test_no_stage_names_an_architecture_the_chip_is_not(self):
         import json

@@ -193,6 +193,82 @@ class TestEditorDrivesTheChain(unittest.TestCase):
         self.assertIn("no port chosen", message)
         page.close()
 
+    def test_the_page_runs_the_model_itself_and_agrees_with_it(self):
+        """The claim the `wasm` substrate deliberately does NOT make.
+
+        `equivalence`'s wasm row runs the module under `wasmtime`, which proves
+        THE MODULE matches the model and says nothing about whether the
+        editor's hand-written driver drives it correctly. That is this test,
+        and it is here rather than there because the browser job does not gate
+        pull requests -- a substrate that needed a browser would never gate one
+        either.
+
+        Everything between the click and the ledger is real: the server
+        compiles the crate to wasm32, the page instantiates the module, feeds
+        it the modelled exchange one byte at a time, and reads the frames back
+        out of its linear memory.
+        """
+        page = self.open_editor()
+        page.click("nav button:has-text('Device')")
+        page.wait_for_timeout(300)
+        page.click("button:has-text('Verify (in this page)')")
+        page.wait_for_selector(".stage:has-text('agrees with the model')",
+                               timeout=600_000)
+        page.wait_for_function("() => state.ledger && !state.ledger.running",
+                               timeout=600_000)
+
+        stages = page.evaluate("() => state.ledger.stages.map(s => [s.name, s.ok])")
+        self.assertEqual([], [name for name, ok in stages if not ok],
+                         f"stages: {stages}")
+        names = [name for name, _ in stages]
+        for expected in ("model", "generate", "build-wasm", "instantiate",
+                         "boot", "behaviour"):
+            self.assertIn(expected, names)
+        # The stages that would be meaningless for a module are absent rather
+        # than faked. There is no chip to identify and nothing is written to
+        # flash, and four green ticks saying otherwise would be stages that
+        # look like evidence and are not.
+        for absent in ("identify", "flash", "verify-flash"):
+            self.assertNotIn(absent, names)
+
+        evidence = page.evaluate(
+            "() => Object.fromEntries(state.ledger.stages.map(s => [s.name, s.evidence]))")
+        self.assertEqual("wasm32-unknown-unknown", evidence["instantiate"]["target"])
+        rows = evidence["behaviour"]["rows"]
+        self.assertTrue(rows)
+        self.assertTrue(all(row["match"] for row in rows),
+                        [row for row in rows if not row["match"]][:3])
+        self.assertEqual(self.errors, [])
+        page.close()
+
+    def test_the_page_can_watch_the_model_run_with_no_board_and_no_bridge(self):
+        """"Watch it in this page" — the highest-value half of this.
+
+        No serial port, no websocket, no `websockets` package: the model is
+        compiled to WebAssembly and its timers run here.
+        """
+        # A model with a TIMER, deliberately. The editor's default document
+        # declares none, and a node with no clock only speaks when spoken to --
+        # so watching it in a tab with nothing else on the wire would correctly
+        # show nothing, for ever, and the test would be measuring the wrong
+        # thing while looking like a hang.
+        document = json.loads(
+            (ROOT / "examples" / "sensor-node.json").read_text(encoding="utf-8"))
+        page = self.open_editor()
+        page.evaluate(
+            "(doc) => { state.doc = doc; state.tab = 'device'; render(); }",
+            document)
+        page.wait_for_timeout(300)
+        page.click("button:has-text('Watch it in this page')")
+        page.wait_for_function(
+            "() => state.live && state.live.frames > 0", timeout=600_000)
+        page.evaluate("() => stopLive()")
+        page.wait_for_function("() => state.live && !state.live.running",
+                               timeout=30_000)
+        self.assertIsNone(page.evaluate("() => state.live.error"))
+        self.assertEqual(self.errors, [])
+        page.close()
+
     def test_the_ledger_shows_the_comparison_rather_than_a_verdict(self):
         """A green tick nobody can audit is not evidence."""
         page = self.open_editor()

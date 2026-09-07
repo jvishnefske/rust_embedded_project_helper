@@ -65,7 +65,7 @@ from model_based.codegen_expr import generate_equations_rs
 from model_based.schema import missing_keys as find_missing_keys
 from model_based.schema import unknown_keys as find_unknown_keys
 from model_based.schema import wrong_shapes as find_wrong_shapes
-from model_based.codegen_hal import DEPENDENCIES as HAL_DEPENDENCIES
+from model_based.codegen_hal import PORTABLE_DEPENDENCIES as HAL_DEPENDENCIES
 from model_based.codegen_hal import generate_hal_rs
 from model_based.codegen_sm import generate_machine_rs
 from model_based.equations import Equation, equation_from_dict, equation_to_dict, validate_equations
@@ -947,7 +947,12 @@ def generate_sources(
     # team on any other part got the model and had to write this themselves,
     # which is the one piece it would be reasonable to expect from a tool.
     if document.device is not None and document.channels is not None:
-        from model_based.esp32 import DeviceError, generate_app_rs, generate_framing_rs
+        # From `codegen_app`, not from `esp32`. What this path emits names no
+        # chip, and until that file existed the portable half imported the
+        # portable code out of the vendor module -- which was a claim about
+        # where the boundary is, made in the wrong place.
+        from model_based.codegen_app import generate_app_rs, generate_framing_rs
+        from model_based.device import DeviceError
 
         largest = max(
             (document.channels.types_by_name()[c.type].wire_size

@@ -599,7 +599,7 @@ ENTRYPOINT ["/mbse-node"]
 
 def mesh_sources(document: SystemDocument) -> dict[str, str]:
     """The firmware crate, plus the binary a pod runs and its Dockerfile."""
-    from model_based.esp32 import firmware_sources
+    from model_based.firmware import firmware_sources
 
     if document.device is None:
         raise ValueError("a mesh node runs the device's machine; none is bound")

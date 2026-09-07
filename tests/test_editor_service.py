@@ -176,15 +176,62 @@ class TestCapabilities(unittest.TestCase):
         self.assertEqual(set(body["chips"]), set(CHIPS))
 
     def test_an_unbuildable_chip_says_what_is_missing(self):
+        """And names something a person can actually go and install.
+
+        This was a substring check for "rustup" or "espup", which passes for a
+        reason that mentions rustup and names nothing to run, and passes for a
+        reason naming a tool nobody here has heard of. `service.INSTALLABLE` is
+        the list of names that qualify, so adding a family means adding its
+        installer there on purpose.
+        """
+        from model_based.service import INSTALLABLE
+
         body = CLIENT.get("/capabilities").json()
         for name, info in body["chips"].items():
             with self.subTest(name):
                 if not info["buildable"]:
                     self.assertTrue(info["missing"], "unbuildable but no reason given")
-                    self.assertTrue(
-                        any("rustup" in m or "espup" in m for m in info["missing"]),
-                        f"{name}: the reason names no fix: {info['missing']}",
-                    )
+                    for reason in info["missing"]:
+                        self.assertTrue(
+                            any(tool in reason for tool in INSTALLABLE),
+                            f"{name}: {reason!r} names none of {INSTALLABLE}",
+                        )
+
+    def test_every_installable_tool_is_one_this_project_actually_uses(self):
+        """Or the list becomes a place reasons go to be waved through.
+
+        Each name has to appear in the code that would tell somebody to
+        install it, which is the only thing that keeps the two in step.
+        """
+        import inspect
+
+        from model_based import service, verify
+        from model_based.service import INSTALLABLE
+
+        sources = inspect.getsource(service) + inspect.getsource(verify)
+        for tool in INSTALLABLE:
+            with self.subTest(tool):
+                self.assertIn(tool, sources)
+
+    def test_the_wasm_block_greys_the_button_out_before_it_is_pressed(self):
+        """The same treatment Web Serial gets, for the same reason.
+
+        The alternative is a person waiting through a build to be shown a wall
+        of cargo output whose first line was the only one that mattered.
+        """
+        from model_based.codegen_wasm import WASM_TARGET
+        from model_based.service import INSTALLABLE
+
+        body = CLIENT.get("/capabilities").json()
+        self.assertIn("wasm", body)
+        self.assertEqual(WASM_TARGET, body["wasm"]["target"])
+        # Never a vendor's fork: a browser artefact must not need one, and the
+        # `esp` toolchain ships no wasm32 std anyway.
+        self.assertEqual("stable", body["wasm"]["toolchain"])
+        self.assertEqual(bool(body["wasm"]["missing"]),
+                         not body["wasm"]["buildable"])
+        for reason in body["wasm"]["missing"]:
+            self.assertTrue(any(tool in reason for tool in INSTALLABLE), reason)
 
     def test_it_names_the_secure_context_requirement(self):
         """The commonest deployment mistake, next to the rest of the answer."""

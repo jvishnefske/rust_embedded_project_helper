@@ -84,12 +84,22 @@ jobs:
       # generated crate for Cortex-M, and skip with "thumbv6m-none-eabi not
       # installed" if it is absent. Adding a target is seconds; not adding it
       # costs the coverage the job exists for.
+      # `wasm32-unknown-unknown` is the browser's target, and the wasm
+      # substrate of `mbsys equivalence` builds for it. `thumbv7em-none-eabihf`
+      # is the STM32 family's, and the only check anywhere that the generated
+      # embassy firmware compiles and links — the catalogue offers no STM32
+      # yet, so nothing else would ever build it. Adding a target is seconds;
+      # not adding it costs the coverage the job exists for.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: thumbv6m-none-eabi
+          targets: thumbv6m-none-eabi, wasm32-unknown-unknown, thumbv7em-none-eabihf
 
       - uses: Swatinem/rust-cache@v2
 
+      # `.[dev]` carries `wasmtime`, which is how the generated module is run
+      # outside a browser. Deliberately not Playwright: the browser job below
+      # does not gate pull requests, so a substrate that needed one would never
+      # gate a pull request either.
       - name: Install
         run: |
           python -m pip install --upgrade pip
@@ -109,7 +119,10 @@ jobs:
           # is different: it is a green run that verified less than it claims,
           # and it is invisible unless something looks for it.
           bad=0
-          for reason in "cargo not on PATH" "thumbv6m-none-eabi not installed"; do
+          for reason in "cargo not on PATH" "thumbv6m-none-eabi not installed" \
+                        "wasm32-unknown-unknown not installed" \
+                        "thumbv7em-none-eabihf not installed" \
+                        "wasmtime is not installed"; do
             if grep -q "$reason" pytest.log; then
               echo "::error::Tests skipped for '$reason', which this job provides."
               grep "$reason" pytest.log | head -3

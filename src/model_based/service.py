@@ -560,6 +560,7 @@ def example_document() -> dict[str, Any]:
 from model_based.device import CHIPS, device_from_dict  # noqa: E402
 from model_based.esp_rom import Application, VirtualDevice  # noqa: E402
 from model_based.esp32 import chip_summary  # noqa: E402
+from model_based.codegen_wasm import ABI as WASM_ABI, WASM_TARGET  # noqa: E402
 from model_based.verify import (  # noqa: E402
     artifact,
     build_pipeline,
@@ -570,6 +571,7 @@ from model_based.verify import (  # noqa: E402
     decode_message,
     default_script,
     encode_message,
+    installed_targets,
     verify as verify_document,
 )
 
@@ -599,6 +601,25 @@ def device_chips() -> dict[str, Any]:
     return chip_summary()
 
 
+def _chip_summary_for(name: str) -> dict[str, Any]:
+    """What the browser's flasher needs, and nothing that does not apply.
+
+    `magic` and `flash_offset` belong to the ESP ROM loader. A part flashed
+    another way gets neither rather than getting zeros, because a zero offset
+    and an empty magic list are values the flasher would happily act on.
+    """
+    chip = CHIPS.get(name)
+    if chip is None:
+        return {"name": name, "family": "", "target": "", "magic": [],
+                "flash_offset": 0}
+    summary = {"name": name, "family": chip.family, "target": chip.target,
+               "flash_method": chip.flash_method}
+    if chip.esp is not None:
+        summary["magic"] = [f"0x{m:08x}" for m in chip.esp.magic]
+        summary["flash_offset"] = chip.esp.flash_offset
+    return summary
+
+
 @app.post("/device/plan")
 def device_plan(body: dict[str, Any]) -> dict[str, Any]:
     """Everything up to the serial port: validate, generate, build, image.
@@ -607,17 +628,25 @@ def device_plan(body: dict[str, Any]) -> dict[str, Any]:
     the caller can carry on into a port without asking anything else.
     """
     document, binding = _device(body)
+    chip = CHIPS.get(binding.chip)
+    if chip is not None and chip.family != "esp":
+        # The browser's flasher IS the ESP ROM loader protocol -- SLIP frames,
+        # chip-detect magic, `SPI_FLASH_MD5`. None of it applies to a part
+        # flashed over SWD, and letting this fall through would report "the
+        # build did not get as far as an image" about a build that succeeded
+        # and produced exactly what it should have.
+        raise HTTPException(
+            status_code=422,
+            detail=(f"{binding.chip} is a {chip.family} part, flashed with "
+                    f"{chip.flash_method}. This endpoint drives the ESP ROM "
+                    "serial loader, which that part does not speak. Build and "
+                    f"verify it from the command line: mbsys verify <doc>."),
+        )
     report, image, steps = build_pipeline(document, binding, build=body.get("build", True))
     result: dict[str, Any] = {
         "ok": report.ok and image is not None,
         "stages": [s.as_dict() for s in report.stages],
-        "chip": {
-            "name": binding.chip,
-            "magic": [f"0x{m:08x}" for m in CHIPS[binding.chip].magic]
-            if binding.chip in CHIPS else [],
-            "target": CHIPS[binding.chip].target if binding.chip in CHIPS else "",
-            "flash_offset": CHIPS[binding.chip].flash_offset if binding.chip in CHIPS else 0,
-        },
+        "chip": _chip_summary_for(binding.chip),
         "baud": binding.baud,
         # Which reset sequence the part needs. Without it the browser guessed,
         # and guessed the one for boards with a USB-serial bridge -- on a part
@@ -638,6 +667,48 @@ def device_plan(body: dict[str, Any]) -> dict[str, Any]:
         "steps": [s.as_dict() for s in steps],
         "bridge": f"/device/serial?key={key}",
     })
+    return result
+
+
+@app.post("/device/wasm")
+def device_wasm(body: dict[str, Any]) -> dict[str, Any]:
+    """The model compiled to WebAssembly, for the page to run itself.
+
+    What comes back is a module and the shape of its clock, and nothing else:
+    the page needs no glue, because the interface is seven C functions and a
+    linear memory. Notably absent is any decoder -- `WasmPort` moves bytes into
+    and out of that memory and knows nothing about COBS or channel indices, so
+    the rule that framing is decoded on the server is not weakened by this. It
+    is strengthened: the framing running in the page is now the GENERATED RUST
+    the board runs rather than hand-written JavaScript that resembles it.
+    """
+    document, binding = _device(body)
+    report, _image, _steps = build_pipeline(
+        document, binding, build=body.get("build", True), wasm=True,
+        # The page needs the module and nothing after it. Building the chip
+        # image too would make "run the model in this tab" wait for -- and on
+        # a machine without the part's toolchain, fail at -- something it does
+        # not use.
+        stop_after="build-wasm")
+    built = next((s for s in report.stages if s.name == "build-wasm"), None)
+    result: dict[str, Any] = {
+        "ok": built is not None and built.ok,
+        "stages": [s.as_dict() for s in report.stages],
+        "target": WASM_TARGET,
+        "abi": list(WASM_ABI),
+        # In `tick` index order, which is also the order `push_stream` fires
+        # them in and the order the host simulator fires them in.
+        "timers": [{"event": timer.event, "period_ms": timer.period_ms}
+                   for timer in binding.timers],
+        # The same exchange script `verify` sends a board, so the page's
+        # comparison is the project's comparison and not a second one.
+        "steps": [step.as_dict() for step in default_script(document, binding)],
+    }
+    if not result["ok"]:
+        return result
+    module = artifact(build_root(document, binding), "wasm.wasm")
+    result["module_base64"] = base64.b64encode(module.read_bytes()).decode("ascii")
+    result["bytes"] = module.stat().st_size
     return result
 
 
@@ -810,6 +881,17 @@ async def device_serial(websocket: WebSocket, key: str = "",
             device.application.stop()
 
 
+#: The tools a `missing` line may tell somebody to install, and the only ones.
+#:
+#: Exported so `tests/test_editor_service.py` can assert an exact set rather
+#: than a substring pair. The test used to check that each reason mentioned
+#: "rustup" or "espup", which passes for a reason that mentions rustup and
+#: names nothing to run -- and passes for a reason naming a tool this project
+#: has never heard of. What an operator needs from that field is the name of a
+#: thing they can go and install; this is the list of names that qualify.
+INSTALLABLE = ("rustup", "espup", "cargo", "probe-rs")
+
+
 @app.get("/capabilities")
 def capabilities() -> dict[str, Any]:
     """What THIS deployment can actually do.
@@ -848,7 +930,7 @@ def capabilities() -> dict[str, Any]:
     for name, chip in sorted(CHIPS.items()):
         missing = []
         if CARGO is None:
-            missing.append("cargo is not installed")
+            missing.append("cargo is not installed (install it with rustup)")
         else:
             if chip.toolchain != "stable" and chip.toolchain not in toolchains:
                 missing.append(
@@ -860,10 +942,29 @@ def capabilities() -> dict[str, Any]:
         chips[name] = {"target": chip.target, "toolchain": chip.toolchain,
                        "buildable": not missing, "missing": missing}
 
+    # Said before the button is pressed, for the same reason Web Serial is:
+    # the alternative is a person waiting through a build for a wall of cargo
+    # output whose first line is the only one that mattered.
+    wasm_missing = []
+    if CARGO is None:
+        wasm_missing.append("cargo is not installed (install it with rustup)")
+    elif WASM_TARGET not in targets:
+        wasm_missing.append(f"the {WASM_TARGET} target "
+                            f"(`rustup target add {WASM_TARGET}`)")
+
     return {
         "cargo": probe(CARGO, "--version") if CARGO else None,
         "espflash": probe("espflash", "--version"),
         "chips": chips,
+        "wasm": {
+            "target": WASM_TARGET,
+            # Always `stable`: a browser artefact should not need a vendor's
+            # fork of Rust, and the build overrides any `rust-toolchain.toml`
+            # the chip binding pinned.
+            "toolchain": "stable",
+            "buildable": not wasm_missing,
+            "missing": wasm_missing,
+        },
         # Web Serial is gated on a secure context, which the SERVER decides by
         # how it is exposed. Said here so an operator sees it next to the rest.
         "note": (

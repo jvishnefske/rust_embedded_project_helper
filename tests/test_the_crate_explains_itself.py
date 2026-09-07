@@ -225,11 +225,56 @@ class TestEveryChipGetsAReadmeThatFits(unittest.TestCase):
                 else:
                     self.assertIn("espup install", readme)
 
+    #: Family -> what its README must name so a person can get an image onto
+    #: the part. Explicit and exhaustive: a fallback here would let a family
+    #: ship a README that describes somebody else's flashing route, which is
+    #: worse than one that describes none.
+    ROUTES = {
+        "esp": ("espflash", "0x"),
+        "stm32": ("probe-rs", "SWD"),
+    }
+
+    def test_each_readme_names_its_own_familys_flashing_route(self):
+        """The crate is the only thing some teams will ever read.
+
+        `firmware_sources` is the whole deliverable for a team that got a
+        model and a part, and the README is its front page. A README that
+        names no way to write the flash leaves them with a correct ELF and no
+        next step.
+        """
+        raw = json.loads(NODE.read_text())
+        for name, chip in sorted(CHIPS.items()):
+            with self.subTest(name):
+                self.assertIn(chip.family, self.ROUTES,
+                              f"{name} is a {chip.family} part and this test "
+                              "has never seen that family's flashing route")
+                raw["device"]["chip"] = name
+                document = document_from_dict(raw)
+                readme = firmware_sources(document, document.device)["README.md"]
+                for token in self.ROUTES[chip.family]:
+                    self.assertIn(token, readme)
+
     def test_the_premise_that_the_chips_differ(self):
         """If every part ever needs the same toolchain, the branch above is
         testing nothing."""
         self.assertEqual({"stable", "esp"},
                          {c.toolchain for c in CHIPS.values()})
+
+    def test_every_route_the_table_names_is_reachable(self):
+        """The other half of the same rule as `test_device.TOOLCHAINS`.
+
+        `stm32` sits in `ROUTES` before any STM32 sits in `CHIPS`, which is
+        deliberate -- the generator for it exists and is tested -- but the gap
+        has to be visible rather than silently permanent. This asserts the
+        catalogue is a SUBSET of the routes, and names the ones nobody can
+        reach yet, so the day one becomes reachable is a day somebody notices.
+        """
+        catalogued = {c.family for c in CHIPS.values()}
+        self.assertEqual(set(), catalogued - set(self.ROUTES))
+        self.assertEqual(
+            {"stm32"}, set(self.ROUTES) - catalogued,
+            "the set of families with a route but no part in the catalogue "
+            "changed; if a part was added, say so here")
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ from pathlib import Path
 from model_based import expr
 from model_based.blocks import BlockError
 from model_based.device import architecture
-from model_based.esp32 import firmware_sources
+from model_based.firmware import firmware_sources
 from model_based.project import (
     document_from_dict,
     document_to_dict,
@@ -329,7 +329,7 @@ def cmd_expr(args) -> int:
 
 
 def cmd_firmware(args) -> int:
-    """Writes the firmware crate: the model, the app, and two binaries."""
+    """Writes the firmware crate: the model, the app, and three binaries."""
     document = _load(args.path)
     if document.device is None:
         print("error: the document has no `device` section", file=sys.stderr)
@@ -397,11 +397,22 @@ def cmd_verify(args) -> int:
         print("VERIFIED" if report.ok else "NOT VERIFIED",
               f"({report.device_kind} device)")
     if report.device_kind == "virtual":
-        print(
-            "The image was built and written and its digest checked, but what ran\n"
-            "is a host build of the same generated firmware. Only a board runs the\n"
-            f"{architecture(document.device.chip_spec)} image itself."
-        )
+        chip = document.device.chip_spec
+        if chip.family == "esp":
+            print(
+                "The image was built and written and its digest checked, but what ran\n"
+                "is a host build of the same generated firmware. Only a board runs the\n"
+                f"{architecture(chip)} image itself."
+            )
+        else:
+            # Nothing was written and no digest was taken -- there is no
+            # mechanism on this part to take one with. Saying the ESP sentence
+            # here would claim two checks that did not happen.
+            print(
+                "The image was built and measured. Nothing wrote it and nothing\n"
+                "read it back, and what ran is a host build of the same generated\n"
+                f"firmware. Only a board runs the {architecture(chip)} image itself."
+            )
     elif report.device_kind == "none":
         # Nothing was connected. Saying the part executed the image here was
         # the confident half of a sentence whose other half had already

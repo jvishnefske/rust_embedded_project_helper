@@ -3341,6 +3341,19 @@ async function startLive(kind) {
       port.baud = device.baud || 115200;
       port.strategy = device.interface || "uart0";
       await port.open();
+    } else if (kind === "wasm") {
+      // No bridge, no serial port, no websockets: the model is compiled to
+      // WebAssembly and run here, on its own timers.
+      const built = await api("/device/wasm", state.doc);
+      if (!built.ok) {
+        const failed = (built.stages || []).find((s) => !s.ok);
+        throw new Error(failed ? `${failed.title}: ${failed.detail}`
+                               : "the module did not build");
+      }
+      port = new WasmPort(
+        Uint8Array.from(atob(built.module_base64), (c) => c.charCodeAt(0)),
+        built.timers);
+      await port.open();
     } else {
       // The virtual device: the same generated app behind a websocket. The
       // plan has to be built before there is one to connect to.
@@ -3430,14 +3443,30 @@ function renderLive() {
         class: blocked ? "primary" : "", disabled: !watchable,
         title: "run a host build of the same firmware and watch that",
         onclick: () => startLive("bridge"),
-      }, "Watch the virtual device")));
+      }, "Watch the virtual device"),
+      live && live.running ? null : h("button", {
+        disabled: !watchable || !!wasmUnavailable(),
+        // A model with no timers only speaks when spoken to, and in this tab
+        // there is nothing else on the wire to speak to it. Said in the
+        // tooltip rather than by disabling the button, because sending a
+        // tuning frame IS speaking to it and does produce output.
+        title: wasmUnavailable() ||
+               ((device.timers || []).length
+                ? "compile the model to WebAssembly and run it in this tab"
+                : "compile the model to WebAssembly and run it in this tab — "
+                  + "this model declares no timers, so it will stay quiet "
+                  + "until you send it something"),
+        onclick: () => startLive("wasm"),
+      }, "Watch it in this page")));
 
   if (!live) {
     card.append(h("p", { class: "hint" },
       "A part that has been flashed is running its own timers. This listens to "
       + "one without flashing anything: the frames it publishes are decoded by "
       + "the same code the verification uses, so what you see is what the model "
-      + "is being judged against."));
+      + "is being judged against. \u201cIn this page\u201d needs no board, no "
+      + "port and no bridge \u2014 the model is compiled to WebAssembly and the "
+      + "timers run here."));
     if (device.tuning && Object.keys(device.tuning.fields || {}).length) {
       card.append(renderTuningControls(device));
     }
@@ -3544,7 +3573,14 @@ function renderLedger() {
       h("button", {
         class: blocked ? "primary" : "", disabled: running,
         onclick: () => runVerification("bridge"),
-      }, "Verify (virtual device)")),
+      }, "Verify (virtual device)"),
+      h("button", {
+        disabled: running || !!wasmUnavailable(),
+        title: wasmUnavailable() ||
+               "compile the model to WebAssembly and check it here, with no " +
+               "board and no bridge",
+        onclick: runWasmVerification,
+      }, "Verify (in this page)")),
   );
 
   if (blocked) {
@@ -3558,7 +3594,10 @@ function renderLedger() {
       "ROM loader protocol, asks the device for the digest of its own flash, boots " +
       "it, and then sends the modelled events and compares what comes back against " +
       "the model. The virtual device runs a host build of the same generated code; " +
-      "a real board runs the image."));
+      "a real board runs the image. \u201cIn this page\u201d compiles the model to " +
+      "WebAssembly and runs it here instead \u2014 fewer stages, because nothing " +
+      "is flashed and there is no device to ask for a digest, and no claim about " +
+      "the HAL, because the HAL is not in that build."));
     return card;
   }
 
@@ -3770,6 +3809,78 @@ async function runVerification(kind) {
   }
 }
 
+/* The module, verified against the model, in this tab.
+
+   A SEPARATE path rather than a third `kind` of `runVerification`, on purpose.
+   Three of that function's stages -- identify, flash, verify-flash -- have no
+   meaning for a module: there is no chip-detect register, nothing is written
+   to flash, and no device computes a digest of its own storage. Producing them
+   anyway would be four stages that look like evidence and are not, in a ledger
+   whose entire value is that its stages mean what they say.
+
+   What IS claimed here is written into the stages: the module was built from
+   this document, it exports the interface, and the frames it produced match
+   the model's. What is NOT claimed is anything about the HAL -- `hal.rs` and
+   `firmware.rs` are not in this build -- or about a board. */
+async function runWasmVerification() {
+  state.ledger = { stages: [], running: true, error: null };
+  let port = null;
+  try {
+    render();
+    stageUpdate("plan-wasm", "Building the module", null,
+      "validating, generating and compiling the model to " +
+      "wasm32-unknown-unknown on the stable toolchain");
+    const built = await api("/device/wasm", state.doc);
+    state.ledger.stages = built.stages.map((s) => ({ ...s }));
+    render();
+    if (!built.ok) {
+      state.ledger.error = "the build did not produce a module";
+      return;
+    }
+
+    let started = Date.now();
+    port = new WasmPort(
+      Uint8Array.from(atob(built.module_base64), (c) => c.charCodeAt(0)),
+      built.timers, { clock: "stream" });
+    await port.open();
+    stageUpdate("instantiate", "Module instantiated", true,
+      `${built.bytes.toLocaleString()} bytes, exporting ` +
+      built.abi.join(", ") + " and its memory", { target: built.target }, started);
+
+    started = Date.now();
+    await port.reset(false);
+    stageUpdate("boot", "Module started", true,
+      "running the same app, the same generated state machine and the same " +
+      "wire format the firmware runs \u2014 with the HAL left out, because a " +
+      "page has no UART", {}, started);
+
+    started = Date.now();
+    const observed = [...port.take()];
+    for (const step of built.steps) {
+      /* No deadline and no polling. On the stream clock the module answers
+         inside the call that fed it, so there is nothing to wait for; the
+         serial paths poll because a wire takes time, not because a model
+         does. */
+      await port.write(
+        Uint8Array.from(step.frame_hex.match(/../g).map((b) => parseInt(b, 16))));
+      observed.push(...port.take());
+    }
+    const verdict = await api("/device/observe", {
+      document: state.doc,
+      observed_hex: observed.map((b) => b.toString(16).padStart(2, "0")).join(""),
+    });
+    stageUpdate("behaviour", "The module agrees with the model", verdict.ok,
+      `${verdict.matched}/${verdict.total} telemetry frames match the model`,
+      { rows: verdict.rows }, started);
+  } catch (error) {
+    state.ledger.error = String(error.message || error);
+  } finally {
+    if (port) await port.close();
+    state.ledger.running = false;
+    render();
+  }
+}
+
 /* How many frames should have arrived once this step has been answered. */
 function countFrames(steps, upTo) {
   let total = 0;
@@ -3912,6 +4023,117 @@ class BridgePort {
   async close() { this.socket && this.socket.close(); }
 }
 
+/* The model, compiled to WebAssembly, running in THIS page.
+
+   Same five methods as the two ports above, so everything that drives a port
+   drives this one. What is different is what is on the other end: not a board
+   and not a process on the server, but the generated crate itself, executing
+   here.
+
+   It knows nothing about COBS or channel indices. `write` puts bytes into
+   linear memory and `take` reads bytes out of it, and the framing in between
+   is the GENERATED RUST that a board would run -- which is why this does not
+   weaken the rule that decoding happens on the server. It strengthens it:
+   what runs in the page is no longer JavaScript that resembles the wire
+   format, it is the wire format.
+
+   Two clocks, for the same reason `sim` has two. `clock: "wall"` runs each
+   declared timer on a `setInterval` at its own period, which is what watching
+   a node do its own thing means. `clock: "stream"` hands the module
+   `push_stream` instead, where the frame delimiter is the clock, so the frames
+   out are a function of the bytes in -- the comparison path. */
+class WasmPort {
+  constructor(module, timers, options = {}) {
+    this.module = module;              // Uint8Array: the compiled module
+    this.timers = timers || [];
+    this.clock = options.clock || "wall";
+    this.incoming = [];
+    this.intervals = [];
+  }
+  get name() { return "WebAssembly module (in this page)"; }
+
+  /* Instantiated rather than streamed: the module arrives base64 inside a JSON
+     reply to a POST of the document being edited, and there is no URL to
+     stream from. `WebAssembly.instantiate` over the bytes is the same
+     compiler. */
+  async open() {
+    const { instance } = await WebAssembly.instantiate(this.module, {});
+    this.exports = instance.exports;
+    const missing = ["start", "push", "push_stream", "tick", "timers",
+                     "out_ptr", "overflowed", "memory"]
+      .filter((name) => this.exports[name] === undefined);
+    if (missing.length) {
+      throw new Error("the module does not export " + missing.join(", "));
+    }
+    this.view = new Uint8Array(this.exports.memory.buffer);
+    this.out = this.exports.out_ptr();
+    if (this.clock === "wall") this.startClock();
+  }
+
+  /* The whole output side of the interface. Every call resets the buffer
+     first, so this reads the first `count` bytes and never tracks a cursor. */
+  drain(count) {
+    if (!count) return;
+    // Linear memory can be replaced by a growth, and this module never grows
+    // -- but re-reading the buffer costs nothing and a stale view would be a
+    // silent corruption rather than an error.
+    if (this.view.buffer !== this.exports.memory.buffer) {
+      this.view = new Uint8Array(this.exports.memory.buffer);
+    }
+    for (let i = 0; i < count; i++) this.incoming.push(this.view[this.out + i]);
+    if (this.exports.overflowed()) {
+      throw new Error("the module's output buffer overflowed; the capture is " +
+                      "truncated, so what you are reading is not what it said");
+    }
+  }
+
+  startClock() {
+    this.stopClock();
+    this.timers.forEach((timer, index) => {
+      this.intervals.push(setInterval(() => {
+        try {
+          this.drain(this.exports.tick(index));
+        } catch (error) {
+          this.error = error;
+          this.stopClock();
+        }
+      }, Math.max(1, timer.period_ms)));
+    });
+  }
+
+  stopClock() {
+    this.intervals.forEach(clearInterval);
+    this.intervals.length = 0;
+  }
+
+  async write(bytes) {
+    const push = this.clock === "stream" ? this.exports.push_stream : this.exports.push;
+    for (const byte of bytes) this.drain(push(byte));
+  }
+
+  take() {
+    if (this.error) { const error = this.error; this.error = null; throw error; }
+    const out = Uint8Array.from(this.incoming);
+    this.incoming.length = 0;
+    return out;
+  }
+
+  /* A power cycle, and a faithful one: a fresh instance has fresh statics, so
+     the machine is back in its initial state exactly as a part is after EN is
+     released. `intoBootloader` has no meaning here -- there is no ROM loader
+     and nothing to flash -- and the caller passing it is not an error, it is
+     the same caller driving three kinds of device. */
+  async reset(intoBootloader) {
+    void intoBootloader;
+    this.stopClock();
+    this.incoming.length = 0;
+    await this.open();
+    this.drain(this.exports.start());
+  }
+
+  async close() { this.stopClock(); }
+}
+
 class WebSerialPort {
   constructor(baud) {
     this.baud = baud;
@@ -4048,6 +4270,23 @@ function serialUnavailable() {
   if (!navigator.serial) {
     return "this browser has no Web Serial. Chrome, Edge or Opera on desktop " +
            "support it; Firefox and Safari do not.";
+  }
+  return "";
+}
+
+/* Answered before the button rather than after it, the same treatment Web
+   Serial gets. Two things can be missing and they fail differently: a browser
+   without WebAssembly cannot run the module at all, and a SERVER without the
+   wasm target cannot produce one -- which is a wait, a build, and then a wall
+   of cargo output whose first line was the only one that mattered. */
+function wasmUnavailable() {
+  if (typeof WebAssembly === "undefined") {
+    return "this browser has no WebAssembly, so it cannot run the model here.";
+  }
+  const caps = state.capabilities;
+  if (caps && caps.wasm && !caps.wasm.buildable) {
+    return "this server cannot build the module: it needs " +
+           caps.wasm.missing.join(", and ") + ".";
   }
   return "";
 }

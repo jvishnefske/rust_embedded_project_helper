@@ -38,6 +38,15 @@ EXAMPLE = (Path(__file__).resolve().parents[1] / "src" / "model_based"
 CARGO = os.environ.get("CARGO") or shutil.which("cargo")
 #: The slow realisations run only when asked for: a board, a cluster and a
 #: browser between them take minutes, and this suite runs on machines with none.
+#:
+#: `TestEverySubstrate` below asserts that EVERY name in `SUBSTRATES` actually
+#: ran, so setting this demands one more thing each time a substrate is added.
+#: The full list, as of `wasm`: cargo, the chip toolchain, a board on
+#: `MBSE_PORT`, a cluster with namespace `MBSE_NAMESPACE`, Playwright with a
+#: browser, `wasmtime` (`pip install -e '.[wasm]'`) and
+#: `rustup target add wasm32-unknown-unknown`. Missing any one of them is a red
+#: suite rather than a skip, which is the point -- and is only fair if the list
+#: is written down somewhere.
 FULL = os.environ.get("MBSE_SUBSTRATES") == "all"
 
 

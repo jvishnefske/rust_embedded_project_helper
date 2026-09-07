@@ -55,7 +55,12 @@ from model_based.esp_rom import (
     VirtualDevice,
     VirtualLink,
 )
-from model_based.esp32 import firmware_sources
+from model_based.codegen_wasm import (
+    ABI as WASM_ABI,
+    WASM_TARGET,
+    wasm_exports,
+)
+from model_based.firmware import firmware_sources
 from model_based.project import SystemDocument, document_to_dict, validate_document
 
 CARGO = os.environ.get("CARGO") or shutil.which("cargo")
@@ -153,6 +158,23 @@ def shared_target() -> Path:
     )
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def installed_targets() -> set[str]:
+    """The Rust targets rustup has here, or an empty set if it cannot say.
+
+    Asked rather than assumed, so "wasm32-unknown-unknown not installed" is a
+    sentence somebody can act on instead of four hundred lines of cargo
+    complaining about a missing `core`.
+    """
+    try:
+        done = subprocess.run(["rustup", "target", "list", "--installed"],
+                              capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if done.returncode != 0:
+        return set()
+    return {line.strip() for line in done.stdout.splitlines() if line.strip()}
 
 
 def artifact(root: Path, name: str) -> Path:
@@ -266,7 +288,8 @@ def esp_environment() -> dict[str, str]:
 
 
 def _cargo(
-    root: Path, *args: str, timeout: int = 900, build_std: bool = False
+    root: Path, *args: str, timeout: int = 900, build_std: bool = False,
+    toolchain: str | None = None,
 ) -> subprocess.CompletedProcess:
     """Runs cargo IN the project directory, not with `--manifest-path`.
 
@@ -282,6 +305,16 @@ def _cargo(
         # apply it to the host build too, where rebuilding `core` collides with
         # the copy `std` already contains.
         environment["CARGO_UNSTABLE_BUILD_STD"] = "core"
+    if toolchain is not None:
+        # Beats `rust-toolchain.toml`, which is the point. An Xtensa binding
+        # pins `channel = "esp"` for the whole directory, and the forked
+        # toolchain ships no `wasm32-unknown-unknown` std -- so a wasm build in
+        # a crate generated for an ESP32-S3 fails on a missing `core` and says
+        # nothing about wasm. Overriding it is also the honest default: a
+        # browser artefact should not need a vendor's fork of Rust, which is
+        # the same lesson `test_the_host_does_not_need_the_chip_toolchain`
+        # already encodes about the host simulator.
+        environment["RUSTUP_TOOLCHAIN"] = toolchain
     return subprocess.run(
         [CARGO, *args], cwd=root, capture_output=True, text=True, timeout=timeout,
         env=environment,
@@ -520,13 +553,35 @@ def _timed(report: Report, name: str, title: str):
     return finish
 
 
+#: Below this, an image is almost certainly the empty one a missing linker
+#: script produces. Chosen as "smaller than any vector table plus a reset
+#: handler plus anything at all", not as a budget.
+MINIMUM_IMAGE = 512
+
+
 def build_pipeline(
-    document: SystemDocument, binding: DeviceBinding | None = None, *, build: bool = True
+    document: SystemDocument, binding: DeviceBinding | None = None, *,
+    build: bool = True, wasm: bool = False, stop_after: str | None = None,
 ) -> tuple[Report, Image | None, list[Step]]:
     """Stages one to five: the model, the sources, the binaries, the image.
 
     Returned without touching a serial port, because these stages are the same
     whether the device that follows is silicon, a bridge, or nothing at all.
+
+    ``stop_after`` names the last stage a caller needs, and exists for exactly
+    one reason: a caller that wants the WebAssembly module has no use for the
+    chip build, and on the median evaluator's machine -- anybody who has not
+    run `espup install` -- the chip build is a minute of failing at something
+    the caller did not ask about. Passing `"build-wasm"` gets the module and
+    stops.
+
+    ``wasm`` adds the browser's artefact, BETWEEN the host build and the chip
+    build and not after it. `build-firmware` returns early when the chip's
+    toolchain is missing -- which is the median evaluator's machine for an
+    Xtensa part -- so a stage placed after it would be skipped by the absence
+    of something it does not need. That exact bug already cost this project the
+    host row of its own headline comparison; see
+    `test_the_host_does_not_need_the_chip_toolchain`.
     """
     report = Report()
     steps: list[Step] = []
@@ -582,6 +637,43 @@ def build_pipeline(
     simulator = _collect(root, shared_target() / "release" / "sim", "sim")
     finish(True, str(simulator), sha256=digest(simulator.read_bytes()))
 
+    if wasm:
+        finish = _timed(report, "build-wasm", "WebAssembly module built")
+        if WASM_TARGET not in installed_targets():
+            finish(False, f"{WASM_TARGET} not installed "
+                          f"(`rustup target add {WASM_TARGET}`)")
+            return report, None, steps
+        proc = _cargo(root, "build", "--release", "--bin", "wasm",
+                      "--target", WASM_TARGET, toolchain="stable")
+        if proc.returncode != 0:
+            finish(False, proc.stderr[-4000:])
+            return report, None, steps
+        module = _collect(
+            root, shared_target() / WASM_TARGET / "release" / "wasm.wasm", "wasm.wasm")
+        exported = wasm_exports(module.read_bytes())
+        missing = [name for name in WASM_ABI if name not in exported]
+        if missing or "memory" not in exported:
+            # A wasm module that links but exports nothing is a real failure
+            # mode, not a hypothetical: `--no-entry` plus dead-code elimination
+            # will happily produce one. The driver in the page would then fail
+            # on `instance.exports.start is not a function`, which names
+            # neither the model nor the build.
+            finish(False, "the module exports "
+                          f"{sorted(exported) or 'nothing'}; missing "
+                          f"{missing or ['memory']}")
+            return report, None, steps
+        finish(
+            True,
+            f"{module.stat().st_size:,} bytes for {WASM_TARGET}, "
+            f"exporting {len(WASM_ABI)} functions and its memory",
+            wasm_sha256=digest(module.read_bytes()),
+            target=WASM_TARGET,
+            toolchain="stable",
+            exports=sorted(exported),
+        )
+        if stop_after == "build-wasm":
+            return report, None, default_script(document, binding)
+
     chip = binding.chip_spec
     finish = _timed(report, "build-firmware", f"{binding.chip} firmware built")
     proc = _cargo(
@@ -598,6 +690,45 @@ def build_pipeline(
         elf_sha256=digest(elf.read_bytes()),
         target=chip.target,
     )
+
+    if chip.family != "esp":
+        # No ESP image container to build, and nothing here writes the flash.
+        # What can honestly be said is what the artefact IS, so that is the
+        # stage: the flat image, where it is linked, and whether it fits. The
+        # missing attestation is stated by `verify`, in a `provenance` stage
+        # that carries `compared: false`.
+        from model_based.stm32 import flat_image
+
+        finish = _timed(report, "artifact", "Flashable artefact measured")
+        try:
+            flat, base = flat_image(elf.read_bytes())
+        except ValueError as exc:
+            finish(False, str(exc))
+            return report, None, steps
+        # The minimum-size assertion, and it is not paranoia. Without
+        # `-Tlink.x` the linker keeps no `.vector_table`, garbage-collects the
+        # program as unreachable, and STILL PRODUCES A VALID ELF: the build
+        # succeeds, the flash succeeds, and the board does nothing. Every step
+        # reports success, which is what makes it expensive.
+        too_small = len(flat) < MINIMUM_IMAGE
+        too_big = bool(chip.flash_bytes) and len(flat) > chip.flash_bytes
+        finish(
+            not (too_small or too_big),
+            f"{len(flat):,} bytes at 0x{base:08x}" + (
+                f", which is under {MINIMUM_IMAGE:,} and almost certainly means "
+                "the link dropped the vector table and garbage-collected the "
+                "program -- check for `-Tlink.x`" if too_small else
+                f", which is more than the part's {chip.flash_bytes:,} bytes "
+                "of flash" if too_big else
+                (f" of {chip.flash_bytes:,}" if chip.flash_bytes else "")),
+            image_sha256=digest(flat),
+            image_bytes=len(flat),
+            base=f"0x{base:08x}",
+            flash_bytes=chip.flash_bytes,
+            flash_method=chip.flash_method,
+        )
+        steps = default_script(document, binding)
+        return report, None, steps
 
     finish = _timed(report, "image", "Flashable image built")
     try:
@@ -635,7 +766,15 @@ def verify(
     """
     binding = binding if binding is not None else document.device
     report, image, steps = build_pipeline(document, binding, build=build)
-    if image is None or binding is None:
+    if binding is None:
+        return report
+    if binding.chip_spec.family != "esp":
+        # A different chain, not a shortened one: `identify`, `flash` and
+        # `verify-flash` have no honest analogue here. Dispatched BEFORE the
+        # `image is None` guard, because for this family there is no ESP image
+        # and its absence is the normal case rather than a failed build.
+        return _verify_observed(document, binding, report, steps, port=port)
+    if image is None:
         return report
 
     chip = binding.chip_spec
@@ -798,6 +937,157 @@ def verify(
         return report
     finally:
         link.close()
+
+
+class HostLink:
+    """A host build of the generated firmware, behind the link interface.
+
+    The counterpart of `VirtualLink` for a family with no ROM-loader emulation
+    to run. It writes to the simulator's stdin and reads its stdout, and it
+    says so: this is NOT the flashed image, it is the same generated
+    application compiled for the host, and the report's boot stage repeats
+    that in words rather than letting "it answered" imply more.
+    """
+
+    def __init__(self, application) -> None:
+        self.application = application
+
+    def write(self, data: bytes) -> None:
+        self.application.write(data)
+
+    def read_available(self) -> bytes:
+        return self.application.read_available()
+
+    def reset(self, into_bootloader: bool = False) -> None:
+        # There is no bootloader to enter. Restarting the process is the whole
+        # of what a reset means to a host build, and it is the honest analogue
+        # of power-cycling the part.
+        self.application.start()
+
+    def close(self) -> None:
+        self.application.stop()
+
+
+def _verify_observed(
+    document: SystemDocument,
+    binding: DeviceBinding,
+    report: Report,
+    steps: list[Step],
+    *,
+    port: str | None,
+) -> Report:
+    """The chain for a part this project builds for but does not flash.
+
+    STM32F4 has no equivalent of the ESP parts' `SPI_FLASH_MD5`, where the
+    DEVICE digests its own flash and the host compares that digest against the
+    image it built. Without it there is no way, from here, to know that the
+    part in front of you is running the image above -- and the difference
+    between "this behaves like the model" and "the image I built behaves like
+    the model" is exactly the difference this project exists to keep visible.
+
+    So the missing link is a STAGE, not an omission. `provenance` carries
+    `compared: false`, which `Report.uncompared` already recognises and which
+    already prevents a VERIFIED claim -- the mechanism `checks.py` settled for
+    the model layer, reused rather than reinvented one layer down.
+    """
+    if any(not stage.ok for stage in report.stages):
+        return report
+
+    chip = binding.chip_spec
+    root = build_root(document, binding)
+
+    finish = _timed(report, "provenance", "What was flashed, and by whom")
+    finish(
+        True,
+        "NOT ATTESTED: this run did not write the flash and cannot attest "
+        f"that the running image is the one built above. {chip.name} has no "
+        "equivalent of the ESP parts' SPI_FLASH_MD5, where the device digests "
+        "its own flash, so nothing here can compare what is executing against "
+        f"what was produced. Write it yourself with {chip.flash_method}; the "
+        "stages below then describe a part that behaves like the model, which "
+        "is a real result and a different one.",
+        compared=False,
+        flash_method=chip.flash_method,
+        architecture=architecture(chip),
+    )
+
+    finish = _timed(report, "connect", "Port open")
+    link: Any
+    application = None
+    try:
+        if port is not None:
+            # `control_lines=False`: this is not a flasher. There is no reset
+            # to perform, and toggling DTR/RTS on somebody's board is a way to
+            # reset a part that was mid-experiment.
+            link = SerialLink(port, binding.baud, control_lines=False)
+            report.device_kind = "hardware"
+            finish(True, f"{port} at {binding.baud} baud, control lines left alone",
+                   port=port, interface=binding.interface, reset="none")
+        else:
+            simulator = artifact(root, "sim")
+            if not simulator.exists():
+                finish(False, "the host simulator was not built")
+                return report
+            application = Application(
+                simulator,
+                # The deterministic clock, for the same reason the ESP path
+                # asks for it: on a wall clock the number of timer frames
+                # between two of the script's is a fact about how fast this
+                # process happened to run.
+                ("--clock=stream",),
+            )
+            link = HostLink(application)
+            report.device_kind = "virtual"
+            finish(True, "a host build of the same firmware, in this process",
+                   port="(virtual)")
+    except Exception as exc:                                  # noqa: BLE001
+        finish(False, str(exc))
+        return report
+
+    try:
+        finish = _timed(report, "boot", "Device booted")
+        link.reset(False)
+        time.sleep(0.3)
+        link.read_available()
+        finish(
+            True,
+            "running whatever is in its flash, which this run did not write"
+            if port is not None else
+            "running a HOST BUILD of the generated firmware: same app, same "
+            "state machine, same wire format, with the UART replaced by a pipe"
+            + (" and the clock by the input stream" if binding.timers else ""),
+            note=(
+                f"the {architecture(chip)} image was built above and is NOT "
+                "known to be what is executing"
+                if port is not None else
+                f"the {architecture(chip)} image is not executed here at all"
+                + ("; the timers fire on the input stream, so their frames are "
+                   "exact and their PERIOD is not tested" if binding.timers else "")
+            ),
+        )
+
+        why = uncomparable(binding, port)
+        finish = _timed(report, "behaviour", "Device agrees with the model")
+        if why is not None:
+            finish(True, f"NOT COMPARED: {why}",
+                   note="run without --port to compare frames exactly; that run "
+                        "drives the timer from the input stream",
+                   compared=False)
+            return report
+        observed = exchange(link, steps)
+        ok, rows = compare_observed(document, binding, steps, observed)
+        matched_rows = sum(1 for row in rows if row["match"])
+        finish(
+            ok,
+            f"{matched_rows}/{len(rows)} telemetry frames match the model",
+            rows=rows,
+        )
+        return report
+    finally:
+        try:
+            link.close()
+        except Exception:                                     # noqa: BLE001
+            pass
 
 
 def watched(document: SystemDocument, binding: DeviceBinding,

@@ -237,7 +237,13 @@ Corollaries worth keeping:
   and so does the oracle, which is why they agree exactly. A hardware clock
   would be more accurate and would stop the model being able to predict the
   device, which is the property the whole project rests on.
-- **Decode on the server.** The browser never parses a frame.
+- **Decode on the server.** The browser never parses a frame. Running the
+  model as WebAssembly in the page did not weaken this and was not allowed to:
+  `WasmPort` moves bytes into and out of linear memory and knows nothing about
+  COBS or channel indices, so the framing executing in the page is the
+  *generated Rust* a board would run rather than hand-written JavaScript that
+  resembles it. A source-reading test enforces it, because a rule that depends
+  on somebody remembering it is a rule with a shelf life.
 
 ## Interaction rules established so far
 

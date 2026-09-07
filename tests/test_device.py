@@ -73,6 +73,23 @@ class TestValidation(unittest.TestCase):
     def test_an_unknown_chip_is_reported_rather_than_attempted(self):
         self.assertIn("unknown-chip", self.check(chip="esp32p4"))
 
+    #: Architecture prefix -> the rustup toolchain that can build for it.
+    #:
+    #: EXPLICIT AND EXHAUSTIVE, on purpose. The rule this pins is that a part
+    #: is listed only once somebody has built and run it, and the cheap way to
+    #: make room for a new family would have been `or target.startswith("thumb")`
+    #: -- which degrades the rule to "any target, stable" and lets the next
+    #: family in for free. An unlisted architecture fails here instead, loudly,
+    #: which is the same conversation happening at the right time.
+    #: `"thumbv7em": "stable"` belongs here the day an STM32 enters `CHIPS`,
+    #: and not a day earlier -- the test below refuses a rule no part
+    #: exercises, which is the same rule as "a catalogue entry means somebody
+    #: built and ran it", applied to the check itself.
+    TOOLCHAINS = {
+        "xtensa": "esp",        # the forked toolchain espup installs
+        "riscv32": "stable",
+    }
+
     def test_every_offered_part_names_the_toolchain_it_needs(self):
         """A part is listed only once something has been built and run for it.
 
@@ -84,11 +101,73 @@ class TestValidation(unittest.TestCase):
         """
         for chip in CHIPS.values():
             with self.subTest(chip.name):
-                if chip.target.startswith("xtensa"):
-                    self.assertEqual(chip.toolchain, "esp")
+                family = next(
+                    (prefix for prefix in self.TOOLCHAINS
+                     if chip.target.startswith(prefix)), None)
+                self.assertIsNotNone(
+                    family,
+                    f"{chip.name} targets {chip.target}, which this test has "
+                    "never seen. Add it to TOOLCHAINS deliberately, having "
+                    "actually built and run for it -- do not relax the check.")
+                self.assertEqual(self.TOOLCHAINS[family], chip.toolchain)
+
+    def test_every_toolchain_rule_is_exercised_by_some_part(self):
+        """Or the table above rots into a permission slip.
+
+        A rule nothing satisfies constrains nothing, and an entry left behind
+        by a part that was removed reads exactly like an entry for a part that
+        is coming. This is the half that keeps the first test meaning what it
+        says.
+        """
+        exercised = {
+            prefix for prefix in self.TOOLCHAINS
+            for chip in CHIPS.values() if chip.target.startswith(prefix)
+        }
+        self.assertEqual(
+            set(self.TOOLCHAINS), exercised,
+            "TOOLCHAINS names an architecture no part in the catalogue uses")
+
+    def test_every_part_declares_a_family_and_the_evidence_for_it(self):
+        """`family` decides which build, flash and attestation route runs.
+
+        A part whose family carried no consequences would be a label; these
+        assertions are what make it a routing decision. In particular an ESP
+        part MUST carry its flash description, because every ESP-only path
+        reaches for it -- and a part that is not an ESP must NOT, or
+        `identify` would silently match nothing and `is_flash_mapped` would
+        silently answer False for every address.
+        """
+        for chip in CHIPS.values():
+            with self.subTest(chip.name):
+                self.assertIn(chip.family, {"esp", "stm32"})
+                if chip.family == "esp":
+                    self.assertIsNotNone(chip.esp, "an ESP part with no flash "
+                                                   "description")
+                    self.assertTrue(chip.esp.magic, "identify would never match")
+                    self.assertEqual("esp-rom", chip.flash_method)
                 else:
-                    self.assertTrue(chip.target.startswith("riscv32"))
-                    self.assertEqual(chip.toolchain, "stable")
+                    self.assertIsNone(chip.esp)
+
+    def test_an_esp_field_on_a_non_esp_part_refuses_rather_than_answers(self):
+        """The reason the ESP fields moved under `chip.esp`.
+
+        Every one of them has a plausible-looking zero. Reaching them from a
+        family whose route does not go through the ROM loader is a routing bug,
+        and it has to read as one.
+        """
+        from model_based.device import Chip, DeviceError
+
+        stranger = Chip("imaginary", "stm32", "thumbv7em-none-eabihf",
+                        flash_method="probe-rs")
+        with self.assertRaises(DeviceError) as raised:
+            stranger.requires_esp()
+        self.assertIn("stm32", str(raised.exception))
+        for reach in (lambda: stranger.chip_id,
+                      lambda: stranger.magic,
+                      lambda: stranger.flash_offset,
+                      lambda: stranger.is_flash_mapped(0x08000000)):
+            with self.assertRaises(DeviceError):
+                reach()
 
     def test_a_part_that_cannot_be_built_for_is_still_recognised(self):
         """"That is an ESP32-S2, and here is what it would take" is an answer;

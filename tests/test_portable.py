@@ -117,6 +117,91 @@ class TestTheModelCrateDependsOnNothingLocal(unittest.TestCase):
                 self.assertIn("#![no_std]", self.sources(path)["src/lib.rs"])
 
 
+class TestEachBinaryReachesOnlyWhatItIsAllowedTo(unittest.TestCase):
+    """The rule above, extended to `src/bin/`, which it never scanned.
+
+    `generate_sources` emits no binaries, so the cases above have only ever
+    seen the library. That was fine while the only binaries were the chip's --
+    where naming a vendor is the whole point -- and it stopped being fine the
+    moment a THIRD binary appeared whose entire claim is that it names nobody.
+
+    `src/bin/wasm.rs` passed the rule by not being looked at, which is the same
+    thing as not passing it. So the allow-list is per binary and exhaustive: an
+    unlisted binary fails loudly rather than being waved through, because a
+    check that quietly ignores new files is a check that decays into a comment.
+    """
+
+    #: One entry per generated binary. `crate` stands for the generated crate's
+    #: own name, which varies with the document.
+    ALLOWED = {
+        # The host simulator: `std`, because it is a process on a laptop.
+        "src/bin/sim.rs": {"std", "crate"},
+        # The chip's binary, and the ONE place a vendor may be named. Every
+        # line of the model above it is portable precisely so that this file
+        # can be the only one that is not.
+        "src/bin/firmware.rs": {"esp_hal", "esp_bootloader_esp_idf", "crate"},
+        # The browser's. `core` and the model, and nothing else -- no
+        # `wasm_bindgen`, no allocator, no glue. This is the assertion that
+        # keeps that a fact rather than a memory.
+        "src/bin/wasm.rs": {"core", "crate"},
+    }
+
+    def binaries(self, path):
+        from model_based.esp32 import firmware_sources
+
+        document = document_from_dict(json.loads(path.read_text()))
+        assert document.device is not None
+        sources = firmware_sources(document, document.device)
+        return document.crate_name, {
+            name: text for name, text in sources.items()
+            if name.startswith("src/bin/")
+        }
+
+    def test_every_generated_binary_is_on_the_list(self):
+        """An unlisted binary is a hole, not an exemption."""
+        for path in (EXAMPLE, THERMOSTAT):
+            _crate, bins = self.binaries(path)
+            with self.subTest(path.name):
+                self.assertEqual(set(), set(bins) - set(self.ALLOWED),
+                                 "a generated binary nothing checks")
+
+    def test_every_entry_on_the_list_is_actually_generated(self):
+        """And a list that outlives what it describes is a permission slip."""
+        seen = set()
+        for path in (EXAMPLE, THERMOSTAT):
+            _crate, bins = self.binaries(path)
+            seen |= set(bins)
+        self.assertEqual(set(), set(self.ALLOWED) - seen)
+
+    def test_no_binary_reaches_past_its_allowance(self):
+        import re
+
+        for path in (EXAMPLE, THERMOSTAT):
+            crate, bins = self.binaries(path)
+            for name, text in bins.items():
+                used = set(re.findall(r"\buse ([a-z_0-9]+)::", text))
+                used = {"crate" if item == crate else item for item in used}
+                with self.subTest(f"{path.name}:{name}"):
+                    self.assertEqual(set(), used - self.ALLOWED[name],
+                                     f"{name} reaches outside its allowance")
+
+    def test_the_browser_binary_names_no_binding_generator(self):
+        """Said separately from the import rule, because it is the CLAIM.
+
+        `wasm-bindgen` exists to marshal `String`, `Vec` and closures. None of
+        those appear in an interface that takes one byte per call and returns a
+        count, so the tool would buy nothing and would cost a second host CLI
+        pinned to the crate version, a JavaScript glue module in an editor that
+        has no build step, and an allocator in a crate that advertises none.
+        """
+        for path in (EXAMPLE, THERMOSTAT):
+            _crate, bins = self.binaries(path)
+            with self.subTest(path.name):
+                self.assertNotIn("wasm_bindgen", bins["src/bin/wasm.rs"])
+                self.assertNotIn("wasm-bindgen", bins["src/bin/wasm.rs"])
+                self.assertNotIn("extern crate alloc", bins["src/bin/wasm.rs"])
+
+
 @unittest.skipUnless(has_target(), f"{TARGET} not installed")
 class TestItBuildsForAnUnrelatedArchitecture(unittest.TestCase):
     def build(self, path, extra=None):
@@ -159,6 +244,20 @@ use crate::hal::{I2cLink, Serial};
 /// These stubs cannot fail, and the traits still want an error type.
 #[derive(Debug)]
 pub struct Never;
+
+impl core::fmt::Display for Never {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("this cannot happen")
+    }
+}
+
+// `embedded-io` 0.7 requires `Error: core::error::Error`, which 0.6 did not.
+// The generated crate asks for `>=0.6, <0.8` -- it names no HAL, so pinning
+// one would decide for a team which ecosystem they are allowed to be in --
+// and cargo resolves the newest that fits unless somebody else's HAL pins
+// lower. So a consumer has to satisfy the stricter bound, and this stub is
+// the project's own worked example of what one looks like.
+impl core::error::Error for Never {}
 
 impl embedded_io::Error for Never {
     fn kind(&self) -> embedded_io::ErrorKind {

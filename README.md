@@ -120,7 +120,11 @@ subflow would have to have. Read it before changing the editor.
 | `project.py` | one document, one `no_std` cargo crate |
 | `editor.html` | the browser editor the service serves at `/editor` |
 | `device.py` | binding the model to a wire, and interpreting it as an oracle |
-| `esp32.py` | the firmware crate: one library, two binaries |
+| `codegen_app.py` | the application layer: framing, the loop, the host simulator. Names no chip |
+| `codegen_wasm.py` | the same crate as a bare WebAssembly module, for the browser |
+| `firmware.py` | which family's generator writes the crate; no default |
+| `esp32.py` | the ESP firmware crate: manifest, chip binary, README |
+| `stm32.py` | the same for an STM32, plus the attestation it cannot make |
 | `esp_image.py` | ELF to a flashable ESP-IDF image |
 | `esp_rom.py` | the ROM serial loader protocol, and a device that speaks it |
 | `verify.py` | the chain of evidence, from document to telemetry |
@@ -1775,6 +1779,15 @@ impl app::Sink for MyUart {
 app.push(byte, &mut uart);
 ```
 
+Or nothing at all, if your HAL already implements `embedded_io::Write` — most
+do, and `src/hal.rs` wraps anything that does. The crate asks for
+`embedded-io = ">=0.6, <0.8"` rather than pinning a version, because it names
+no HAL and pinning one would decide, on your behalf, which ecosystem you are
+allowed to be in: esp-hal carries 0.6, embassy-stm32 takes 0.7, and two copies
+in one dependency graph do not unify. One consequence worth knowing before you
+meet it: 0.7 requires your error type to implement `core::error::Error`, which
+0.6 did not.
+
 A control law runs on a period, so the device can say so:
 
 ```json
@@ -2079,18 +2092,20 @@ verified by digest; but those chip bytes are not executed. The distinction is
 in every report, because it is the whole distance between "it compiles" and
 "it works".
 
-### One crate, two binaries
+### One crate, three binaries
 
 ```
 src/lib.rs           the model: equations, channels, the machine, and the app
-src/bin/firmware.rs  the ESP32 binary: esp-hal, UART0, the app
+src/bin/firmware.rs  the chip binary: a HAL, a port, the app
 src/bin/sim.rs       a host binary: stdin/stdout, the SAME app
+src/bin/wasm.rs      a WebAssembly module: linear memory, the SAME app
 ```
 
-That split is what makes the thing verifiable without hardware. The simulator
-is not a second implementation to drift from the first — it links the same
-generated state machine and the same `encode`/`decode`. What it cannot tell you
-about is the HAL, and that is precisely the part the report refuses to claim.
+That split is what makes the thing verifiable without hardware. Neither the
+simulator nor the module is a second implementation to drift from the first —
+both link the same generated state machine and the same `encode`/`decode`.
+What neither can tell you about is the HAL, and that is precisely the part the
+report refuses to claim.
 
 `esp-hal` is a dependency of the *chip target only*, so a host build never
 pulls in a HAL it cannot use, and `cargo build --bin firmware --target
@@ -2313,7 +2328,7 @@ found by the first of those, and fixed in both.
 | `WS /device/serial` | a virtual ESP32 on the end of a socket, for the browser's flasher |
 
 ```sh
-mbsys firmware doc.json -o ./firmware   # the crate: lib + two binaries
+mbsys firmware doc.json -o ./firmware   # the crate: lib + three binaries
 mbsys verify   doc.json                 # the whole chain, with a ledger
 ```
 
@@ -2426,12 +2441,12 @@ above ran without touching that disk. `tests/test_istio_e2e.py` skips unless a
 cluster is already prepared; its docstring says how, and `tests/test_k8s.py`
 checks the policy generation offline, where it belongs.
 
-## One document, six realisations
+## One document, seven realisations
 
 Each half of this project checks itself against the model separately: the
-firmware on a part, the pod in a mesh, the page in a browser, the simulator on
-the host. `mbsys equivalence` runs one document on every realisation available
-and puts them in one table.
+firmware on a part, the pod in a mesh, the page in a browser, the WebAssembly
+module, the simulator on the host. `mbsys equivalence` runs one document on
+every realisation available and puts them in one table.
 
 ```
 $ mbsys equivalence doc.json --port /dev/ttyACM0
@@ -2440,12 +2455,13 @@ document a83cc701bcdf10bbc4d5f20b90bbc0cbebf59f8639d6530f7085f45654d580ca
 substrate  frames  telemetry digest  status
 oracle         10  c723f96426a80003  agrees
 host           10  c723f96426a80003  agrees
+wasm           10  c723f96426a80003  agrees
 virtual        10  c723f96426a80003  agrees
 browser        10  c723f96426a80003  agrees
 mesh           10  c723f96426a80003  agrees
 mcu            10  c723f96426a80003  agrees
 
-AGREE across 6: oracle, host, virtual, browser, mesh, mcu
+AGREE across 7: oracle, host, wasm, virtual, browser, mesh, mcu
 ```
 
 ### What this does and does not prove
@@ -2454,9 +2470,9 @@ AGREE across 6: oracle, host, virtual, browser, mesh, mcu
 match each other; pairwise agreement follows, and claiming otherwise would be
 the sort of overstatement the rest of this exists to avoid.
 
-What it adds is **provenance**: one document digest, six named realisations,
-one telemetry digest. Six passing test files prove six things about six
-artefacts built at six different times. This proves one thing about one
+What it adds is **provenance**: one document digest, seven named realisations,
+one telemetry digest. Seven passing test files prove seven things about seven
+artefacts built at seven different times. This proves one thing about one
 document — and configuration drift, a cluster still running last week's image,
 shows up as a digest that does not match, which no per-substrate check can see.
 
@@ -2482,6 +2498,142 @@ before anything is hashed.
 
 So the matrix's first find was a flaw in its own comparison rather than in the
 system. That is worth writing down as what it was.
+
+## The browser runs the model, not a description of it
+
+The editor could always simulate a document. It did so by posting it to the
+server and letting a native binary answer — a good answer about the *model*
+and a poor one about the *artefact*: the bytes the page drew had been produced
+by a process on somebody else's machine, framed by code compiled for x86.
+
+`mbsys` now compiles the same generated crate to `wasm32-unknown-unknown`, and
+the editor runs it in the page. **Watch it in this page** needs no board, no
+serial port and no bridge; **Verify (in this page)** runs the modelled exchange
+against it and compares the frames.
+
+```sh
+mbsys equivalence doc.json --substrate oracle --substrate host --substrate wasm
+```
+
+### A bare module, and why that was the cheap choice
+
+The artefact is a `#![no_std] #![no_main]` binary exporting seven C functions
+and its linear memory. **No `wasm-bindgen`, no allocator, no generated
+JavaScript.** That looked like the risky choice and is the cheap one, because
+only one direction of this interface needs a buffer at all: input is one byte
+per call, which `App::push` already was, and output is a `static` array drained
+after each call — three lines of JavaScript.
+
+`wasm-bindgen` exists to marshal `String`, `Vec` and closures, none of which
+appear here. It would have cost a second host CLI pinned to the exact crate
+version, a JavaScript glue module in an editor that has no build step, and an
+allocator in a crate whose README says it has none.
+
+The ABI is **fixed and model-independent** — `start`, `push`, `push_stream`,
+`tick`, `timers`, `out_ptr`, `overflowed`, `memory`. Only the bodies vary with
+the document. That is what lets the page's driver be written once and never
+regenerated; an ABI shaped by the model would force generated JavaScript, which
+forces a build step, which brings back the whole argument for `wasm-bindgen`.
+
+### Byte-identical, not merely equivalent
+
+Feed the same script to `sim --clock=stream` and to the module's `push_stream`
+and the output is **byte-for-byte the same**. That is strictly stronger than
+the equivalence matrix, which digests *decoded* telemetry and would accept two
+substrates that framed the same values differently.
+
+It is achievable because of the existing design rather than anything added for
+it: the library is `#![no_std]`, so a transcendental goes through the `libm`
+crate on both sides rather than glibc on one and a wasm shim on the other, and
+`Saturate` renders as a ternary rather than `f32::min` — so the one genuine
+wasm/x86 divergence, what `min` does with a NaN, is unreachable.
+
+### What it does not cover
+
+**"The browser runs the same code the board runs" is true of the application
+logic and the wire format, and false of the HAL.** `src/hal.rs` and
+`src/bin/firmware.rs` are not in the wasm build. `sim.rs` has always said the
+same thing about itself, in the same words.
+
+The `wasm` substrate runs under `wasmtime`, not a browser, and deliberately:
+the browser CI job does not gate pull requests, so a Playwright-only substrate
+would never gate one either. That means it proves **the module** matches the
+model, and *not* that the editor's hand-written driver drives it correctly.
+That claim belongs to a browser test, and saying so is better than pretending
+one substrate covers both.
+
+Nor does this weaken the rule that framing is decoded on the server
+(`DESIGN.md`). It strengthens it: `WasmPort` moves bytes into and out of linear
+memory and knows nothing about COBS or channel indices, so what runs in the
+page is now the *generated Rust* a board would run rather than JavaScript that
+resembles it. There is a source-reading test rather than a memory of the rule.
+
+The `esp` toolchain ships no `wasm32-unknown-unknown` std, so the wasm build
+sets `RUSTUP_TOOLCHAIN=stable`, which beats any `rust-toolchain.toml` the chip
+binding pinned. That is desirable anyway: a browser artefact should not need a
+vendor's fork of Rust — the same lesson
+`test_the_host_does_not_need_the_chip_toolchain` already encodes for `sim`.
+
+## A second family: what an STM32 gets, and what it is not promised
+
+The generated crate was always portable — `tests/test_portable.py` builds it
+for Cortex-M0 as a standing proof — but the *wrapper* was ESP-only: the
+manifest, the linker configuration, the chip binary, the flash image, and the
+ROM loader. A second family now has its own wrapper, and the split is visible
+in the tree: `codegen_app.py` holds everything that names no chip, `esp32.py`
+and `stm32.py` hold what does, and `firmware.py` dispatches on
+`Chip.family` with **no default** — an unknown family raises rather than
+quietly generating somebody else's manifest.
+
+`src/hal.rs` binds unchanged, which is what `codegen_hal.py` was written for:
+`embassy_stm32::usart::BufferedUartTx` implements `embedded_io::Write`, which
+is all `Serial<T>` asks for. The chip binary waits on `select(next byte, next
+due timer)`, because a blocking read would stop the clock on a quiet bus.
+
+### `stm32f407vg` is not in `CHIPS`, and that is the point
+
+`device.py` says listing a part nobody has run is how a catalogue becomes a
+promise it cannot keep. Nobody has run this one. So the generator, the family
+dispatch, the observe-only ledger and their tests have all landed, and the
+catalogue promises exactly what it promised before. The tests build their own
+`Chip` and patch it in for the duration; reading that as "nearly ready" is
+right, reading it as "supported" is what the absent entry prevents.
+
+### The attestation that is missing, stated rather than omitted
+
+STM32F4 has no equivalent of the ESP parts' `SPI_FLASH_MD5`, where the **device
+digests its own flash** and the host compares that digest against the image it
+built. Without it there is no way, from here, to know that the part in front of
+you is running the image above.
+
+So the chain is `model → generate → build-host → build-firmware → artifact`,
+then `boot` and `behaviour`, and the missing link is a **stage**:
+
+```
+ok  artifact    7,792 bytes at 0x08000000 of 1,048,576
+ok  provenance  NOT ATTESTED: this run did not write the flash and cannot
+                attest that the running image is the one built above…
+ok  behaviour   16/16 telemetry frames match the model
+```
+
+`provenance` carries `compared: false`, which `Report.uncompared` already
+recognises and which already prevents a VERIFIED claim — the mechanism
+`checks.py` settled for the model layer, reused rather than reinvented one
+layer down. "Not attested" is not "not tested": the behaviour row is a real
+result, and a different one.
+
+The `artifact` stage asserts a minimum image size, which is not paranoia.
+Without `-Tlink.x` the linker keeps no `.vector_table`, garbage-collects the
+program as unreachable, and **still produces a valid ELF**: build, flash and
+verify all report success and the board does nothing.
+
+**Not built, and why.** No AN3155 ROM-bootloader client — it would be a second
+`esp_rom.py` for a route that needs a human to move BOOT0 anyway. No USB
+CDC-ACM interface: `embassy-usb`'s `CdcAcmClass` is async-only and has not been
+wrapped into the blocking `embedded_io::Write` that `hal.rs` binds to, so
+`INTERFACES_BY_FAMILY` offers an STM32 only `uart0` and a binding asking for
+USB is a validation error. That is a statement about this project, not about
+the silicon, and the error says so.
 
 ## Running a control law on the device
 
