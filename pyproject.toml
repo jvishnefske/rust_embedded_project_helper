@@ -5,10 +5,18 @@ build-backend = "hatchling.build"
 [project]
 name = "model-based"
 version = "0.1.0"
-description = "A small model-based systems engineering core: a typed element/relation model, requirement traceability, and consistency checks."
+# The one-line summary `pip show` and PyPI print. It leads with the check
+# rather than the data model, because a document format is not the reason
+# to pick this up and the comparison against the model is.
+description = "Model a system as text your team reviews, generate no_std Rust from it, and check the generated code against the model rather than trusting it."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+# The SPDX string plus a real LICENSE file. `license = { text = "MIT" }` is
+# the deprecated table form, and it named a licence whose text was not in the
+# repository at all -- an MIT claim with nothing to point at is not a licence,
+# and it is the first thing a team's legal review asks for.
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = []
 
 [project.optional-dependencies]
@@ -31,7 +39,6 @@ hardware = ["pyserial>=3.5"]
 
 
 [project.scripts]
-mbse = "model_based.cli:main"
 mbsys = "model_based.system_cli:main"
 
 [tool.hatch.build.targets.wheel]

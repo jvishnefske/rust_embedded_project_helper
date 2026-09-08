@@ -34,6 +34,13 @@ from model_based.device import DeviceBinding
 from model_based.esp32 import firmware_sources
 from model_based.project import document_from_dict
 
+try:
+    from model_based import service
+except Exception:  # pragma: no cover - exercised only on a bare interpreter
+    # `service.py` imports fastapi at module scope. The test below only reads
+    # its source, but reading it still requires importing it.
+    service = None
+
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "src/model_based/example-system.json"
 #: The model with a live clock rule: `--clock=stream` has something to do on
@@ -283,11 +290,12 @@ class TestTheModuleDoesNotNeedTheChipToolchain(unittest.TestCase):
         self.assertIsNone(image)
         self.assertTrue(report.ok, [(s.name, s.detail) for s in report.stages])
 
+    @unittest.skipIf(service is None, "fastapi not installed")
     def test_the_substrate_and_the_editor_both_ask_for_that(self):
         """Checked by reading: the alternative is remembering."""
         import inspect
 
-        from model_based import equivalence, service
+        from model_based import equivalence
 
         for source in (inspect.getsource(equivalence.observe_wasm),
                        inspect.getsource(service.device_wasm)):

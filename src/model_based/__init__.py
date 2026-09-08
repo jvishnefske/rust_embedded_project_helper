@@ -1,17 +1,4 @@
-"""A small model-based systems engineering core, and what is generated from it.
-
-The MBSE half, deliberately kept separate:
-
-- ``model``        the system structure: typed elements and typed relations.
-- ``requirements`` what the system must do, and the links that claim an
-  element satisfies a requirement or a case verifies it.
-- ``validate``     the consistency questions worth asking of the pair.
-
-The split is the point. Structure and intent are modelled independently and
-joined only by explicit trace links, so an unsatisfied requirement and a
-dangling link are both findings rather than silent gaps.
-
-The design half, which generates `no_std` Rust:
+"""One document, the `no_std` Rust generated from it, and the evidence they agree.
 
 - ``blocks``/``graph``/``codegen``  block diagrams, scheduled and compiled.
 - ``expr``/``render``/``equations`` equations in the C `math.h` / Python
@@ -19,31 +6,29 @@ The design half, which generates `no_std` Rust:
 - ``channels``     pubsub topics, checked against what the transport can do.
 - ``statemachine`` event-triggered machines held as a transition table.
 - ``project``      one document, one crate.
+- ``checks``       what the model must do, and whether a scenario shows it.
+- ``differential`` the generated Rust driven by the document's own scenarios
+  and compared against the interpreter on f32 bit patterns.
 
-Every validator in both halves reports the same ``Finding``, so a caller that
+An earlier ``model``/``requirements``/``validate`` trio held a separate typed
+element-and-relation model with its own trace links. ``checks`` superseded it
+-- requirements there are judged over scenarios that actually run -- and it
+was removed rather than left as a second answer to the same question.
+
+Every validator reports the same ``Finding``, so a caller that
 wants the whole picture concatenates the lists and sorts once.
 """
 
 from model_based.channels import Channel, ChannelSystem, MessageType, Transport
 from model_based.equations import Equation
 from model_based.findings import Finding, Severity, sort_findings
-from model_based.model import Element, Model, Relation
 from model_based.project import SystemDocument, validate_document
-from model_based.requirements import Requirement, Trace, TraceKind
 from model_based.statemachine import StateMachine, State, Transition
-from model_based.validate import validate
 
 __all__ = [
-    "Element",
-    "Model",
-    "Relation",
-    "Requirement",
-    "Trace",
-    "TraceKind",
     "Finding",
     "Severity",
     "sort_findings",
-    "validate",
     "Channel",
     "ChannelSystem",
     "MessageType",

@@ -1,18 +1,50 @@
 # model-based
 
-A small model-based systems engineering core: a typed element/relation model,
-requirement traceability, and the consistency checks worth running over the
-pair.
+**Your model is text your team reviews, and the code generated from it is
+checked against the model rather than trusted.**
+
+A block diagram, its state machines, its equations and the requirements it has
+to meet live in one JSON document. From that document this generates `no_std`
+Rust, compiles it, runs it, and compares every telemetry frame it produces
+against the model's own interpreter — so the generated code is evidence, not a
+promise. For the block diagram that comparison is driven by the document's own
+scenarios and made on `f32` bit patterns: `mbsys check --against-generated`
+compiles the crate, replays every scenario through it, and exits non-zero
+naming the signal and the step where the compiled control law and the model
+first disagree. The same document also diffs against its own previous version to say
+which *requirement* a change broke, and runs on seven realisations at once to
+show they all still say the same thing.
 
 No third-party dependencies. Python >= 3.11.
 
 ## Quick start
 
+Nothing to install. From a clone:
+
 ```sh
-pip install -e .
-mbsys demo                    # the worked example, end to end
-mbsys new > model.json        # a small one that works, to start from
+PYTHONPATH=src python3 -m model_based.system_cli demo   # the worked example, end to end
+PYTHONPATH=src python3 -m model_based.system_cli new > model.json
 ```
+
+That form leads because it is the one that always works. `pip` is absent from
+a NixOS dev shell, from a pipx-only setup, and from a Debian box under PEP 668;
+on this machine `python3 -m pip` reports *No module named pip* and even
+`python3 -m venv` fails, because `ensurepip` is a separate package there. A
+quick start opening with `pip install -e .` therefore opens with a command a
+fair number of readers cannot run — and `mbsys` is then not on PATH for the
+line after it.
+
+If you want `mbsys` on PATH, use something that can install:
+
+```sh
+uv venv && uv pip install -e .        # then: .venv/bin/mbsys demo
+uv run --with-editable . mbsys demo   # or, without managing a venv at all
+```
+
+**The rest of this file writes `mbsys ...`.** Every one of those is
+`PYTHONPATH=src python3 -m model_based.system_cli ...` from a clone.
+
+### What `demo` does, and what it needs
 
 `demo` takes the worked example from a plain-text model to `no_std` Rust,
 compiles it, runs it, and compares every frame it produces against the model's
@@ -21,37 +53,88 @@ diff` move the generated code with it. A second when the build cache is warm,
 half a minute the first time, because that first run is compiling an esp-hal
 project.
 
+**Compiling and comparing needs `cargo`,** which nothing installs for you.
+Without it `demo` still runs and still exits 0 — it does not pretend, it stops
+and says where:
+
+```
+VERIFY  the part nobody else does
+--------------------------------------------------------------
+  cargo is not on PATH, so this stops at generating.
+  Install Rust and re-run to see the generated code compiled and
+  its behaviour compared, frame by frame, against the model.
+```
+
+Generating alone is the ordinary half. Install Rust before judging this.
+
 `new` is for when you would rather write your own: a small model that already
 validates and passes its own check, with the explanation on stderr so the JSON
 can be piped.
 
-That is the whole pitch: **your model is text your team reviews, and the code
-generated from it is checked against the model rather than trusted.**
+If you would rather read a finished model first, `mbsys example` prints one.
 
-The rest of this file is the reasoning behind each piece. If you would rather
-read the model first, `mbsys example` prints it.
+### Two commands worth trying after `demo`
 
-### The requirements core
+These are the two that do something no text diff and no single test run can,
+and they are otherwise buried a long way down this file.
 
-The original half of this project — typed elements, requirement traceability,
-and the consistency checks over the pair — has its own command:
+**`mbsys review before.json after.json`** diffs *behaviour* between two
+versions of a model and names the requirements that got worse. Here is a whole
+change, as `git diff` shows it:
 
-```sh
-PYTHONPATH=src python3 -m model_based.cli example.json
+```diff
+-      "params": { "lo": -1.0, "hi": 1.0 }
++      "params": { "lo": -100.0, "hi": 100.0 }
 ```
 
-```
-WARNING: unsatisfied: R2: no element satisfies it and it has no children to inherit from
-WARNING: untraced-element: bus: interface satisfies no requirement
-WARNING: untraced-element: spare: component satisfies no requirement
-WARNING: unverified: R1.2: nothing verifies it
-WARNING: unverified: R2: nothing verifies it
+Nothing in those two lines mentions an actuator. `review` runs both versions
+and says what they did (abridged; this is real output from the worked example
+with that edit applied):
 
-5 elements, 4 requirements: 0 error(s), 5 warning(s)
+```
+REGRESSIONS
+  hard-over/within-actuator-range: met -> NOT MET
+      verifies REQ-COMMAND-LIMIT
+      command = 12.5 at t=0.05, where `fabs(x) <= 1.0` is false
+  ...
+BEHAVIOUR THAT LEAVES THE MODEL
+  hard-over/command: moved by up to 15.38
+  ...
+  and 5 internal signal(s) downstream of these
+WHAT CHANGED
+  ~ block diagram.blocks[sat].params.hi: 1 -> 100
+  ~ block diagram.blocks[sat].params.lo: -1 -> -100
+
+5 requirement judgement(s) worse than before
 ```
 
-Note what is *not* reported: `R1` has no satisfying element of its own, but its
-children do, so it is covered.
+It exits 1 when a requirement is worse off than it was, so it goes in a
+pipeline beside the tests. The reasoning is under *Reviewing a change* below.
+
+**`mbsys equivalence doc.json`** runs one document on every realisation
+available — oracle, host binary, WebAssembly, virtual part, browser, mesh pod,
+real MCU — and puts them in one table. What makes it worth running is the
+`skipped` column: it never reports success for a substrate that did not answer.
+
+```
+$ mbsys equivalence src/model_based/example-system.json
+document 32ba965c1cf797808b4ebbcfebbfb9f9a9563e3390fb7d38016e224febd9e61c
+
+substrate  frames  telemetry digest  status
+oracle       10  2100e9472bf4504f  agrees
+host         10  2100e9472bf4504f  agrees
+wasm          -  ----------------  skipped: wasmtime is not installed
+virtual      10  2100e9472bf4504f  agrees
+browser       -  ----------------  skipped: playwright is not installed
+mesh          -  ----------------  skipped: kubectl is not on PATH
+mcu           -  ----------------  skipped: no --port given
+
+AGREE across 3: oracle, host, virtual
+```
+
+Fewer than two answering is reported as `NOT COMPARED`, not as agreement.
+
+The rest of this file is the reasoning behind each piece.
 
 ## Every capability, and whether anyone can reach it
 
@@ -79,9 +162,20 @@ deriving it from the two documents missed `states[].parent` and
 PYTHONPATH=src python3 -m unittest discover -s tests -t tests
 ```
 
-652 tests, stdlib `unittest`, so the suite runs with nothing installed — 132
-skip on a bare interpreter and say why. `pytest` executes the same
-files unchanged if you prefer it (`pip install -e '.[dev]'`).
+Stdlib `unittest`, so the whole suite runs with nothing installed. On a bare
+interpreter — no `fastapi`, no `wasmtime`, no `playwright` — that command ends:
+
+```
+Ran 969 tests in 74.355s
+
+OK (skipped=148)
+```
+
+Every one of the 148 names what it wanted — `playwright not installed` (76),
+`fastapi not installed` (56), `wasmtime is not installed`, `espflash not on
+PATH` — so a skipped test is something you can go and enable, not a silence.
+`pytest` collects the same files unchanged if you prefer it
+(`uv pip install -e '.[dev]'`, then `.venv/bin/python -m pytest`).
 
 What each optional thing unlocks:
 
@@ -98,6 +192,13 @@ Nothing here fails when a dependency is absent, and nothing passes quietly
 either: `mbsys equivalence` reports `NOT COMPARED` rather than success when
 fewer than two realisations answered.
 
+That first half is a claim the suite has to keep earning. Three tests read
+`service.py`'s source and imported it un-guarded, so on a bare interpreter they
+raised `ModuleNotFoundError` and the run ended `FAILED (errors=3, skipped=145)`
+— an absent optional dependency reported as a broken test, in the one command
+this file offers somebody who has installed nothing. They now skip with a
+reason, like the other 145.
+
 ## Layout
 
 `DESIGN.md` holds the decisions that constrain future work — the invariants
@@ -107,17 +208,14 @@ subflow would have to have. Read it before changing the editor.
 
 | module | what it holds |
 |---|---|
-| `model.py` | the system structure: typed `Element`s joined by typed `Relation`s |
-| `requirements.py` | `Requirement`s, their hierarchy, and `Trace` links into the model |
-| `validate.py` | the consistency checks, returning `Finding`s |
-| `io.py` | load/save one JSON document holding both halves |
-| `cli.py` | the `mbse` command |
 | `expr.py` | the equation language: the C `math.h` / Python `math` intersection |
 | `render.py` | one AST, rendered as Rust, C and Python |
 | `equations.py` | named equations, and what makes one wrong |
 | `channels.py` | pubsub channels, and transports as declared capabilities |
 | `statemachine.py` | event-triggered, table-based machines |
 | `project.py` | one document, one `no_std` cargo crate |
+| `checks.py` | what the model must do, judged over scenarios that run |
+| `differential.py` | the generated Rust, driven by your scenarios, compared bit-for-bit |
 | `editor.html` | the browser editor the service serves at `/editor` |
 | `device.py` | binding the model to a wire, and interpreting it as an oracle |
 | `codegen_app.py` | the application layer: framing, the loop, the host simulator. Names no chip |
@@ -201,6 +299,11 @@ curl -s localhost:8000/blocks | jq
 curl -s -X POST localhost:8000/compile -H 'content-type: application/json' \
      -d @example-model.json | jq '.ok, .sources["src/lib.rs"]'
 ```
+
+`jq` is a fourth prerequisite here, and only for reading the answer: the first
+`jq` pretty-prints, the second pulls two fields out of a reply whose
+`src/lib.rs` is a whole Rust file with the newlines still escaped. Drop both
+pipes if you do not have it.
 
 | endpoint | what it does |
 |---|---|
@@ -846,6 +949,50 @@ mbsys check doc.json                     # 0 if every requirement is met
 mbsys check doc.json --scenario step-up  # just one of them
 ```
 
+#### `--against-generated`: the same scenarios, through the compiled crate
+
+Everything above judges the MODEL. `--against-generated` adds the other
+question, over the same runs: does the generated Rust compute what the model
+says it does?
+
+```sh
+mbsys check examples/attitude.json --against-generated
+```
+
+```
+13/13 scenario(s) match the compiled crate bit-for-bit, over 6600 step(s)
+```
+
+It writes the crate, compiles it, feeds each scenario's stimulus into
+`Model::step` as the exact `f32` bit patterns the interpreter used, and
+compares every declared output bit for bit. A divergence names where it
+started, and exits non-zero:
+
+```
+roll-step step 25: roll_demand expected 3d8f5c29, got 3f800000
+```
+
+This exists because the claim at the top of this file was false for the block
+diagram, and looked true. `mbsys verify` compared firmware telemetry against
+the interpreter, but drove it with a stimulus it synthesised itself, and for
+the worked example that stimulus left the graph's output telemetry field at
+zero in all ten compared frames. Setting every `Gain::new` in the generated
+`blocks.rs` to `999.0` and reversing a subtraction still gave 10/10 frames
+matching, PASS. The document's own scenarios — the ones the requirements are
+judged over, written by somebody who wanted the control law to *do* something
+— were never fed to the generated code at all.
+
+So the report also names the outputs that never moved in a scenario, because
+agreement over a flat line is exactly what the old check was, and a run where
+nothing moved anywhere fails rather than passes.
+`tests/test_differential.py` is the evidence that the gate can close: it
+rewrites a gain constant and a subtraction in the generated Rust and requires
+the comparison to name the diverging signal and the step.
+
+It needs cargo, so it is a flag rather than the default: `check` is the
+model's gate and should not start needing a toolchain. It needs no `device`
+binding — `attitude.json` has none, and it is the flagship control example.
+
 #### Starting your own
 
 `mbsys example` prints a finished system — equations, a state machine,
@@ -1359,8 +1506,9 @@ REGRESSIONS
       verifies REQ-COMMAND-LIMIT
       command = 1.001000165939331 at t=0.95, where `fabs(x) <= 1.0` is false
   ...
-BEHAVIOUR NO CHECK WATCHES
-  hard-over/sat: moved by up to 15.38  (no check watches this)
+BEHAVIOUR THAT LEAVES THE MODEL
+  hard-over/command: moved by up to 15.38
+  and 5 internal signal(s) downstream of these
 WHAT CHANGED
   ~ block diagram.blocks[sat].params.hi: 1 -> 100
 ```
@@ -2853,7 +3001,7 @@ cable — the ESPHome web installer's model, with a modelling tool behind it. Th
 browser flashes the board over Web Serial; the server builds the firmware.
 
 ```sh
-pip install '.[service]'
+uv pip install '.[service]'         # or any installer you have
 mbsys warm                          # once, at deploy
 mbsys serve --host 0.0.0.0 --port 8000
 ```

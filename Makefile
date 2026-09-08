@@ -1,44 +1,24 @@
-# This repository holds two projects sharing one tree:
+# One project: `model-based` (pyproject.toml, src/model_based/, tests/*.py).
 #
-#   Rust CLI            Cargo.toml, src/main.rs, tests/cli_project_test.rs
-#   model-based         pyproject.toml, src/model_based/, tests/*.py
-#
-# The bare `build`/`test`/`lint` targets are the Rust ones, as they always
-# were. Python targets are prefixed `py-`. `make all` runs both.
+# It used to be two. A `multi-target-rs` Rust CLI shared this tree, owned the
+# bare `build`/`test`/`lint` targets and two of the four CI jobs, and was the
+# only thing `make coverage` measured -- so the project published a coverage
+# artefact for 2,134 lines that were not the product, and none for the 17,820
+# that were. It had no README section, no importer, and eight of seventy-seven
+# commits. Removed rather than maintained.
 
-.PHONY: all check build test coverage clean fmt fmt-check lint \
-        py-install py-test py-test-bare py-e2e test-all help
+.PHONY: all clean py-install py-test py-test-bare py-e2e test help
 
 # ---------------------------------------------------------------- everything
-all: check build test py-test
+all: py-test
 
-# Both suites, nothing else.
-test-all: test py-test
-
-# ---------------------------------------------------------------- Rust CLI
-build:
-	cargo build --release
-
-test:
-	cargo test --all-targets
-
-coverage:
-	cargo tarpaulin --out Html --out Lcov --output-dir coverage --ignore-tests
-
-fmt:
-	cargo fmt --all
-
-fmt-check:
-	cargo fmt --all -- --check
-
-lint:
-	cargo clippy --all-targets -- -D warnings
-
-check: fmt-check lint
+# Kept as an alias: `make test` is what fingers type, and it used to run the
+# Rust CLI's suite rather than this project's.
+test: py-test
 
 # ---------------------------------------------------------------- model-based
 py-install:
-	pip install -e '.[dev]' pytest
+	uv pip install -e '.[dev]' pytest
 
 # The main suite. `-rs` lists the reason for every skip: roughly ninety tests
 # need a board, a cluster, a browser or a serial port, and a run that quietly
@@ -47,9 +27,9 @@ py-test:
 	pytest -rs
 
 # The README claims the suite runs on a bare interpreter with nothing
-# installed. It does not, today: twelve tests fail or error without fastapi or
-# cargo rather than skipping with a reason. This target exists so the claim is
-# measurable; it is deliberately not wired into CI while it is untrue.
+# installed. It now does: three tests imported `service.py` unguarded and
+# errored rather than skipping, and they were the whole of the gap. This
+# target exists so the claim stays measurable rather than becoming folklore.
 py-test-bare:
 	PYTHONPATH=src python3 -m unittest discover -s tests -q
 
@@ -60,28 +40,13 @@ py-e2e:
 
 # ---------------------------------------------------------------- housekeeping
 clean:
-	cargo clean
-	rm -rf coverage .pytest_cache
+	rm -rf .pytest_cache
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +
 
 help:
-	@echo "Everything"
-	@echo "  all           - Rust check+build+test, then the Python suite"
-	@echo "  test-all      - both test suites only"
-	@echo ""
-	@echo "Rust CLI"
-	@echo "  build         - cargo build --release"
-	@echo "  test          - cargo test --all-targets"
-	@echo "  check         - fmt-check + lint"
-	@echo "  fmt           - cargo fmt"
-	@echo "  fmt-check     - cargo fmt --check"
-	@echo "  lint          - cargo clippy, warnings denied"
-	@echo "  coverage      - tarpaulin HTML + lcov into coverage/"
-	@echo ""
-	@echo "model-based (Python)"
-	@echo "  py-install    - pip install -e '.[dev]' pytest"
-	@echo "  py-test       - pytest, listing why each test skipped"
-	@echo "  py-test-bare  - unittest on a bare interpreter (currently fails; see target)"
+	@echo "  all / test    - the Python suite, listing why each test skipped"
+	@echo "  py-test       - the same"
+	@echo "  py-test-bare  - unittest on a bare interpreter, nothing installed"
 	@echo "  py-e2e        - the browser end-to-end tests"
-	@echo ""
-	@echo "  clean         - build artifacts, coverage, __pycache__"
+	@echo "  py-install    - uv pip install -e '.[dev]' pytest"
+	@echo "  clean         - .pytest_cache, __pycache__"

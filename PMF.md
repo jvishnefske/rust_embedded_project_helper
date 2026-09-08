@@ -3238,3 +3238,141 @@ whose whole job is to be believed.
 - The hardware-unverified pile is unchanged in substance until somebody runs
   the script. What has changed is that running it is now a twenty-minute
   copy-paste rather than a research project.
+
+## Iteration 52 — the strongest card is not the one being played, and the check behind it did not check
+
+Run as a product–market-fit review rather than a feature: six parallel agents
+(a sceptical newcomer, a scope inventory, a Simulink-shop controls engineer, a
+competitive sweep, and two builders), then reproduction of every claim before
+acting on it.
+
+Three findings. The first invalidates a bet, the second falsifies a claim, the
+third is the one that would have lost a deal.
+
+### 1. "Models are text that survives review" does not differentiate
+
+This document has called it "the strongest card and it is real today" since
+iteration zero. The competitive sweep says it is real and it is not a card.
+
+- **SCADE** ships `.xscade` (XML, one file per operator), an editable textual
+  `.scade`, and a semantic Diff Analyzer. **Scade One is all-text.**
+- **ASCET** stores `.esdl`/`.bd`/`.app` as text **with layout in a separate
+  file** — precisely the invariant `DESIGN.md` argues for. A shipping
+  commercial product independently reached this project's most load-bearing
+  design decision, which is worth citing *as validation* rather than treating
+  as a gap in the field.
+- Modelica and Dyad are text too.
+
+So the `.slx` merge complaint is real and the answer to it is not scarce.
+Worse, no case study could be found of any team leaving Simulink *over* merge
+pain specifically. The wedge as written rests on a complaint nobody has been
+observed acting on.
+
+**What is actually scarce**, from the same sweep: nobody generates Rust.
+Rhapsody, Sparx, PTC Modeler, itemis CREATE and Cameo emit C/C++/Java/Ada/C#
+and no Rust. The single commercial statechart tool that emits Rust —
+SinelaboreRT — carries its own caveat that the backend is work-in-progress and
+never mentions `no_std`. There is no qualified Rust code generator from anyone,
+at any price.
+
+And the reason that matters is structural rather than a gap somebody will
+close next quarter:
+
+> Every major vendor converged on the same answer — generate C, wrap it in
+> Rust. MathWorks shipped FFI bindings in R2026a. Ansys published a position
+> paper arguing SCADE and Rust are complementary. AUTOSAR's Rust bindings are
+> manual by design. **But in that architecture SCADE Design Verifier treats
+> imported code as free variables with types collapsed to int64/uint64/
+> float64, and SLDV reasons about the Simulink model rather than the imported
+> code.** The proof stops exactly at the Rust boundary — over precisely the
+> code you chose Rust for.
+
+Ferrocene has held ISO 26262 ASIL D since November 2023. The stated blocker
+was "no qualified Rust toolchain"; the prerequisite arrived, and the industry's
+response was an FFI seam its own verification tools cannot see across.
+
+**Positioning to use:** *this is SIL/PIL for Rust, and the only thing that
+keeps the proof when the language changes.* **Positioning to delete:** "your
+model is text you can diff."
+
+### 2. `verify` did not verify the control law
+
+The headline claim — "the code generated from it is checked against the model
+rather than trusted" — was false for the block diagram, which is the half a
+control engineer comes for. Reproduced twice, independently:
+
+    untouched generated code   -> 10/10 frames match, verdict=PASS
+    [every Gain -> 999.0, subtraction reversed]
+    SABOTAGED generated code   -> 10/10 frames match, verdict=PASS
+
+`verify` synthesises its own stimulus in `default_script`/`_satisfy`. For the
+worked example that drives `current_ma` — the one telemetry field carrying the
+graph's output — to **0 in all ten compared frames**. The document's own
+`scenarios`, the ones every requirement is judged over, were never fed to the
+generated code at all. Ten frames of zero matched ten frames of zero.
+
+It held for the state machine and the channel codecs. It was false, and
+plausible-looking, for the arithmetic.
+
+Two smaller instances of the same species, found alongside:
+
+- `_is_repeatable` has a five-line docstring describing a condition and a body
+  of `return True`.
+- `mbsys mutate` printed `100% ... were caught` directly above a `SURVIVED`
+  entry. `{score:.0%}` rounding 244/245, in a tool whose pitch is that nothing
+  passes quietly.
+
+**Fixed:** `differential.py` + `mbsys check --against-generated` drives the
+compiled crate with the document's own scenarios and compares **f32 bit
+patterns**. On `attitude.json`: 13 scenarios, 6600 steps, 7 signals, exact.
+Sign-flipping all 21 `Gain` constants in the generated Rust now fails 10 of 13
+scenarios and names the divergence — `roll-step step 25: roll_demand expected
+3d8f5c29, got bd8f5c29`, the sign bit. A run where nothing moved fails too,
+because agreement over a flat line is exactly the defect that shipped.
+
+### 3. The product was unreachable
+
+The newcomer never got in. `pip install -e .` — the first command in the
+README — fails on NixOS, on pipx-only setups and under PEP 668, and `mbsys` is
+then not on PATH for the line after it. The working invocation was at line 458
+of 2901. The demo's own closing instruction pointed at a file not in the
+working tree. The documented bare-interpreter test run **errored**, under a
+paragraph claiming nothing here fails when a dependency is absent. The README
+said 652 tests; there were 952.
+
+Underneath all of that, first value is genuinely good: 4.2 s warm, 28.8 s cold,
+and the two best artefacts in the repo — `review`, which diffs *behaviour* and
+names the requirement a change broke, and `equivalence` — were one-line rows in
+a table.
+
+### What was cut
+
+`multi-target-rs`, a 2,134-line Rust project scaffolder sharing the tree: zero
+importers, zero README lines, 8 of 77 commits — and the only thing `make
+coverage` measured, so the project published a coverage artefact for code that
+was not the product. It also owned two of four CI jobs. Removed, along with the
+`model`/`requirements`/`validate`/`io`/`cli` core that `checks.py` superseded:
+requirements there are judged over scenarios that actually run.
+
+Also added the `LICENSE` file that `pyproject.toml` and the README had both
+been claiming for 77 commits. An MIT claim with no text to point at is not a
+licence, and it is the first thing a team's legal review asks for.
+
+### What I want falsified
+
+- **The repositioning.** It rests on one sweep whose web-search budget ran out
+  mid-research, so every "could not find" means *not found by these routes*.
+  The claim that SCADE DV and SLDV go blind across an FFI boundary is from
+  vendor documentation and deserves a practitioner's contradiction.
+- **Whether `--against-generated` should be the default.** It is a flag today
+  because `check` is the model's gate and should not need a toolchain. But a
+  gate nobody turns on is the state this iteration exists to fix, and the
+  argument that made it a flag is the same shape as the one that left the old
+  check unable to fail.
+- **The block catalogue is the adoption blocker, not verification.** The
+  controls engineer would not ship on it: no block can have state *and* direct
+  feedthrough (`blocks.py:105-115`, `graph.py:472` evaluates `output_expr`
+  against an empty input dict), so no rate limiter, no hysteresis, no IIR with
+  a non-zero direct term. One output per block. No arrays, so no lookup table.
+  No fixed-point. Verification was the credibility bug; this is the one that
+  decides whether anyone can use it, and it is untouched.

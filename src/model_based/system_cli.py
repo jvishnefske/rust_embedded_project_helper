@@ -88,6 +88,13 @@ def cmd_check(args) -> int:
     Everything else `mbsys` does answers "does the code match the model". This
     is the one that answers "is the model right", and it is the one that
     belongs in a pipeline, because its whole output is an exit code.
+
+    `--against-generated` makes it answer both at once, over the same
+    scenarios. That flag lives here rather than in a subcommand of its own
+    because the two questions share their inputs and, more to the point,
+    because the failure it catches is invisible from either side alone: the
+    requirements can pass against a model whose generated control law does
+    something else entirely, which is what `mbsys verify` was letting through.
     """
     from model_based.checks import validate_checks, verify
     from model_based.project import _verified_machine
@@ -154,9 +161,48 @@ def cmd_check(args) -> int:
     print(f"\n{result.total - len(failed)}/{result.total} judgement(s) passed "
           f"across {len(result.by_scenario)} scenario(s)"
           f"{f', {len(unverified)} requirement(s) unverified' if unverified else ''}")
-    if any(f.severity == "ERROR" for f in result.findings):
+    code = 1 if (failed or any(f.severity == "ERROR" for f in result.findings)) else 0
+    if getattr(args, "against_generated", False):
+        code = _against_generated(document, scenarios) or code
+    return code
+
+
+def _against_generated(document, scenarios) -> int:
+    """The same scenarios, through the compiled crate, compared bit for bit.
+
+    Printed after the requirement judgements rather than before, because the
+    judgements are what somebody ran `check` for and this is the answer to a
+    question they did not ask until it says no.
+    """
+    from model_based.differential import (
+        DifferentialError,
+        compare,
+        default_root,
+        report,
+    )
+    from model_based.graph import GraphError
+
+    root = default_root(document)
+    print(f"\nAgainst the generated crate ({root}):")
+    try:
+        result = compare(document, root, scenarios=scenarios)
+    except DifferentialError as error:
+        print(f"error: {error}", file=sys.stderr)
         return 1
-    return 1 if failed else 0
+    except GraphError as error:
+        # A block written as raw Rust has no arithmetic the interpreter can
+        # predict, so there is no model side to compare against. Reported as
+        # an error and not a pass: the crate is then trusted, which is the
+        # thing this flag exists to stop happening silently.
+        print(f"error: this graph cannot be interpreted, so the generated "
+              f"code cannot be checked against it: {error}", file=sys.stderr)
+        return 1
+    sys.stdout.write(report(result))
+    if result.divergences:
+        print(f"\n{len(result.divergences)} step(s) where the compiled control "
+              f"law computed something the model does not predict",
+              file=sys.stderr)
+    return 0 if result.ok else 1
 
 
 def cmd_review(args) -> int:
@@ -1047,6 +1093,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("path", type=Path)
     p.add_argument("--scenario", action="append", default=[], metavar="ID",
                    help="only this scenario; repeatable (default: all of them)")
+    p.add_argument("--against-generated", action="store_true",
+                   help="also compile the generated crate, drive it with these "
+                        "same scenarios, and compare every output against the "
+                        "model on f32 bit patterns. Needs cargo")
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser(

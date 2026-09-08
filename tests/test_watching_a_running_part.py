@@ -26,6 +26,13 @@ from pathlib import Path
 from model_based.project import document_from_dict
 from model_based.verify import CARGO, watched
 
+try:
+    from model_based import service
+except Exception:  # pragma: no cover - exercised only on a bare interpreter
+    # `service.py` imports fastapi at module scope, so this is an ordinary
+    # absence, not a fault: the two tests below read its source and skip.
+    service = None
+
 ROOT = Path(__file__).resolve().parents[1]
 NODE = ROOT / "examples" / "sensor-node.json"
 
@@ -69,12 +76,12 @@ class TestTheModelIsPutBack(unittest.TestCase):
         for field, names in result["states"].items():
             self.assertTrue(names, field)
 
+    @unittest.skipIf(service is None, "fastapi not installed")
     def test_the_decoder_is_the_one_the_service_uses(self):
         """A second implementation would be a second thing to keep right, and
         the two would disagree in exactly the cases worth watching."""
         import inspect
 
-        from model_based import service
         self.assertIn("watched", inspect.getsource(service.device_live))
 
 
@@ -203,10 +210,10 @@ class TestTheDeterministicClockReachedEveryCaller(unittest.TestCase):
         self.assertIn('"--clock=stream"',
                       inspect.getsource(equivalence.observe_host))
 
+    @unittest.skipIf(service is None, "fastapi not installed")
     def test_the_bridge_accepts_it(self):
         import inspect
 
-        from model_based import service
         source = inspect.getsource(service.device_serial)
         self.assertIn("clock", source)
         self.assertIn("--clock=stream", source)

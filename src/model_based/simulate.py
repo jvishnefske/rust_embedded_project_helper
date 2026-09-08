@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from model_based.blocks import BlockKind, catalogue
 from model_based.expr import ExprError, evaluate, parse, single, typecheck
 from model_based.graph import BlockGraph, BlockRun, GraphError, resolve
-from model_based.validate import Finding
+from model_based.findings import Finding
 
 
 @dataclass(frozen=True)

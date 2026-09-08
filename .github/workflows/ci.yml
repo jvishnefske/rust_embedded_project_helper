@@ -1,13 +1,12 @@
 name: CI
 
-# This repository holds two projects that share a tree:
+# One project: the model-based toolchain — pyproject.toml, src/model_based/,
+# tests/*.py.
 #
-#   * a small Rust CLI          — Cargo.toml, src/main.rs, tests/cli_project_test.rs
-#   * the model-based toolchain — pyproject.toml, src/model_based/, tests/*.py
-#
-# They are tested separately, but not independently: the Python suite generates
-# Rust and then compiles and runs it, so the Python job installs a Rust
-# toolchain too. See the "no silent skips" step for why that matters.
+# The Python job installs a Rust toolchain even so, because the suite generates
+# Rust and then compiles and runs it; that is the project's central claim, and
+# without cargo those tests skip and the run goes green having checked it. See
+# the "no silent skips" step.
 
 on:
   push:
@@ -27,38 +26,6 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
-  # ---------------------------------------------------------------- Rust CLI
-  rust:
-    name: Rust CLI
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      # reqwest's default TLS pulls openssl-sys, which needs the system
-      # library. ubuntu-latest ships it today; naming it here means a runner
-      # image change shows up as a clear apt failure rather than a confusing
-      # "could not find openssl" from a build script.
-      - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
-
-      - name: Format
-        run: make fmt-check
-
-      - name: Lint
-        run: make lint
-
-      - name: Build
-        run: make build
-
-      - name: Test
-        run: make test
-
   # ------------------------------------------------------------ Python suite
   python:
     name: Python ${{ matrix.python }}
@@ -218,37 +185,3 @@ jobs:
 
       - name: Test
         run: make py-e2e
-
-  # ----------------------------------------------------------------- Coverage
-  coverage:
-    name: Coverage
-    runs-on: ubuntu-latest
-    needs: [rust, python]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      # reqwest's default TLS pulls openssl-sys, which needs the system
-      # library. ubuntu-latest ships it today; naming it here means a runner
-      # image change shows up as a clear apt failure rather than a confusing
-      # "could not find openssl" from a build script.
-      - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
-
-      # A prebuilt binary. `cargo install cargo-tarpaulin` compiles it from
-      # source on every run, which cost several minutes and cached nothing.
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-tarpaulin
-
-      - name: Rust coverage
-        run: make coverage
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coverage-rust
-          path: coverage/
-          retention-days: 30
