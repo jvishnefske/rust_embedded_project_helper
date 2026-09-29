@@ -573,7 +573,9 @@ def build_pipeline(
     chip build, and on the median evaluator's machine -- anybody who has not
     run `espup install` -- the chip build is a minute of failing at something
     the caller did not ask about. Passing `"build-wasm"` gets the module and
-    stops.
+    stops. `"build-host"` is the same bargain one stage earlier, for a caller
+    -- `renode.py`, and anything else that only wants to compare against the
+    host simulator -- that needs neither the browser's artefact nor the chip's.
 
     ``wasm`` adds the browser's artefact, BETWEEN the host build and the chip
     build and not after it. `build-firmware` returns early when the chip's
@@ -636,6 +638,16 @@ def build_pipeline(
         return report, None, steps
     simulator = _collect(root, shared_target() / "release" / "sim", "sim")
     finish(True, str(simulator), sha256=digest(simulator.read_bytes()))
+
+    if stop_after == "build-host":
+        # A caller that only wants the host simulator and the exchange script
+        # has no use for the wasm module or the chip binary, and both are
+        # minutes of building -- or, on a machine without the chip's
+        # toolchain, minutes of failing at something nobody asked for. Same
+        # return shape as every other exit, and the same `default_script` the
+        # wasm branch hands back, so a caller cannot tell where it stopped
+        # except by looking at the stages, which is exactly where it should.
+        return report, None, default_script(document, binding)
 
     if wasm:
         finish = _timed(report, "build-wasm", "WebAssembly module built")

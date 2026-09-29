@@ -108,6 +108,124 @@ jobs:
           path: pytest.log
           retention-days: 14
 
+  # ------------------------------------------------------------------ Renode
+  # The substrate that answers for the STM32F407, and the only place the wasm
+  # deployment chain runs end to end on something executing real instructions:
+  # a host firmware, a payload written into a flash slot over this project's
+  # own loader, and telemetry compared byte for byte against the model.
+  #
+  # This job GATES PULL REQUESTS, deliberately and unlike the browser job. The
+  # loader protocol is the newest and least-exercised code here, and a
+  # substrate that only runs after merge is a substrate that finds things
+  # after merge.
+  #
+  # What it cannot check is stated in `renode.py` and repeated here so nobody
+  # reads a green tick as more than it is: Renode's flash is a `MappedMemory`
+  # that accepts writes whatever the controller's lock bits say and never
+  # asserts BSY, so a missing-erase or missing-unlock bug passes here and
+  # fails on a desk. The Rust unit tests use a slot that refuses writes to
+  # unerased bytes; the HARDWARE.md pass is the real check.
+  renode:
+    name: Renode system tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # Three targets, three different reasons. `thumbv7em` is the F407 the
+      # host firmware runs on under Renode; `riscv32imc` is the ESP32-C3's,
+      # built here so a C3 host firmware that stops compiling is caught by a
+      # job that does not need a board; `wasm32` is the module the byte-
+      # identity comparison is made against.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf, riscv32imc-unknown-none-elf, wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Pinned, and cached because it is ~200 MB that never changes within a
+      # pin. A floating version would mean a platform description and a
+      # monitor syntax arriving without a commit.
+      - name: Cache Renode
+        id: renode-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.renode
+          key: renode-1.17.0-linux-portable
+
+      - name: Install Renode
+        if: steps.renode-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/.renode"
+          curl -sSfL \
+            https://github.com/renode/renode/releases/download/v1.17.0/renode-1.17.0.linux-portable.tar.gz \
+            -o /tmp/renode.tar.gz
+          tar xzf /tmp/renode.tar.gz -C "$HOME/.renode" --strip-components=1
+
+      - name: Put Renode on PATH
+        run: |
+          echo "$HOME/.renode" >> "$GITHUB_PATH"
+          "$HOME/.renode/renode" --version
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]' pytest
+
+      # Built once, here, rather than inside each test: it is model-independent
+      # by construction, so building it per test would be the same bytes
+      # several times, and a failure to build it should be reported as itself
+      # rather than as every system test timing out.
+      - name: Host firmware
+        run: |
+          mbsys host-firmware --chip stm32f407vg
+          mbsys host-firmware --chip esp32c3
+
+      - name: System tests
+        run: pytest -rs tests/test_renode.py tests/test_renode_system.py | tee renode.log
+
+      - name: Equivalence
+        run: |
+          mbsys equivalence \
+            --substrate oracle --substrate wasm-direct --substrate renode \
+            examples/sensor-node.json | tee -a renode.log
+
+      # The same rule as the Python job, for the two things THIS job provides.
+      # Without it the whole job is a green tick over a suite that skipped:
+      # every Renode test skips politely when the binary is absent, which is
+      # correct behaviour and exactly what makes the absence invisible.
+      - name: No silent skips
+        run: |
+          bad=0
+          for reason in "renode not on PATH" "the host firmware was not built" \
+                        "cargo is not on PATH" \
+                        "thumbv7em-none-eabihf not installed" \
+                        "riscv32imc-unknown-none-elf not installed" \
+                        "wasm32-unknown-unknown not installed" \
+                        "wasmtime is not installed"; do
+            if grep -q "$reason" renode.log; then
+              echo "::error::Tests skipped for '$reason', which this job provides."
+              grep "$reason" renode.log | head -3
+              bad=1
+            fi
+          done
+          echo "Skips in this run, by reason:"
+          grep "^SKIPPED" renode.log | sed 's/.*: //' | sort | uniq -c | sort -rn || true
+          exit $bad
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renode-log
+          path: renode.log
+          retention-days: 14
+
   # ------------------------------------------------------- Browser end-to-end
   # Drives the real editor in a real browser. Slow and heavier than the rest,
   # so it does not gate pull requests; it runs on main and on demand.

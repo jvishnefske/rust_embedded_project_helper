@@ -84,10 +84,15 @@ class TestValidation(unittest.TestCase):
     #: `"thumbv7em": "stable"` belongs here the day an STM32 enters `CHIPS`,
     #: and not a day earlier -- the test below refuses a rule no part
     #: exercises, which is the same rule as "a catalogue entry means somebody
-    #: built and ran it", applied to the check itself.
+    #: built and ran it", applied to the check itself. That day has come:
+    #: `stm32f407vg` is in `CHIPS`, it builds on plain stable with the target
+    #: rustup ships, and it has booted and answered under Renode. The entry
+    #: is added because a part now exercises it, which is the order the
+    #: comment above asks for.
     TOOLCHAINS = {
         "xtensa": "esp",        # the forked toolchain espup installs
         "riscv32": "stable",
+        "thumbv7em": "stable",  # Cortex-M4F; rustup ships the target
     }
 
     def test_every_offered_part_names_the_toolchain_it_needs(self):

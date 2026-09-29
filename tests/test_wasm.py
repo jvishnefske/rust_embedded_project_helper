@@ -24,6 +24,7 @@ NaN -- is unreachable.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -371,17 +372,46 @@ class TestThePageStillDoesNotParseAFrame(unittest.TestCase):
     remembered. `WasmPort` moves bytes into and out of linear memory; the
     framing executing in the page is the GENERATED RUST a board would run,
     which is a strengthening of the rule and not an exception to it.
+
+    Deploying a payload is the SECOND such change, and it goes further: the
+    page now frames loader commands itself, and has to separate two
+    conversations sharing one wire in order to know which bytes are the
+    loader's. That is the closest anything here comes to breaking the rule, so
+    the cases below do not relax to accommodate it. They add a named
+    carve-out -- two functions, `loaderCobsEncode` and `loaderCobsDecode`,
+    inside one block, reachable only for frames the loader has already claimed
+    -- and then make the rule sharper than it was: the page-wide check that no
+    OTHER decoder exists anywhere did not previously exist, because until now
+    there was nothing to carve out and nothing to be careful about.
+
+    The line being drawn is between a protocol and a payload. Framing a
+    loader command and unframing its reply is a conversation with a loader:
+    the bytes are a command byte, a status byte and a digest, and none of them
+    mean anything in the document. Decoding telemetry is interpreting the
+    MODEL, and that happens once, in Python, on the server.
     """
 
     @classmethod
     def setUpClass(cls):
-        editor = (ROOT / "src/model_based/editor.html").read_text(encoding="utf-8")
-        start = editor.index("class WasmPort {")
-        cls.source = editor[start:editor.index("\nclass ", start + 1)]
+        cls.editor = (ROOT / "src/model_based/editor.html").read_text(encoding="utf-8")
+        start = cls.editor.index("class WasmPort {")
+        cls.source = cls.editor[start:cls.editor.index("\nclass ", start + 1)]
+        # The loader block: from its first constant to the start of the next
+        # banner. Everything the page is allowed to frame lives between these.
+        cls.loader_at = cls.editor.index("const LOADER_CHANNEL")
+        cls.loader = cls.editor[cls.loader_at:
+                                cls.editor.index("\n * Wiring", cls.loader_at)]
+        # The deploy flow: the card, the four buttons and the run behind them.
+        deploy_at = cls.editor.index("const DEPLOY_STAGES")
+        cls.deploy = cls.editor[deploy_at:
+                                cls.editor.index("\n * The flasher", deploy_at)]
+
+    #: Names that only appear in code that is taking a frame apart.
+    FORBIDDEN = ("decodeFrame", "channelIndex", "DataView", "getFloat32",
+                 "getUint16", "getInt16", "Float32Array", "decode_message")
 
     def test_the_port_decodes_nothing(self):
-        for forbidden in ("cobs", "Cobs", "COBS", "decodeFrame", "channelIndex",
-                          "DataView", "getFloat32", "getUint16"):
+        for forbidden in ("cobs", "Cobs", "COBS") + self.FORBIDDEN:
             with self.subTest(forbidden):
                 self.assertNotIn(forbidden, self.source)
 
@@ -400,9 +430,96 @@ class TestThePageStillDoesNotParseAFrame(unittest.TestCase):
 
     def test_the_page_still_asks_the_server_to_decode(self):
         """The other half: `ingest` posts hex and gets fields back."""
-        editor = (ROOT / "src/model_based/editor.html").read_text(encoding="utf-8")
-        self.assertIn('api("/device/live"', editor)
-        self.assertIn('api("/device/observe"', editor)
+        self.assertIn('api("/device/live"', self.editor)
+        self.assertIn('api("/device/observe"', self.editor)
+
+    # -- the carve-out, which is a list of two names and not a relaxation ---
+
+    def test_the_only_decoder_in_the_page_is_the_loader_s(self):
+        """Named, narrow, and checked by call site rather than by spelling.
+
+        The page is allowed exactly two functions whose name contains `cobs`,
+        both of them prefixed with what they are permitted to touch. Prose may
+        say `COBS` as often as it likes -- three comments do -- so this looks
+        for a CALL: an identifier followed by an open bracket. A second
+        decoder introduced anywhere, under any name containing `cobs`, fails
+        here; one under a name that does not is caught by `FORBIDDEN` above.
+        """
+        allowed = {"loaderCobsEncode", "loaderCobsDecode"}
+        calls = [(m.start(), m.group(1)) for m in
+                 re.finditer(r"([A-Za-z_$][\w$]*[Cc][Oo][Bb][Ss][\w$]*)\s*\(",
+                             self.editor)]
+        self.assertTrue(calls, "the loader's own framing has gone missing")
+        for at, name in calls:
+            with self.subTest(name):
+                self.assertIn(name, allowed)
+                self.assertGreaterEqual(at, self.loader_at)
+                self.assertLess(at, self.loader_at + len(self.loader))
+
+    def test_the_decoder_is_only_reached_for_a_frame_the_loader_owns(self):
+        """One call site, and it is inside the `if` that claimed the frame.
+
+        This is the whole argument that framing loader commands does not
+        weaken the rule. If the page ever decoded first and dispatched
+        afterwards, it would be parsing telemetry in order to decide that it
+        was telemetry, and the rule would be gone while every other case here
+        still passed.
+        """
+        sites = [line.strip() for line in self.loader.splitlines()
+                 if "loaderCobsDecode(" in line
+                 and not line.lstrip().startswith("function ")]
+        self.assertEqual(1, len(sites), sites)
+        self.assertIn("loaderOwnsFrame(", sites[0])
+
+    def test_the_demultiplexer_reads_two_bytes_and_decodes_nothing(self):
+        """`loaderOwnsFrame` is the rule, so it is read here in full.
+
+        A COBS frame is a code byte and then data, so the first byte of the
+        decoded frame is the second byte of the encoded one unless the code is
+        1 -- and that case means the frame starts with a zero, which the
+        loader's channel is not. Two byte comparisons, no decode, and
+        everything else handed on untouched.
+        """
+        body = self.loader.split("function loaderOwnsFrame(", 1)[1].split("}", 1)[0]
+        self.assertIn("LOADER_CHANNEL", body)
+        self.assertNotIn("loaderCobsDecode", body)
+        for forbidden in self.FORBIDDEN:
+            with self.subTest(forbidden):
+                self.assertNotIn(forbidden, body)
+
+    def test_a_frame_that_is_not_the_loader_s_is_kept_whole(self):
+        """Telemetry goes back out in the bytes it arrived in, delimiter and all.
+
+        Re-encoding it would be a decode; dropping the delimiter would hand
+        the server a stream it cannot split. The lone `0x00` that is the
+        stream clock's tick survives this for the same reason.
+        """
+        drain = self.loader.split("  drain() {", 1)[1].split("\n  }", 1)[0]
+        self.assertIn("this.telemetry.push(...frame, 0)", drain)
+
+    # -- and the deploy flow, which is the thing that made all that necessary
+
+    def test_the_deploy_flow_parses_nothing_either(self):
+        for forbidden in ("cobs", "Cobs", "COBS") + self.FORBIDDEN:
+            with self.subTest(forbidden):
+                self.assertNotIn(forbidden, self.deploy)
+
+    def test_the_deploy_flow_posts_what_it_heard_to_be_decoded(self):
+        """The new code path's half of the bargain.
+
+        It may emit a payload and it may talk to a loader; what came back from
+        the device still goes to `/device/observe` as hex and comes back as
+        fields already compared against the model.
+        """
+        self.assertIn('api("/device/observe"', self.deploy)
+        self.assertIn("observed_hex", self.deploy)
+        judge = self.deploy.split("async function judgeTelemetry(", 1)[1]
+        judge = judge.split("\n}", 1)[0]
+        self.assertIn('api("/device/observe"', judge)
+        # Every stage that reports on telemetry goes through that one function.
+        self.assertEqual(1, self.deploy.count('deployStage("behaviour"'))
+        self.assertIn("judgeTelemetry(", self.deploy.split(
+            "async function previewPayload(", 1)[1])
 
 
 class TestTheSubstrateIsInTheMatrix(unittest.TestCase):

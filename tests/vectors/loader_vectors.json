@@ -1,0 +1,176 @@
+[
+  {
+    "name": "hello-empty",
+    "request_hex": "03ff0100",
+    "reply_hex": "03ff81020101023c01010204010102010102100101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010a01076573703332633300",
+    "note": "a part that has never been deployed to: the slot's first word is not MBWP, so it reports `empty`"
+  },
+  {
+    "name": "digest-empty",
+    "request_hex": "03ff0500",
+    "reply_hex": "04ff850900",
+    "note": "there is nothing to attest to"
+  },
+  {
+    "name": "end-without-begin",
+    "request_hex": "03ff0400",
+    "reply_hex": "04ff840100",
+    "note": "END outside a transfer"
+  },
+  {
+    "name": "abort-idle",
+    "request_hex": "03ff0900",
+    "reply_hex": "04ff890100",
+    "note": "ABORT outside a transfer"
+  },
+  {
+    "name": "stop-idle",
+    "request_hex": "03ff0800",
+    "reply_hex": "03ff880100",
+    "note": "STOP is allowed when nothing is running"
+  },
+  {
+    "name": "clock-stream",
+    "request_hex": "04ff060100",
+    "reply_hex": "03ff86020100",
+    "note": "the deterministic clock: the frame delimiter fires every timer, which is what makes a comparison byte-exact"
+  },
+  {
+    "name": "clock-wall",
+    "request_hex": "03ff060100",
+    "reply_hex": "03ff86010100",
+    "note": "what a deployed node actually does"
+  },
+  {
+    "name": "clock-unknown",
+    "request_hex": "04ff060900",
+    "reply_hex": "04ff860200",
+    "note": "a mode byte outside the two that exist"
+  },
+  {
+    "name": "unknown-command",
+    "request_hex": "03ff7e00",
+    "reply_hex": "04fffe0200",
+    "note": "a command byte no version of this defines"
+  },
+  {
+    "name": "begin",
+    "request_hex": "04ff025d01010100",
+    "reply_hex": "03ff820102100101020200",
+    "note": "stop the model, erase only the sectors needed, start receiving; the reply says how much was erased and the largest chunk this part will take"
+  },
+  {
+    "name": "data-unaligned",
+    "request_hex": "04ff03050101010101010100",
+    "reply_hex": "04ff830200",
+    "note": "a NOR flash is programmed a word at a time"
+  },
+  {
+    "name": "data-out-of-order",
+    "request_hex": "04ff03400101010101010100",
+    "reply_hex": "04ff830100",
+    "note": "DATA is strictly sequential: a gap is an error, not something to recover from"
+  },
+  {
+    "name": "data-too-big",
+    "request_hex": "04ff03040101ff5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5aff5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a065a5a5a5a5a00",
+    "reply_hex": "04ff830300",
+    "note": "more than 512 bytes in one frame"
+  },
+  {
+    "name": "data-0",
+    "request_hex": "04ff0304010102010240021901012632ac35c9975c41179f2f5963efeefc66e92411ed10cd7b973525690ad184ac22600f63d60104010201010101010101077ee5ea8fe80301010561736d010101040503010d01070a01066d656d6f72790204ffffff00",
+    "reply_hex": "03ff83026001010100",
+    "note": "one chunk; the magic is never sent, so the first offset is 4"
+  },
+  {
+    "name": "end",
+    "request_hex": "03ff0400",
+    "reply_hex": "03ff840204040301020100",
+    "note": "CRC the readback, write the magic, instantiate, check timers(), run start() and forward what it said"
+  },
+  {
+    "name": "hello-loaded",
+    "request_hex": "03ff0100",
+    "reply_hex": "03ff81020101023c0101020401010201010210010101010101010101010101010101010101010101010101010101010101010101270132ac35c9975c41179f2f5963efeefc66e92411ed10cd7b973525690ad184ac22600f63d6010a01076573703332633300",
+    "note": "the same part, now naming the document it runs"
+  },
+  {
+    "name": "digest",
+    "request_hex": "03ff0500",
+    "reply_hex": "03ff85021901011232ac35c986b83c292b6362ce9b0e8b468f33c88186366ca4292be39a7acb5808d9f13d39975c41179f2f5963efeefc66e92411ed10cd7b973525690ad184ac22600f63d600",
+    "note": "the attestation: a CRC and a sha256 computed FROM FLASH, not from what the host sent"
+  },
+  {
+    "name": "reset",
+    "request_hex": "03ff0700",
+    "reply_hex": "03ff870204040301020100",
+    "note": "re-instantiate from flash"
+  },
+  {
+    "name": "stop",
+    "request_hex": "03ff0800",
+    "reply_hex": "03ff880100",
+    "note": "stop without erasing"
+  },
+  {
+    "name": "begin-too-big",
+    "request_hex": "03ff020102100100",
+    "reply_hex": "04ff820300",
+    "note": "a payload larger than the slot's cap"
+  },
+  {
+    "name": "begin-short",
+    "request_hex": "04ff020801010100",
+    "reply_hex": "04ff820200",
+    "note": "a size smaller than the header itself"
+  },
+  {
+    "name": "begin-flash-fault",
+    "request_hex": "04ff025d01010100",
+    "reply_hex": "04ff820400",
+    "note": "what `esp-storage` returns when an erase fails"
+  },
+  {
+    "name": "begin-no-slot",
+    "request_hex": "04ff025d01010100",
+    "reply_hex": "04ff820a00",
+    "note": "a part with no region set aside for a payload: this loader cannot deploy to it"
+  },
+  {
+    "name": "abort",
+    "request_hex": "03ff0900",
+    "reply_hex": "03ff890100",
+    "note": "leave receiving without finishing"
+  },
+  {
+    "name": "end-payload-crc",
+    "request_hex": "03ff0400",
+    "reply_hex": "04ff840500",
+    "note": "one bit of the wasm did not survive the link"
+  },
+  {
+    "name": "end-header-crc",
+    "request_hex": "03ff0400",
+    "reply_hex": "04ff840600",
+    "note": "the header itself did not survive"
+  },
+  {
+    "name": "end-timers",
+    "request_hex": "03ff0400",
+    "reply_hex": "04ff840800",
+    "note": "the module's timers() disagrees with the header, so the payload was built from a different binding"
+  },
+  {
+    "name": "end-wasm",
+    "request_hex": "03ff0400",
+    "reply_hex": "05ff84070200",
+    "note": "the module would not instantiate; the byte after the status says why"
+  },
+  {
+    "name": "end-trap",
+    "request_hex": "03ff0400",
+    "reply_hex": "04ff840b00",
+    "note": "the module trapped inside start()"
+  }
+]

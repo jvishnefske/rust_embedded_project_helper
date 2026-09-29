@@ -133,12 +133,40 @@ class TestAnInterfaceThisProjectCannotEmitIsRefused(WithTheImaginaryPart):
 
 class TestTheCatalogueStillPromisesNothing(unittest.TestCase):
 
-    def test_no_stm32_is_offered(self):
-        """If one ever is, this test is the place to say so on purpose."""
+    def test_the_one_stm32_offered_is_the_one_acknowledged_here(self):
+        """The promise, made on purpose, in the place that exists to make it.
+
+        This test used to assert the list was EMPTY, and the assertion carried
+        a message saying that if an STM32 ever entered the catalogue this is
+        where it would get acknowledged. That has now happened, so the
+        acknowledgement is written out rather than the check deleted.
+
+        What is being promised is narrower than for the ESP parts, and the
+        narrowness is the point. `stm32f407vg` has run under Renode, in CI, on
+        every pull request. No physical board has answered for it. An emulator
+        does not model the flash controller's lock bits or its BSY flag, so
+        the one thing a Renode run cannot check is the programming sequence --
+        which is precisely the thing a payload loader spends its time doing.
+
+        So the rule this enforces is not "an STM32 may be listed" but "an
+        STM32 may be listed once its `doc` says which substrate answered for
+        it". A part added later with a confident-sounding doc string fails
+        here, which is the drift this file exists to catch.
+        """
+        offered = [c for c in CHIPS.values() if c.family == "stm32"]
         self.assertEqual(
-            [], [c.name for c in CHIPS.values() if c.family == "stm32"],
-            "an STM32 entered the catalogue; that is a promise a board has to "
-            "have answered for, and this test is where it gets acknowledged")
+            ["stm32f407vg"], [c.name for c in offered],
+            "an STM32 entered or left the catalogue; that is a promise a "
+            "substrate has to have answered for, and this test is where it "
+            "gets acknowledged")
+        for chip in offered:
+            with self.subTest(chip.name):
+                self.assertIn(
+                    "RENODE", chip.doc.upper(),
+                    f"{chip.name} is offered without its doc saying which "
+                    "substrate answered for it. No physical board has run "
+                    "any STM32 here; a doc string that does not say so turns "
+                    "this catalogue into a promise it cannot keep.")
 
     def test_the_generator_exists_anyway(self):
         """The machinery is worth landing before the promise is."""

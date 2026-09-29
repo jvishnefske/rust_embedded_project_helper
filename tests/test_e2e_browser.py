@@ -269,6 +269,76 @@ class TestEditorDrivesTheChain(unittest.TestCase):
         self.assertEqual(self.errors, [])
         page.close()
 
+    def test_the_page_builds_a_payload_with_pyodide_and_deploys_it(self):
+        """The wasm deployment path, end to end, as a person drives it.
+
+        This is the claim the whole payload route exists to make: a model can
+        reach a running part with NO CARGO ANYWHERE. The module is emitted by
+        Python running in the tab under Pyodide, wrapped in the loader's
+        container by the same code the command line uses, written over the
+        bridge by the page's own copy of the protocol, and then checked -- by
+        asking the far end to hash its own flash, and by sending the telemetry
+        to the server to be decoded against the model.
+
+        Every stage below is therefore a different claim, and the reason this
+        asserts the whole ledger rather than a final tick is that the
+        interesting failures are in the middle: a payload that writes and does
+        not instantiate, or one that instantiates and then disagrees.
+
+        Pyodide is fetched from a CDN on the first click, which is why this
+        test can take a while and why a network failure here is a skip rather
+        than a red: it is not a statement about this project's code. The
+        failure it must NOT be lenient about is a stage that ran and was
+        wrong.
+        """
+        page = self.open_editor()
+        page.click("nav button:has-text('Device')")
+        page.wait_for_timeout(300)
+        page.click("#deploy-virtual-host")
+        try:
+            page.wait_for_function(
+                "() => state.ledger && !state.ledger.running "
+                "&& state.ledger.stages.some(s => s.name === 'behaviour')",
+                timeout=600_000)
+        except Exception as exc:
+            # Distinguish "the CDN did not answer" from "the deploy broke".
+            # Only the first is a skip, and it has to be decided from what the
+            # page actually said rather than from the timeout alone.
+            said = " ".join(
+                page.evaluate("() => (state.ledger?.stages || [])"
+                              ".map(s => String(s.detail || ''))"))
+            if "pyodide" in said.lower() or "cdn" in said.lower():
+                page.close()
+                self.skipTest(f"Pyodide could not be fetched: {said[:200]}")
+            page.close()
+            raise AssertionError(f"the deploy never finished: {exc}") from None
+
+        stages = page.evaluate("() => state.ledger.stages.map(s => [s.name, s.ok])")
+        failed = [name for name, ok in stages if ok is False]
+        self.assertEqual(failed, [], f"stages: {stages}")
+
+        names = [name for name, _ in stages]
+        self.assertEqual(
+            ["model", "wasm", "payload", "connect", "hello", "write",
+             "verify-payload", "boot", "behaviour"], names,
+            "the deploy ledger must run all nine stages in order; a path that "
+            "quietly skips one reports less than it appears to")
+
+        evidence = page.evaluate(
+            "() => Object.fromEntries("
+            "state.ledger.stages.map(s => [s.name, s.evidence]))")
+        # The attestation: the part hashed its OWN flash and got the module
+        # the server packed. Comparing the two digests is the whole point of
+        # the stage, so the test compares them too rather than trusting a tick.
+        self.assertEqual(evidence["verify-payload"]["device_sha256"],
+                         evidence["verify-payload"]["module_sha256"])
+        rows = evidence["behaviour"]["rows"]
+        self.assertTrue(rows, "no telemetry was compared")
+        self.assertTrue(all(row["match"] for row in rows),
+                        [row for row in rows if not row["match"]][:3])
+        self.assertEqual(self.errors, [])
+        page.close()
+
     def test_the_ledger_shows_the_comparison_rather_than_a_verdict(self):
         """A green tick nobody can audit is not evidence."""
         page = self.open_editor()

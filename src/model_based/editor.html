@@ -361,6 +361,10 @@ const state = {
   chips: null,
   capabilities: null,
   ledger: null,
+  //: The payload the Deploy card last emitted in this tab, if any. Nothing
+  //  here is part of the document: the card adds no field to the model, it
+  //  only reads it.
+  deploy: null,
   //: A device being watched: the port, the samples it has sent, and whether
   //  the reader is still running. Null when nothing is being watched.
   live: null,
@@ -2968,6 +2972,7 @@ function renderDevice() {
       renderDeviceTuning(device),
     )),
     renderLive(),
+    renderDeploy(),
     renderLedger(),
   );
 }
@@ -3892,6 +3897,390 @@ function countFrames(steps, upTo) {
 }
 
 /* ================================================================== *
+ * Deploy
+ *
+ * The other direction from verification. Verification asks the server
+ * to build a firmware and then proves the part agrees with the model;
+ * deploy reads the model HERE -- the same Python, in this tab, under
+ * Pyodide -- emits a payload from it, and writes that payload to
+ * something already running a loader. No Rust, no cargo, no minute.
+ *
+ * It is a card in the Device pane rather than a tab of its own,
+ * because it is the same question the rest of that pane is about and
+ * because it shares the pane's ledger. There is exactly one stage
+ * ledger in this page and both flows write to it.
+ * ================================================================== */
+
+/* The whole vocabulary of the deploy ledger, in the order the stages happen.
+   No path runs all nine -- a preview has no port to open and nothing to write
+   -- but a path may not invent a tenth, which is what `deployStage` enforces.
+   A ledger whose stage names are decided at the call site is a ledger where
+   "connect" and "connected" are two different rows in two different runs. */
+const DEPLOY_STAGES = [
+  ["model", "Model read in this page"],
+  ["wasm", "Module emitted"],
+  ["payload", "Payload built"],
+  ["connect", "Port open"],
+  ["hello", "Loader answered"],
+  ["write", "Payload written"],
+  ["verify-payload", "Device digest matches the payload"],
+  ["boot", "Payload running"],
+  ["behaviour", "Telemetry agrees with the model"],
+];
+
+function deployStage(name, ok, detail, evidence, started) {
+  const known = DEPLOY_STAGES.find(([stage]) => stage === name);
+  if (!known) throw new Error(`there is no deploy stage called ${name}`);
+  return stageUpdate(name, known[1], ok, detail, evidence, started);
+}
+
+const hexBytes = (hex) =>
+  Uint8Array.from((hex || "").match(/../g) || [], (b) => parseInt(b, 16));
+const hexOf = (bytes) =>
+  [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+const bytesFromBase64 = (text) =>
+  Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+
+/* sha256 of the MODULE, which is what the loader's DIGEST answers with.
+
+   Not of the packed payload, which is the easy mistake here and is what this
+   first got wrong: the header carries `payload_len` and `payload_crc32` over
+   the wasm that FOLLOWS the timer table, and `VirtualHost._digest` hashes
+   exactly those bytes. Hashing the container instead produces a stage that
+   goes red on a deploy that worked perfectly, which is the most expensive
+   kind of wrong a ledger can be.
+
+   `crypto.subtle` exists only in a secure context -- the same gate Web Serial
+   is behind -- so `null` here means "could not check".
+
+   That used to make the whole stage report NOT CHECKED over plain http, which
+   was a verification gap created by an API shape rather than by anything
+   about the deploy. `describe_payload` now returns `module_sha256` alongside
+   `sha256`, so the comparison the stage actually needs -- does the part's
+   flash hold the module we packed -- is a string comparison and always
+   available. This is kept as a SECOND, independent check: it hashes the
+   `wasm` field, while the bytes that travelled were the `payload` field, so
+   the two arriving at the same digest exercises both halves of the answer
+   against each other. When it cannot run, the attestation still stands and
+   only the cross-check is skipped. — */
+async function moduleDigest(module) {
+  if (!(window.crypto && window.crypto.subtle)) return null;
+  return hexOf(new Uint8Array(await crypto.subtle.digest("SHA-256", module)));
+}
+
+/* Whether this deployment can run a given host, and why not if it cannot.
+
+   Same treatment as the chip that cannot be built and the browser that has no
+   serial: said before the button rather than after it. Renode in particular is
+   a separate install, and a person who presses a button and waits for a
+   websocket that will never open has been told nothing. */
+function hostUnavailable(target) {
+  const caps = state.capabilities;
+  if (!caps || !caps.hosts) return "";
+  const info = caps.hosts[target];
+  if (!info) return `this deployment does not offer ${target} at all.`;
+  if (info.available) return "";
+  /* The reason as the server phrased it, and nothing wrapped around it.
+     `capabilities.hosts` already returns whole sentences that name something
+     to go and install -- unlike `capabilities.chips`, whose reasons are noun
+     phrases and read as "it needs ...". Prefixing these would produce "it
+     needs renode is not on PATH", which is how a good error message becomes
+     a bad one. */
+  return (info.missing || ["the server did not say why"]).join("; ");
+}
+
+//: The two ends of the `?target=` bridge, and what each one is worth.
+const DEPLOY_HOSTS = [
+  ["virtual-host", "Deploy to the virtual host",
+   "a host build of the loader on the other end of the bridge — no board " +
+   "and no emulator, and the quickest way to find out that the payload is wrong"],
+  ["renode", "Deploy through Renode",
+   "the payload written to an emulated part, which executes the instruction " +
+   "stream a board would rather than a host build of the same source"],
+];
+
+function renderDeploy() {
+  const running = !!(state.ledger && state.ledger.running);
+  const built = state.deploy && state.deploy.payload;
+  const noPython = pyodideUnavailable();
+  const noSerial = serialUnavailable();
+
+  const card = h("div", { class: "card", id: "deploy" },
+    cardHeader("Deploy",
+      h("button", {
+        id: "deploy-build", class: built ? "" : "primary",
+        disabled: running || !!noPython,
+        title: noPython || "read the model and emit the payload here, in this tab",
+        onclick: () => runDeploy("build"),
+      }, "Build payload in this page"),
+      h("button", {
+        id: "deploy-preview", disabled: running || !!noPython,
+        title: noPython || "run the payload here, on the stream clock, and " +
+                           "compare what it says against the model",
+        onclick: () => runDeploy("preview"),
+      }, "Preview in this page"),
+      h("button", {
+        id: "deploy-board", disabled: running || !!noSerial,
+        title: noSerial || "write the payload to the board you have plugged in",
+        onclick: () => runDeploy("board"),
+      }, "Deploy to a board"),
+      ...DEPLOY_HOSTS.map(([target, label, why]) => {
+        const blocked = hostUnavailable(target);
+        return h("button", {
+          id: `deploy-${target}`, disabled: running || !!blocked,
+          title: blocked || why,
+          onclick: () => runDeploy(target),
+        }, label);
+      })),
+  );
+
+  if (noPython) {
+    card.append(h("div", { class: "banner warn" },
+      h("strong", {}, "The model cannot be read in this page. "), noPython));
+  }
+  for (const [target, label] of DEPLOY_HOSTS) {
+    const blocked = hostUnavailable(target);
+    if (blocked) {
+      card.append(h("div", { class: "banner warn" },
+        h("strong", {}, `${label} is not available here. `), blocked));
+    }
+  }
+
+  card.append(h("p", { class: "hint" },
+    "A payload is the model as a WebAssembly module, emitted from the document " +
+    "rather than compiled from Rust: no toolchain, no minute, and nothing the " +
+    "server has to have installed. What is on the other end is already running " +
+    "— a part, a host build, or Renode — and takes the payload over a " +
+    "loader that shares the wire with the application's own telemetry. That is " +
+    "a weaker claim than flashing a firmware, and deliberately: no HAL is in " +
+    "this build, and the part you deploy to is not the part you shipped."));
+
+  if (built) {
+    /* Two figures, because there are two artefacts and confusing them is how a
+       progress bar ends up measuring the wrong thing. The MODULE is what a
+       preview instantiates; the PAYLOAD -- header, timer table and that same
+       module -- is what gets written and what the digest is of. */
+    card.append(h("div", { class: "chips", style: "margin-top:10px" },
+      h("span", { class: "chip" },
+        `payload ${Number(built.size).toLocaleString()} bytes`),
+      h("span", { class: "chip" },
+        `module ${Number(built.wasm_size).toLocaleString()} bytes`),
+      h("span", { class: "chip" }, "sha256 ", h("span", { class: "muted mono" },
+        String(built.sha256).slice(0, 12) + "…")),
+      h("span", { class: "chip" }, `${(built.timers || []).length} timers`),
+      h("span", { class: "chip" }, `${(built.steps || []).length} steps`),
+      ...(built.imports || []).map((name) =>
+        h("span", { class: "chip" }, "imports ", h("span", { class: "muted mono" }, name)))));
+  }
+  return card;
+}
+
+/* ---- the run ---- */
+
+/* Reads the document in this tab and emits a payload from it. Three stages,
+   and the only two things fetched from the server are the runtime and the
+   package -- the model itself never leaves the page on this path, which is
+   the difference worth having. */
+async function buildPayloadHere() {
+  let started = Date.now();
+  deployStage("model", null,
+    "loading the Python that reads the model, in this tab — about ten " +
+    "megabytes, once per session, and only because you pressed this");
+  const runtime = await pyodideRuntime();
+  deployStage("model", true,
+    `Pyodide ${runtime.version} has the package and read the document in this ` +
+    "tab; the server was asked for the archive and for nothing else",
+    { pyodide: runtime.version }, started);
+
+  started = Date.now();
+  const built = await describePayload(runtime, state.doc);
+  deployStage("wasm", true,
+    `${Number(built.wasm_size).toLocaleString()} bytes of WebAssembly, emitted ` +
+    "from the document rather than compiled from it — no cargo, no " +
+    "toolchain, and nothing the server had to have installed",
+    { imports: (built.imports || []).join(" ") || "none" }, started);
+  deployStage("payload", true,
+    `${Number(built.size).toLocaleString()} bytes packed — header, a ` +
+    `table of ${(built.timers || []).length} timers and the module — ` +
+    `with ${(built.steps || []).length} exchange steps to drive it with`,
+    { sha256: built.sha256, size: built.size }, started);
+  state.deploy = { payload: built };
+  return built;
+}
+
+/* The one place the deploy flow finds out what the device MEANT, and it is not
+   in this file. Every byte that came back goes to `/device/observe` as hex and
+   comes back as fields already compared against the model, exactly as the
+   verify flow and the live view do it. There is one decoder in this project
+   and it is written in Python. */
+async function judgeTelemetry(observed, started) {
+  const verdict = await api("/device/observe", {
+    document: state.doc,
+    observed_hex: hexOf(observed),
+  });
+  deployStage("behaviour", verdict.ok,
+    `${verdict.matched}/${verdict.total} telemetry frames match the model`,
+    { rows: verdict.rows }, started);
+}
+
+/* The payload in this tab: no loader, no port, no bridge. `WasmPort` runs the
+   emitted module the same way it runs the compiled one, which is what makes
+   this worth having as a preview -- the thing being previewed is the artefact,
+   not a simulation of it. */
+async function previewPayload(built) {
+  let started = Date.now();
+  const port = new WasmPort(bytesFromBase64(built.wasm), built.timers,
+                            { clock: "stream" });
+  try {
+    await port.open();
+    await port.reset(false);
+    deployStage("boot", true,
+      "the emitted module, running here on the stream clock", {}, started);
+
+    started = Date.now();
+    const observed = [...port.take()];
+    for (const step of built.steps) {
+      await port.write(hexBytes(step.frame_hex));
+      observed.push(...port.take());
+    }
+    await judgeTelemetry(observed, started);
+  } finally {
+    await port.close();
+  }
+}
+
+/* The payload somewhere else: a board over Web Serial, or a host on the other
+   end of the `?target=` bridge. One function for all three, because the loader
+   does not care which port it is holding -- the whole point of the five-method
+   port contract. */
+async function deployOverPort(target, built, port) {
+  let started = Date.now();
+  if (port === null) {
+    port = new BridgePort(
+      `/device/serial?target=${encodeURIComponent(target)}&clock=stream`);
+  }
+  await port.open();
+  deployStage("connect", true, port.name, { target }, started);
+
+  const loader = new PayloadLoader(port);
+  started = Date.now();
+  /* No reset. The part is already running its host firmware and is meant to
+     go on running it: swapping the model without restarting the node is the
+     reason this protocol exists rather than the ROM flasher. */
+  await loader.hello();
+  deployStage("hello", true,
+    "the thing on the other end is a payload loader, it is listening, and its " +
+    "host firmware is still up", {}, started);
+
+  started = Date.now();
+  const blob = bytesFromBase64(built.payload);
+  // Before the write, as `PayloadLoader.deploy` does it: the clock a payload
+  // will run on is settled before there is a payload to run.
+  await loader.setClock("stream");
+  const written = await loader.writePayload(blob, (fraction) => {
+    state.ledger.progress = fraction;
+    render();
+  });
+  delete state.ledger.progress;
+  deployStage("write", true,
+    `${blob.length.toLocaleString()} bytes in ${written.chunks} chunks of at ` +
+    `most ${LOADER_CHUNK}; the part wrote the magic itself, once it had checked ` +
+    "the CRC of what landed", { chunks: written.chunks }, started);
+
+  started = Date.now();
+  const digest = await loader.digest();
+  // What the part must agree with: the digest Python took of the module it
+  // packed. Always present, so this stage attests over plain http too.
+  const expected = built.module_sha256;
+  const matches = digest.payloadSha256 === expected;
+  // The cross-check: hash the `wasm` field here, having sent the `payload`
+  // field. Null outside a secure context, which skips the cross-check and
+  // leaves the attestation above untouched.
+  const mine = await moduleDigest(bytesFromBase64(built.wasm));
+  const agrees = mine === null || mine === expected;
+  deployStage("verify-payload", matches && agrees,
+    !matches
+      ? `the part holds ${digest.payloadSha256}, this module is ${expected}`
+      : !agrees
+        ? `the part agrees with the server (${expected}), but this page hashed ` +
+          `the module it was given and got ${mine} — the two fields of one ` +
+          "answer disagree, so do not trust either"
+        : `the part hashed the ${digest.payloadLen.toLocaleString()} bytes in ` +
+          "its own flash and they are this module" +
+          (mine === null
+            ? " (not cross-checked in the page: no SubtleCrypto outside a "
+              + "secure context)"
+            : ", and the page's own hash of the module agrees"),
+    { device_sha256: digest.payloadSha256, module_sha256: expected,
+      page_sha256: mine || "not cross-checked",
+      bytes: digest.payloadLen, crc32: digest.payloadCrc32 }, started);
+  if (!matches) return;
+
+  started = Date.now();
+  deployStage("boot", true,
+    "END instantiated it and it is running on the stream clock, so the frames " +
+    "out are a function of the frames in and the comparison below is " +
+    "deterministic", {}, started);
+
+  started = Date.now();
+  /* Whatever the payload said out of its own `start()`. It arrived inside a
+     loader reply rather than as telemetry, which is the one place the two
+     conversations touch -- and it is still the model's bytes, so it goes to
+     the front of what gets POSTed and is not read here. */
+  const observed = [...written.greeting];
+  for (const step of built.steps) {
+    await port.write(hexBytes(step.frame_hex));
+    const deadline = Date.now() + 700;
+    let frames = 0;
+    while (Date.now() < deadline) {
+      loader.drain();
+      const chunk = loader.takeTelemetry();
+      if (chunk.length) {
+        observed.push(...chunk);
+        frames = observed.filter((b) => b === 0).length;
+      }
+      if (frames >= countFrames(built.steps, step)) break;
+      await sleep(5);
+    }
+    await sleep(20);
+    loader.drain();
+    observed.push(...loader.takeTelemetry());
+  }
+  await judgeTelemetry(observed, started);
+  // Back to the loader, so the next deploy is not talking over a payload that
+  // is busy publishing. Failing to stop is not a failed deploy.
+  try { await loader.stopPayload(); } catch (error) { void error; }
+}
+
+async function runDeploy(kind) {
+  state.ledger = { stages: [], running: true, error: null };
+  state.deploy = null;
+  let port = null;
+  try {
+    /* The board is chosen first, out of the click, for the same reason the
+       verify flow chooses it first: the first `await` spends the user
+       activation, and a chooser asked for afterwards is a chooser nobody is
+       shown. */
+    if (kind === "board") {
+      port = new WebSerialPort((state.doc.device || {}).baud || 115200);
+      await port.choose();
+      port.strategy = (state.doc.device || {}).interface || "uart0";
+    }
+    render();
+    const built = await buildPayloadHere();
+    if (kind === "build") return;
+    if (kind === "preview") await previewPayload(built);
+    else await deployOverPort(kind, built, port);
+  } catch (error) {
+    state.ledger.error = String(error.message || error);
+  } finally {
+    if (port) { try { await port.close(); } catch (error) { void error; } }
+    state.ledger.running = false;
+    render();
+  }
+}
+
+/* ================================================================== *
  * The flasher
  *
  * This is the second implementation of the ESP32 ROM loader protocol
@@ -4023,6 +4412,102 @@ class BridgePort {
   async close() { this.socket && this.socket.close(); }
 }
 
+
+/* ---- the single-precision libm an emitted module imports ---- */
+
+/* A module the SERVER compiles from Rust links `libm` in statically and
+   imports nothing, which is why `WebAssembly.instantiate(module, {})` was
+   enough for two iterations. A module EMITTED from the document cannot do
+   that: wasm has no `sin` instruction, so every transcendental in an equation
+   becomes an `env` import and a module instantiated with `{}` fails at link
+   time with "unknown import env.sinf" -- before a single byte of the model has
+   run, and with an error that names a symbol rather than a cause.
+
+   These are those functions, one per entry in `expr.FUNCTIONS` whose Rust
+   rendering is `libm::<name>f`. The names are C's, single-precision suffix and
+   all, because that is what the emitter writes and what the chip build links.
+
+   `Math.fround` is on both sides of every call on purpose. The module's
+   arithmetic is `f32` and JavaScript's `Math` is `f64`, so the argument is
+   rounded to single on the way in and the result on the way out; without the
+   second one the page would carry a few extra bits of precision through the
+   one operation the module cannot do itself and then disagree with the oracle
+   about the last digit of everything downstream of it.
+
+   The honest limit, because "the page agrees with the model" is the claim this
+   whole project rests on and it must not be overstated: rounding this way
+   makes the imports bit-identical to the ORACLE, which evaluates in Python
+   floats and rounds the same way at the same points. It does NOT make them
+   identical to the Rust build. `libm`'s `sinf` is a correctly-rounded
+   single-precision kernel; the browser's `Math.sin` is the platform's
+   double-precision one, rounded afterwards, and on arguments whose double
+   result lands near a tie the two differ -- within 2 ulps of `f32`, measured,
+   not asserted. An equation that only adds, multiplies and compares is exact
+   on all three substrates; an equation with a transcendental in it is exact
+   here and on the oracle and within 2 ulps of the chip. Preview accordingly:
+   this card is for finding out that the payload is wrong, and the byte-identity
+   claim still belongs to the compiled substrates and to `mbsys equivalence`. */
+
+/* IEEE `remainder`, which rounds the quotient to nearest and breaks ties to
+   even. `Math.round` breaks them upward, so a tie needs the other neighbour --
+   always the one below, since an odd `Math.round` on a tie is always the upper
+   of the two. */
+function roundHalfEven(value) {
+  const nearest = Math.round(value);
+  const tie = Math.abs(value - Math.trunc(value)) === 0.5;
+  return tie && nearest % 2 !== 0 ? nearest - 1 : nearest;
+}
+
+/* What the page cannot evaluate. Four of the catalogue's functions have no
+   JavaScript at all, and a wrong answer would be worse than no answer: a
+   preview that quietly used a hand-rolled gamma would disagree with the chip
+   and look like a codegen bug. */
+function unsupportedHere(name) {
+  return () => {
+    throw new Error(
+      `this page has no ${name}: the browser's Math does not provide it, and a ` +
+      "hand-rolled one would disagree with the chip. Verify this model on the " +
+      "server instead — “Verify (in this page)” compiles the real " +
+      "libm in.");
+  };
+}
+
+const LIBM_UNARY = {
+  sqrtf: Math.sqrt, cbrtf: Math.cbrt, expf: Math.exp,
+  exp2f: (x) => Math.pow(2, x), expm1f: Math.expm1,
+  logf: Math.log, log2f: Math.log2, log10f: Math.log10, log1pf: Math.log1p,
+  sinf: Math.sin, cosf: Math.cos, tanf: Math.tan,
+  asinf: Math.asin, acosf: Math.acos, atanf: Math.atan,
+  sinhf: Math.sinh, coshf: Math.cosh, tanhf: Math.tanh,
+  asinhf: Math.asinh, acoshf: Math.acosh, atanhf: Math.atanh,
+  ceilf: Math.ceil, floorf: Math.floor, truncf: Math.trunc, fabsf: Math.abs,
+  erff: unsupportedHere("erf"), erfcf: unsupportedHere("erfc"),
+  lgammaf: unsupportedHere("lgamma"), tgammaf: unsupportedHere("tgamma"),
+};
+
+const LIBM_BINARY = {
+  powf: Math.pow, atan2f: Math.atan2, hypotf: Math.hypot,
+  // C's `fmod` takes the sign of the dividend, and so, uniquely among the
+  // languages this project touches, does JavaScript's `%`.
+  fmodf: (x, y) => x % y,
+  remainderf: (x, y) => x - y * roundHalfEven(x / y),
+  copysignf: (x, y) => (y < 0 || Object.is(y, -0) ? -Math.abs(x) : Math.abs(x)),
+  // The exponent is an integer on the wasm side; rounding it as a float would
+  // be harmless and saying so is cheaper than leaving the reader to check.
+  ldexpf: (x, n) => x * Math.pow(2, Math.trunc(n)),
+};
+
+function wasmImports() {
+  const env = {};
+  for (const [name, fn] of Object.entries(LIBM_UNARY)) {
+    env[name] = (x) => Math.fround(fn(Math.fround(x)));
+  }
+  for (const [name, fn] of Object.entries(LIBM_BINARY)) {
+    env[name] = (x, y) => Math.fround(fn(Math.fround(x), Math.fround(y)));
+  }
+  return { env };
+}
+
 /* The model, compiled to WebAssembly, running in THIS page.
 
    Same five methods as the two ports above, so everything that drives a port
@@ -4047,6 +4532,10 @@ class WasmPort {
     this.module = module;              // Uint8Array: the compiled module
     this.timers = timers || [];
     this.clock = options.clock || "wall";
+    /* What the module is allowed to call out to. A module the server compiled
+       from Rust imports nothing and ignores this; a module emitted from the
+       document imports `env.sinf` and friends and will not link without it. */
+    this.imports = options.imports || wasmImports();
     this.incoming = [];
     this.intervals = [];
   }
@@ -4055,9 +4544,14 @@ class WasmPort {
   /* Instantiated rather than streamed: the module arrives base64 inside a JSON
      reply to a POST of the document being edited, and there is no URL to
      stream from. `WebAssembly.instantiate` over the bytes is the same
-     compiler. */
+     compiler.
+
+     The import object is whatever the constructor was given, which is the
+     generated single-precision libm unless a caller said otherwise. Passing
+     `{}` here is what made an emitted module fail at link time with a symbol
+     name and no cause. */
   async open() {
-    const { instance } = await WebAssembly.instantiate(this.module, {});
+    const { instance } = await WebAssembly.instantiate(this.module, this.imports);
     this.exports = instance.exports;
     const missing = ["start", "push", "push_stream", "tick", "timers",
                      "out_ptr", "overflowed", "memory"]
@@ -4379,6 +4873,440 @@ class EspLoader {
   async flashMd5(offset, size) {
     const response = await this.command(CMD.SPI_FLASH_MD5, u32(offset, size, 0, 0), 0, 30000);
     return new TextDecoder().decode(response.body).trim();
+  }
+}
+
+/* ================================================================== *
+ * The payload loader, in JavaScript
+ *
+ * The third implementation of a wire protocol in this project and the
+ * second one written twice on purpose: `payload_loader.py` is the
+ * other half, and `tests/test_deploy_card.py` replays that module's
+ * own vectors through the functions below so the two cannot drift.
+ *
+ * Read this next to the rule in DESIGN.md, because it is the closest
+ * anything in the page comes to breaking it. The page may FRAME a
+ * loader command -- that is an outgoing conversation with a loader,
+ * not an interpretation of the model -- and it may unframe the
+ * loader's own replies, which carry a status byte and a digest and no
+ * model at all. It may not decode telemetry, and it does not: the
+ * demultiplexer below reads exactly two bytes of a frame to decide
+ * whose it is, and every frame that is not the loader's is handed
+ * back in its original wire form and POSTed to `/device/observe`.
+ * ================================================================== */
+
+/* The loader lives on a channel the model can never use: a channel index is
+   an index into the document's channel list, and 0xFF is past the end of any
+   document a `u8` index could describe. */
+const LOADER_CHANNEL = 0xff;
+
+const LOADER = {
+  HELLO: 0x01, BEGIN: 0x02, DATA: 0x03, END: 0x04, DIGEST: 0x05,
+  CLOCK: 0x06, RESET: 0x07, STOP: 0x08, ABORT: 0x09,
+};
+/* A reply is the request's command with the high bit set, and its body starts
+   with a status byte. One bit rather than a separate direction field, because
+   a loader frame is already only two bytes of overhead and a request echoed
+   back by a confused device must not read as a reply. */
+const LOADER_REPLY = 0x80;
+//: Bytes of payload per DATA frame -- `payload_loader.CHUNK`. The body is four
+//: bytes longer than this, because a chunk is preceded by the offset it goes
+//: at; the chunk itself is what has to fit in the part's staging buffer.
+const LOADER_CHUNK = 512;
+//: `payload.MAGIC` is four bytes and the host NEVER SENDS THEM: the part writes
+//: its own, out of its own constant, once END has checked the CRC of what
+//: landed. So a transfer starts at offset 4 and an interrupted one reads back
+//: as an empty slot rather than as a payload that traps.
+const PAYLOAD_MAGIC_LEN = 4;
+//: `payload.CLOCK_MODES`. Wall is what a deployed node does; stream is the
+//: deterministic one, where the frame delimiter is the clock.
+const LOADER_CLOCK = { wall: 0, stream: 1 };
+
+/* COBS, the same twenty lines as `verify.cobs_encode`.
+
+   Not shared with the telemetry path and not general-purpose: these two are
+   named for the loader so that a reader grepping the page for a decoder finds
+   one function, in one block, whose name says what it is allowed to decode.
+   The test that enforces the rule greps for exactly that. */
+function loaderCobsEncode(payload) {
+  const out = [0];
+  let codeIndex = 0;
+  let code = 1;
+  for (const byte of payload) {
+    if (byte === 0) {
+      out[codeIndex] = code;
+      codeIndex = out.length;
+      out.push(0);
+      code = 1;
+    } else {
+      out.push(byte);
+      code += 1;
+      if (code === 0xff) {
+        out[codeIndex] = code;
+        codeIndex = out.length;
+        out.push(0);
+        code = 1;
+      }
+    }
+  }
+  out[codeIndex] = code;
+  out.push(0);
+  return Uint8Array.from(out);
+}
+
+/* The inverse, over a frame with its delimiter already removed. Called from
+   exactly one place, and that place has already established that the frame is
+   the loader's. */
+function loaderCobsDecode(frame) {
+  const out = [];
+  let index = 0;
+  while (index < frame.length) {
+    const code = frame[index];
+    if (code === 0) break;
+    index += 1;
+    for (let run = code - 1; run > 0 && index < frame.length; run -= 1) {
+      out.push(frame[index]);
+      index += 1;
+    }
+    if (code !== 0xff && index < frame.length) out.push(0);
+  }
+  return Uint8Array.from(out);
+}
+
+function loaderFrame(command, body) {
+  const packet = new Uint8Array(2 + ((body && body.length) || 0));
+  packet[0] = LOADER_CHANNEL;
+  packet[1] = command;
+  if (body && body.length) packet.set(body, 2);
+  return loaderCobsEncode(packet);
+}
+
+/* Whose frame is this? Two bytes, and no decode.
+
+   A COBS frame is a code byte followed by data, so the first byte of the
+   DECODED frame is the second byte of the encoded one -- unless the code is 1,
+   which means the decoded frame starts with a zero and therefore is not the
+   loader's either. That is the whole rule, and it is why the page can
+   demultiplex a stream it is forbidden to decode.
+
+   Everything that is not the loader's is telemetry: an application frame, or a
+   lone 0x00, which is not an empty message but the stream clock's tick and is
+   exactly as meaningful to the server's decoder as a full frame. Both go back
+   over the wire unchanged. */
+function loaderOwnsFrame(frame) {
+  return frame.length >= 2 && frame[0] !== 0x01 && frame[1] === LOADER_CHANNEL;
+}
+
+function loaderCommandName(command) {
+  return Object.keys(LOADER).find((key) => LOADER[key] === command) ||
+         `0x${command.toString(16)}`;
+}
+
+/* Drives a loader over any of the three ports, and separates the two
+   conversations sharing the wire while it does.
+
+   Written to be read side by side with `payload_loader.PayloadLoader`, which
+   is what that class's own docstring asks for. The bodies are its bodies:
+   HELLO, END, DIGEST, RESET, STOP and ABORT carry nothing; BEGIN carries the
+   payload size as a little-endian u32; DATA carries the offset it goes at,
+   also a u32, and then the chunk; CLOCK carries one byte of mode.
+
+   The replies are read back only as far as this page has a use for them. The
+   part answers HELLO with a slot description, a firmware digest and the
+   document it is running, all of which is `HelloReply` in the Python and none
+   of which the card shows; reading the fields nobody displays would be four
+   more offsets to keep in step for no gain, so `hello` returns the raw body
+   and the deploy flow uses the fact that it arrived. */
+class PayloadLoader {
+  constructor(port, options = {}) {
+    this.port = port;
+    this.chunk = options.chunk || LOADER_CHUNK;
+    this.timeout = options.timeout || 3000;
+    /* What a command that erases or programs flash gets instead, and the same
+       multiple `payload_loader` uses: erasing a quarter of a megabyte takes
+       seconds on a real part, and a host that gave up on it would abort a
+       deploy that was working. */
+    this.slow = this.timeout * 10;
+    //: Bytes read from the port that are not yet a whole frame.
+    this.pending = [];
+    //: Decoded loader replies, oldest first, cleared before each command.
+    this.replies = [];
+    //: Whole frames that were not the loader's, in their original wire form
+    //: including the delimiter, waiting to be POSTed somewhere that decodes.
+    this.telemetry = [];
+  }
+
+  /* Reads whatever the port has and splits it on the delimiter. Nothing here
+     looks inside a frame it does not own. */
+  drain() {
+    const bytes = this.port.take();
+    if (bytes.length) this.pending.push(...bytes);
+    for (;;) {
+      const end = this.pending.indexOf(0);
+      if (end < 0) return;
+      const frame = Uint8Array.from(this.pending.slice(0, end));
+      this.pending = this.pending.slice(end + 1);
+      if (loaderOwnsFrame(frame)) this.replies.push(loaderCobsDecode(frame));
+      else this.telemetry.push(...frame, 0);
+    }
+  }
+
+  takeTelemetry() {
+    const out = Uint8Array.from(this.telemetry);
+    this.telemetry.length = 0;
+    return out;
+  }
+
+  async command(command, body = new Uint8Array(0), timeout = 0) {
+    timeout = timeout || this.timeout;
+    this.replies.length = 0;
+    await this.port.write(loaderFrame(command, body));
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      this.drain();
+      for (const reply of this.replies) {
+        /* `FrameReader` masks the reply bit off and compares what is left, so
+           this does too. Matching on `command | REPLY` instead would be the
+           same test for a well-formed part and a silent hang for one that
+           echoed a request back. */
+        if ((reply[1] & ~LOADER_REPLY) !== command) continue;
+        const status = reply.length > 2 ? reply[2] : 0;
+        if (status !== 0) {
+          throw new Error(
+            `${loaderCommandName(command)} was refused: status ` +
+            `0x${status.toString(16).padStart(2, "0")}. The server knows what ` +
+            "each status means \u2014 `payload_loader.LOADER_ERRORS` \u2014 " +
+            "and `mbsys deploy` prints it.");
+        }
+        return reply.subarray(3);
+      }
+      if (Date.now() >= deadline) break;
+      await sleep(5);
+    }
+    throw new Error(`no answer to loader ${loaderCommandName(command)} within ` +
+                    `${timeout} ms`);
+  }
+
+  /* Several attempts, and NO RESET before them.
+
+     That is the difference from the ROM flasher, and it is the reason this
+     protocol exists: the host firmware, the HAL and the radio stay up while
+     the model underneath them changes, and a loader that began by resetting
+     the part would have thrown that away before the first byte. So the only
+     recovery here is to ask again -- the part may be mid-frame on its own
+     telemetry when the first one lands. */
+  async hello(attempts = 8) {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        return await this.command(LOADER.HELLO, new Uint8Array(0), 500);
+      } catch (error) {
+        void error;
+        await sleep(100);
+      }
+    }
+    throw new Error("the loader never answered a hello; is the part running a " +
+                    "payload loader, or the application?");
+  }
+
+  /* BEGIN, every chunk, then END -- and the magic is never sent.
+
+     The first four bytes of a payload are `MBWP`, and the part writes them
+     itself once END has checked the CRC of what actually landed, so the
+     transfer starts at offset 4. A chunk is padded up to a multiple of four
+     with 0xFF because a NOR flash is programmed a word at a time and 0xFF is
+     what an erased byte already holds; the readback CRC covers exactly the
+     length in the header, so the padding is written and never read.
+
+     Returns what END returned, which is the payload's own `start()` output:
+     the module is instantiated and running by the time this resolves. */
+  async writePayload(blob, onProgress) {
+    await this.command(LOADER.BEGIN, u32(blob.length), this.slow);
+    let offset = PAYLOAD_MAGIC_LEN;
+    let sent = 0;
+    while (offset < blob.length) {
+      let chunk = blob.subarray(offset, offset + this.chunk);
+      if (chunk.length % 4) {
+        const padded = new Uint8Array(chunk.length + 4 - (chunk.length % 4));
+        padded.fill(0xff);
+        padded.set(chunk);
+        chunk = padded;
+      }
+      const body = new Uint8Array(4 + chunk.length);
+      body.set(u32(offset));
+      body.set(chunk, 4);
+      await this.command(LOADER.DATA, body, this.slow);
+      offset += chunk.length;
+      sent += 1;
+      if (onProgress && sent % 8 === 0) {
+        onProgress(Math.min(1, (offset - PAYLOAD_MAGIC_LEN) /
+                               Math.max(1, blob.length - PAYLOAD_MAGIC_LEN)));
+      }
+    }
+    const greeting = this.greetingOf(
+      await this.command(LOADER.END, new Uint8Array(0), this.slow));
+    if (onProgress) onProgress(1);
+    return { chunks: sent, greeting };
+  }
+
+  /* A `u16` length and then that many bytes: whatever the payload emitted from
+     `start()`. They are the model's frames, not the loader's, so they go
+     straight into what gets POSTed and are not looked at here. */
+  greetingOf(body) {
+    const length = body[0] | (body[1] << 8);
+    return body.subarray(2, 2 + length);
+  }
+
+  /* What the DEVICE computed FROM ITS OWN FLASH, which is a different claim
+     from what the write thought it wrote -- the same distinction the ROM
+     flasher's `verify-flash` makes, and the reason both exist.
+
+     `<II>` then two digests: length, CRC32, the payload's sha256 and the
+     sha256 of the document it was built from. */
+  async digest() {
+    const body = await this.command(LOADER.DIGEST, new Uint8Array(0), this.slow);
+    const word = (at) => (body[at] | (body[at + 1] << 8) | (body[at + 2] << 16) |
+                          (body[at + 3] << 24)) >>> 0;
+    return {
+      payloadLen: word(0),
+      payloadCrc32: word(4),
+      payloadSha256: hexOf(body.subarray(8, 40)),
+      documentSha256: hexOf(body.subarray(40, 72)),
+    };
+  }
+
+  //: `payload.CLOCK_MODES`, by name rather than by number: the page asking for
+  //: clock 1 and meaning "wall" is a bug nobody would see until the frames
+  //: came back in the wrong order.
+  async setClock(mode) {
+    if (!(mode in LOADER_CLOCK)) throw new Error(`no such clock mode: ${mode}`);
+    await this.command(LOADER.CLOCK, Uint8Array.from([LOADER_CLOCK[mode]]));
+  }
+
+  //: Re-instantiate from flash. Not needed after a write -- END has already
+  //: started it -- and the way back to a known state when something else has.
+  async restart() {
+    return this.greetingOf(await this.command(LOADER.RESET, new Uint8Array(0), this.slow));
+  }
+
+  async stopPayload() { await this.command(LOADER.STOP); }
+  async abort() { await this.command(LOADER.ABORT); }
+}
+
+/* ---- Python, in the page ---- */
+
+/* Pyodide is fetched on the FIRST CLICK of "Build payload in this page" and at
+   no other time. That is load-bearing rather than tidy.
+
+   It is about ten megabytes of WebAssembly. A page that fetched it on open
+   would make everybody who came here to draw a diagram pay for a card they did
+   not press, and would change the startup of every test in the suite that
+   waits for the network to go quiet. Nothing below runs until the button is
+   pressed, so opening the editor fetches exactly what it fetched before this
+   existed -- and a test asserts it, because "nothing new loads on open" is the
+   kind of promise that decays silently. */
+/* A DIRECTORY and not a script: `loadPyodide` fetches its own wasm and its
+   stdlib relative to this, so it is what `indexURL` wants and `pyodide.js`
+   hangs off the end of it. Pinned, and pinned again by the server, which is
+   the copy that counts -- this one is only what a deployment too old to answer
+   `/capabilities` gets. */
+const PYODIDE_FALLBACK = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
+const PACKAGE_ARCHIVE = "/pyodide/model_based.zip";
+const PACKAGE_ROOT = "/lib/model-based";
+
+let pyodidePromise = null;
+
+/* Where THIS deployment says its runtime lives. The server pins the version in
+   `/capabilities` so that the page and the package cannot drift; the constant
+   above is only what a server too old to answer that gets. */
+function pyodideSource() {
+  const caps = (state.capabilities || {}).pyodide || {};
+  return {
+    url: caps.url || PYODIDE_FALLBACK,
+    archive: caps.archive || PACKAGE_ARCHIVE,
+    version: caps.version || "unpinned",
+  };
+}
+
+function pyodideUnavailable() {
+  if (typeof WebAssembly === "undefined") {
+    return "this browser has no WebAssembly, so it cannot run Python here.";
+  }
+  return "";
+}
+
+function loadScript(url) {
+  return new Promise((resolve, reject) => {
+    document.head.append(h("script", {
+      src: url,
+      onload: () => resolve(),
+      onerror: () => reject(new Error("the browser could not fetch it")),
+    }));
+  });
+}
+
+/* The package, unpacked onto `sys.path` and asked for one function.
+
+   `deploy.describe_payload` is the entire Pyodide surface: the module, its
+   digest, its size, the timers, the exchange script and the imports come back
+   from one call. A page that reached into the package for four things would be
+   a page that has to keep up with four signatures. */
+const PYODIDE_BOOTSTRAP = [
+  "import json, sys",
+  `sys.path.insert(0, ${JSON.stringify(PACKAGE_ROOT)})`,
+  "from model_based import deploy",
+  "def _describe_payload(text):",
+  "    return json.dumps(deploy.describe_payload(json.loads(text)))",
+].join("\n");
+
+async function pyodideRuntime() {
+  if (pyodidePromise) return pyodidePromise;
+  const source = pyodideSource();
+  pyodidePromise = (async () => {
+    let python;
+    const indexURL = source.url.endsWith("/") ? source.url : source.url + "/";
+    try {
+      await loadScript(indexURL + "pyodide.js");
+      python = await window.loadPyodide({ indexURL });
+    } catch (error) {
+      throw new Error(
+        `could not load Pyodide from ${indexURL}pyodide.js: ` +
+        `${error.message || error}. ` +
+        "If this deployment cannot reach that host, point MBSE_PYODIDE_URL at a " +
+        "copy it can reach and reload — the server reports the URL in " +
+        "/capabilities and the page uses whatever it is told.");
+    }
+    let archive;
+    try {
+      const response = await fetch(source.archive);
+      if (!response.ok) throw new Error(`the server answered ${response.status}`);
+      archive = await response.arrayBuffer();
+    } catch (error) {
+      throw new Error(`could not fetch the package from ${source.archive}: ` +
+                      `${error.message || error}`);
+    }
+    python.unpackArchive(archive, "zip", { extractDir: PACKAGE_ROOT });
+    python.runPython(PYODIDE_BOOTSTRAP);
+    return { python, version: source.version, url: source.url };
+  })();
+  try {
+    return await pyodidePromise;
+  } catch (error) {
+    // A failed load must not poison the button: the usual fix is to start a
+    // server with the escape hatch set and press it again.
+    pyodidePromise = null;
+    throw error;
+  }
+}
+
+/* One call across the boundary, and JSON on both sides of it. Pyodide can
+   convert a dict, but a proxy that has to be destroyed by hand is a leak
+   waiting for somebody to forget, and the document is small. */
+async function describePayload(runtime, doc) {
+  const describe = runtime.python.globals.get("_describe_payload");
+  try {
+    return JSON.parse(describe(JSON.stringify(doc)));
+  } finally {
+    if (describe && describe.destroy) describe.destroy();
   }
 }
 

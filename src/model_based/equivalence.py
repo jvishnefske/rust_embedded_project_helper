@@ -1,7 +1,8 @@
 """One document, several realisations, and the claim that they behave alike.
 
 The project's premise is that a model can be realised more than one way. It is
-realised five ways here -- as a native binary, as a WebAssembly module, as
+realised six ways here -- as a native binary, as a WebAssembly module cargo
+built, as a WebAssembly module Python emitted with no compiler at all, as
 firmware on a part, as a pod in a mesh, and as whatever the browser drives --
 and each of those is already compared against the model's own interpreter. So
 pairwise agreement between them FOLLOWS: if every substrate matches the oracle,
@@ -44,7 +45,8 @@ from model_based.verify import (
 
 #: Substrates, in the order a report lists them: cheapest and most abstract
 #: first, most physical last.
-SUBSTRATES = ("oracle", "host", "wasm", "virtual", "browser", "mesh", "mcu")
+SUBSTRATES = ("oracle", "host", "wasm", "wasm-direct", "virtual", "renode",
+              "browser", "mesh", "mcu")
 
 
 @dataclass
@@ -157,7 +159,8 @@ def observe_host(document: SystemDocument) -> Observation:
     return _timed("host", work)
 
 
-def drive_wasm(module: bytes, stream: bytes) -> bytes:
+def drive_wasm(module: bytes, stream: bytes,
+               imports: dict[str, Callable[..., float]] | None = None) -> bytes:
     """Runs a generated module over an input stream and returns what it said.
 
     The whole host side of the ABI, and it is this short on purpose: one byte
@@ -168,12 +171,28 @@ def drive_wasm(module: bytes, stream: bytes) -> bytes:
     `push_stream` rather than `push`, because the frame delimiter is the clock:
     the rule lives in the generated Rust, so this driver and the page's driver
     cannot implement it differently.
+
+    `imports` supplies the `env` maths a directly emitted module may ask for --
+    `wasm_emit.host_math()`, normally. The cargo-built module links `libm` and
+    imports nothing, which is why this stays optional and defaults to none
+    rather than becoming a second driver.
     """
     import wasmtime
 
     engine = wasmtime.Engine()
     store = wasmtime.Store(engine)
-    instance = wasmtime.Instance(store, wasmtime.Module(engine, module), [])
+    compiled = wasmtime.Module(engine, module)
+    bound = imports or {}
+    missing = [item.name for item in compiled.imports if item.name not in bound]
+    if missing:
+        # Named here rather than left to wasmtime, which reports an arity
+        # mismatch on slot 0 and nothing about which function is absent.
+        raise RuntimeError(
+            f"the module imports {', '.join(missing)} and no binding was given")
+    instance = wasmtime.Instance(store, compiled, [
+        wasmtime.Func(store, item.type, bound[item.name])
+        for item in compiled.imports
+    ])
     exports = instance.exports(store)
     memory = exports["memory"]
     out_ptr = exports["out_ptr"](store)
@@ -242,6 +261,43 @@ def observe_wasm(document: SystemDocument) -> Observation:
     return _timed("wasm", work)
 
 
+def observe_wasm_direct(document: SystemDocument) -> Observation:
+    """The document compiled to WebAssembly by Python, with no compiler at all.
+
+    The point of this row is what it does NOT need. Every other substrate that
+    executes the model needs cargo -- and on a machine without it the matrix
+    has the oracle in it and nothing else, which is a report that agrees with
+    itself and proves nothing. This one needs a WebAssembly runtime and the
+    standard library, so a contributor with neither Rust nor a board still
+    gets two rows and a real comparison.
+
+    What it is NOT is a check on the cargo build. `wasm_emit` is a second
+    implementation of the model's semantics, and this row says it agrees with
+    the MODEL. That it also agrees with the compiled crate byte for byte is a
+    separate and sharper claim, and it lives in `tests/test_wasm_direct.py`
+    where the toolchain that can answer it is a stated precondition.
+    """
+    def work():
+        from model_based.verify import compare_observed
+        from model_based.wasm_emit import emit_module, host_math
+
+        try:
+            import wasmtime  # noqa: F401
+        except ImportError:
+            raise _Skip("wasmtime is not installed") from None
+        assert document.device is not None
+
+        module = emit_module(document)
+        steps = default_script(document, document.device)
+        said = drive_wasm(module, b"".join(step.frame for step in steps),
+                          imports=host_math())
+        _ok, rows = compare_observed(document, document.device, steps, said)
+        return ([row["observed"] for row in rows if row["observed"] is not None],
+                f"{len(said)} bytes from a {len(module):,}-byte module "
+                f"emitted without a compiler")
+    return _timed("wasm-direct", work)
+
+
 def observe_virtual(document: SystemDocument) -> Observation:
     """The flashing path, end to end, against a device that is only bytes."""
     def work():
@@ -251,6 +307,81 @@ def observe_virtual(document: SystemDocument) -> Observation:
             raise _Skip("cargo is not on PATH")
         return _rows_from(verify(document), "virtual")
     return _timed("virtual", work)
+
+
+def observe_renode(document: SystemDocument, chip: str = "stm32f407vg") -> Observation:
+    """The payload deployed into an emulated part, over the loader, and asked.
+
+    The row that answers for the SECOND deployment shape. Everywhere else in
+    this table the model IS the firmware: a crate is generated, compiled and
+    written whole. Here a model-independent host firmware is already running,
+    and the model arrives as a wasm payload written into a flash slot over the
+    same link the telemetry comes back on.
+
+    So what this row can catch that no other one can is the loader: a chunk
+    written at the wrong offset, a CRC computed over the wrong extent, a
+    module that instantiates and then disagrees. `wasm-direct` proves the
+    module is right and says nothing about how it got there; `mcu` proves a
+    part can be flashed and says nothing about doing it without a reset.
+
+    Under an emulator rather than on a board, and the difference is not
+    cosmetic. Renode executes real instructions, so the interpreter, the
+    protocol and the arithmetic are genuinely exercised. Its flash is a
+    `MappedMemory`: it accepts a write whatever the controller's lock bits say
+    and never asserts BSY. A missing unlock or a missing erase therefore
+    passes HERE and fails on a desk, which is why `HARDWARE.md` step 9 exists
+    and why this row must never be read as "the part works".
+
+    Determinism comes from the loader's stream clock, not from the emulator.
+    """
+    def work():
+        from model_based.verify import compare_observed, exchange
+
+        try:
+            from model_based import renode as renode_module
+            from model_based import wasm_host
+            from model_based.payload import pack_payload
+            from model_based.payload_loader import LoaderLink, PayloadLoader
+            from model_based.wasm_emit import emit_module
+        except ImportError as exc:
+            raise _Skip(f"this build has no Renode path: {exc}") from None
+
+        if renode_module.renode_binary() is None:
+            raise _Skip("renode not on PATH")
+        assert document.device is not None
+
+        try:
+            host = wasm_host.build_host(chip)
+        except Exception as exc:
+            # Reported rather than raised: a host firmware that will not build
+            # is a fact about this machine's toolchain, and the phrase below is
+            # the one CI greps for when the toolchain was supposed to be there.
+            raise _Skip(f"the host firmware was not built: {exc}") from None
+
+        module = emit_module(document)
+        blob = pack_payload(document, document.device, module)
+        steps = default_script(document, document.device)
+
+        with renode_module.Renode.start(host.elf) as emulation:
+            link = LoaderLink(emulation.link())
+            loader = PayloadLoader(link)
+            hello = loader.hello()
+            attested = loader.deploy(blob, clock="stream")
+            # The attestation, checked here rather than trusted: the part
+            # hashed its own flash, and it must be this module.
+            mine = hashlib.sha256(module).hexdigest()
+            if attested.payload_sha256 != mine:
+                raise RuntimeError(
+                    f"the part holds {attested.payload_sha256}, this module "
+                    f"is {mine}: the payload that landed is not the one sent")
+            said = exchange(link, steps)
+
+        _ok, rows = compare_observed(document, document.device, steps, said)
+        return ([row["observed"] for row in rows if row["observed"] is not None],
+                f"{len(said)} bytes from a {len(blob):,}-byte payload on "
+                f"{hello.chip} under Renode, host firmware "
+                f"{host.elf_sha256[:12]}")
+    return _timed("renode", work)
 
 
 def observe_mcu(document: SystemDocument, port: str) -> Observation:
@@ -482,7 +613,9 @@ def equivalence(
         "oracle": lambda: observe_oracle(document),
         "host": lambda: observe_host(document),
         "wasm": lambda: observe_wasm(document),
+        "wasm-direct": lambda: observe_wasm_direct(document),
         "virtual": lambda: observe_virtual(document),
+        "renode": lambda: observe_renode(document),
         "browser": lambda: observe_browser(document, base_url),
         "mesh": lambda: observe_mesh(document, namespace),
         "mcu": lambda: (

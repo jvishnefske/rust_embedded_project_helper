@@ -112,7 +112,8 @@ It exits 1 when a requirement is worse off than it was, so it goes in a
 pipeline beside the tests. The reasoning is under *Reviewing a change* below.
 
 **`mbsys equivalence doc.json`** runs one document on every realisation
-available — oracle, host binary, WebAssembly, virtual part, browser, mesh pod,
+available — oracle, host binary, WebAssembly, a module emitted without a
+compiler, virtual part, an emulated STM32 under Renode, browser, mesh pod,
 real MCU — and puts them in one table. What makes it worth running is the
 `skipped` column: it never reports success for a substrate that did not answer.
 
@@ -133,6 +134,48 @@ AGREE across 3: oracle, host, virtual
 ```
 
 Fewer than two answering is reported as `NOT COMPARED`, not as agreement.
+
+Two of those rows need no Rust toolchain at all. `wasm-direct` compiles the
+document straight to WebAssembly in Python — `mbsys wasm doc.json` — so a
+contributor with neither cargo nor a board still gets a real comparison rather
+than a table containing only the oracle agreeing with itself. `renode` goes
+further and is the one that answers for the second deployment shape:
+
+```
+$ mbsys equivalence --substrate oracle --substrate wasm-direct \
+      --substrate renode examples/sensor-node.json
+
+substrate    frames  telemetry digest  status
+oracle           16  c85358cf8724403c  agrees
+wasm-direct      16  c85358cf8724403c  agrees
+renode           16  c85358cf8724403c  agrees
+```
+
+## Two ways a model reaches a part
+
+Everywhere above, **the model IS the firmware image**: a crate is generated,
+compiled, and written whole, through a reset into the part's ROM loader. About
+a minute per change.
+
+The second way keeps a **model-independent host firmware** on the part and
+sends the model to it as a **wasm payload**, written into a reserved flash slot
+on a *running* board over the same link the telemetry comes back on. No reset,
+no rebuild, and from the browser no cargo anywhere — the module is emitted by
+this project's own Python running in the tab under Pyodide.
+
+```
+mbsys host-firmware --chip esp32c3             # build it; prints sizes and digests
+mbsys host-flash --chip esp32c3 --port DEV     # once, the ordinary way
+mbsys deploy doc.json --port DEV               # thereafter, as often as you like
+mbsys deploy doc.json --virtual                # or against a host in this process
+```
+
+`deploy` ends in the same kind of ledger `verify` does, and the stage that
+carries the claim is `verify-payload`: the part hashes the bytes **in its own
+flash** and they must be the module that was packed. What this route does not
+prove is the flash programming sequence — Renode's flash accepts writes
+whatever the controller's lock bits say — which is why `HARDWARE.md` step 9
+exists and why `DESIGN.md` lists it among the limits rather than burying it.
 
 The rest of this file is the reasoning behind each piece.
 

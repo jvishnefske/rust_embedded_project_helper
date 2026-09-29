@@ -238,3 +238,177 @@ class TestCapabilities(unittest.TestCase):
         note = CLIENT.get("/capabilities").json()["note"]
         self.assertIn("https", note)
         self.assertIn("secure context", note)
+
+    def test_the_page_is_told_which_pyodide_to_load(self):
+        """A pinned one, and never `latest`.
+
+        A floating version is an untested runtime arriving in somebody's
+        browser without a commit: the day it moves, the Python running the
+        deployment path changes underneath a deployment nobody touched, and
+        the bug report that follows is filed against a model.
+        """
+        from model_based.service import PYODIDE_VERSION
+
+        pyodide = CLIENT.get("/capabilities").json()["pyodide"]
+        self.assertEqual(PYODIDE_VERSION, pyodide["version"])
+        self.assertNotIn("latest", pyodide["url"])
+        self.assertIn(PYODIDE_VERSION, pyodide["url"])
+        self.assertEqual("/pyodide/model_based.zip", pyodide["archive"])
+
+    def test_an_air_gapped_deployment_can_point_it_somewhere_else(self):
+        """The CDN is a default, not a requirement.
+
+        A network that cannot reach jsdelivr -- or a browser whose policy will
+        not load from it -- serves the same release from wherever it can, and
+        the page follows without a rebuild.
+        """
+        import os
+        import unittest.mock
+
+        mirror = "https://mirror.example.internal/pyodide/v0.26.4/full/"
+        with unittest.mock.patch.dict(os.environ, {"MBSE_PYODIDE_URL": mirror}):
+            self.assertEqual(mirror,
+                             CLIENT.get("/capabilities").json()["pyodide"]["url"])
+        # And the override is read per request, not frozen at import: an
+        # operator who sets it restarts the process, but a test that passed
+        # only because of import order would be worthless.
+        self.assertNotEqual(mirror,
+                            CLIENT.get("/capabilities").json()["pyodide"]["url"])
+
+    def test_an_unavailable_host_says_what_is_missing(self):
+        """Same discipline as the chips: name a thing somebody can install.
+
+        `/device/serial?target=` can put three different things on a socket,
+        and two of them need something this machine may not have. Learning
+        that from a bridge that connects and then says nothing is the most
+        expensive way to learn it, so it is said here first.
+        """
+        from model_based.service import INSTALLABLE, SERIAL_TARGETS
+
+        hosts = CLIENT.get("/capabilities").json()["hosts"]
+        self.assertEqual({"virtual-host", "renode"}, set(hosts))
+        for name in hosts:
+            self.assertIn(name, SERIAL_TARGETS)
+        for name, info in hosts.items():
+            with self.subTest(name):
+                self.assertEqual(bool(info["missing"]), not info["available"])
+                for reason in info["missing"]:
+                    self.assertTrue(
+                        any(tool in reason for tool in INSTALLABLE),
+                        f"{name}: {reason!r} names none of {INSTALLABLE}",
+                    )
+        self.assertIn("version", hosts["renode"])
+
+
+@unittest.skipIf(CLIENT is None, "fastapi not installed")
+class TestTheSerialBridge(unittest.TestCase):
+    """One socket, three possible far ends, and the same bridge for all three.
+
+    The bridge is written against `esp_rom.Link` and nothing else, so what
+    `?target=` chooses is which implementation of that is on the other side.
+    These cases pin the default -- the ESP ROM loader the browser's flasher was
+    written against -- because the refactor that introduced the parameter must
+    not have changed a byte of it, and pin the refusals, because a socket that
+    accepts and then goes silent is indistinguishable from a model that
+    produces no telemetry.
+    """
+
+    def bridge(self) -> str:
+        """A planned build, without the cargo run that normally plans it.
+
+        `/device/plan` populates `_BRIDGES` after building; seeding it here
+        says the same thing in a test that has no toolchain. The simulator
+        path does not exist, which the bridge already handles -- the ROM
+        loader answers a sync whether or not there is an application behind
+        it, and the sync is the part of the conversation being pinned.
+        """
+        from model_based.service import _BRIDGES
+
+        _BRIDGES["test-bridge"] = {"chip": "esp32c3", "simulator": "/nonexistent/sim"}
+        self.addCleanup(_BRIDGES.pop, "test-bridge", None)
+        return "test-bridge"
+
+    def test_a_socket_with_no_target_is_the_rom_loader_it_always_was(self):
+        """The one exchange every flash starts with, over the socket."""
+        from model_based.esp_rom import SYNC, SYNC_PAYLOAD, SlipReader, pack_request, parse_response
+
+        with CLIENT.websocket_connect(f"/device/serial?key={self.bridge()}") as socket:
+            socket.send_bytes(pack_request(SYNC, SYNC_PAYLOAD))
+            packets = SlipReader().feed(socket.receive_bytes())
+        self.assertTrue(packets, "the virtual device answered nothing")
+        self.assertEqual(SYNC, parse_response(packets[0]).command)
+
+    def test_the_control_channel_still_resets_the_part(self):
+        """Text messages are the DTR/RTS lines, named by their effect."""
+        import json
+
+        with CLIENT.websocket_connect(f"/device/serial?key={self.bridge()}") as socket:
+            socket.send_text(json.dumps({"signal": "reset"}))
+            self.assertTrue(json.loads(socket.receive_text())["reset"])
+
+    def test_an_unplanned_key_is_refused_rather_than_answered(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        with self.assertRaises(WebSocketDisconnect) as caught:
+            with CLIENT.websocket_connect("/device/serial?key=never-planned") as socket:
+                socket.receive_bytes()
+        self.assertEqual(1008, caught.exception.code)
+        self.assertIn("plan first", caught.exception.reason)
+
+    def test_an_unknown_target_is_refused_with_the_ones_that_exist(self):
+        """Naming the valid values, because the caller is a page or a person
+        and neither can read this file from where they are standing."""
+        from starlette.websockets import WebSocketDisconnect
+
+        from model_based.service import SERIAL_TARGETS
+
+        with self.assertRaises(WebSocketDisconnect) as caught:
+            with CLIENT.websocket_connect("/device/serial?target=nonesuch") as socket:
+                socket.receive_bytes()
+        self.assertEqual(1008, caught.exception.code)
+        for name in SERIAL_TARGETS:
+            self.assertIn(name, caught.exception.reason)
+
+    def test_the_virtual_host_answers_its_own_loader_protocol(self):
+        """And `/capabilities` and the bridge agree about whether it can.
+
+        A deployment that advertises a host and then refuses the socket is
+        worse than one that admits it has neither, because the page believes
+        the first answer. So this skips on the reason `/capabilities` gave and
+        fails if that reason was wrong.
+        """
+        from model_based.payload_loader import CMD_HELLO, FrameReader, frame
+
+        host = CLIENT.get("/capabilities").json()["hosts"]["virtual-host"]
+        if not host["available"]:
+            self.skipTest(host["missing"][0])
+        with CLIENT.websocket_connect("/device/serial?target=virtual-host") as socket:
+            socket.send_bytes(frame(CMD_HELLO))
+            replies, _rest = FrameReader().feed(socket.receive_bytes())
+        self.assertTrue(replies, "the virtual host answered nothing")
+        self.assertEqual(CMD_HELLO, replies[0].cmd)
+        self.assertTrue(replies[0].ok)
+
+    def test_an_unavailable_host_is_refused_with_a_reason(self):
+        """And not accepted and left silent, which is the expensive failure.
+
+        Whichever of the two is missing here, the answer has to be a sentence:
+        the page cannot distinguish a bridge that will never speak from a
+        model that has nothing to say.
+        """
+        from starlette.websockets import WebSocketDisconnect
+
+        hosts = CLIENT.get("/capabilities").json()["hosts"]
+        for target in ("virtual-host", "renode"):
+            if hosts[target]["available"]:
+                continue
+            with self.subTest(target):
+                with self.assertRaises(WebSocketDisconnect) as caught:
+                    with CLIENT.websocket_connect(
+                            f"/device/serial?target={target}") as socket:
+                        socket.receive_bytes()
+                self.assertEqual(1008, caught.exception.code)
+                self.assertTrue(caught.exception.reason)
+                # A close reason is capped at 123 bytes on the wire; a longer
+                # one is not truncated, it fails the close.
+                self.assertLessEqual(len(caught.exception.reason.encode()), 123)

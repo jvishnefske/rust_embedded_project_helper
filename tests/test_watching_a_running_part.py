@@ -211,12 +211,38 @@ class TestTheDeterministicClockReachedEveryCaller(unittest.TestCase):
                       inspect.getsource(equivalence.observe_host))
 
     @unittest.skipIf(service is None, "fastapi not installed")
-    def test_the_bridge_accepts_it(self):
+    def test_the_bridge_accepts_it_and_passes_it_to_the_far_end(self):
+        """Two assertions now, because the bridge and the far end split apart.
+
+        `device_serial` used to build the virtual device itself, so one source
+        assertion covered the whole path. It is now written against `Link` and
+        nothing else -- so that the same socket can serve a virtual ESP32, the
+        payload loader's virtual host, or Renode -- and the `--clock=stream`
+        argument moved into `_virtual_device_link` with the device it belongs
+        to.
+
+        The temptation on seeing this break was to drop the second assertion,
+        which would have left a test that passes whether or not the parameter
+        reaches anything. The wiring is the thing under test, so the test
+        follows the wiring: the endpoint must still ACCEPT the parameter, and
+        the function it hands off to must still ACT on it.
+        """
         import inspect
 
-        source = inspect.getsource(service.device_serial)
-        self.assertIn("clock", source)
-        self.assertIn("--clock=stream", source)
+        endpoint = inspect.getsource(service.device_serial)
+        self.assertIn("clock", endpoint,
+                      "the endpoint stopped taking a clock parameter")
+        self.assertIn("_virtual_device_link(key, clock)", endpoint,
+                      "the endpoint takes a clock and no longer passes it on, "
+                      "so `&clock=stream` is now silently ignored and the "
+                      "comparison path is back on a wall clock")
+
+        far_end = inspect.getsource(service._virtual_device_link)
+        self.assertIn("--clock=stream", far_end,
+                      "the virtual device is no longer started with the "
+                      "deterministic clock, so the number of timer frames "
+                      "between two of the script's frames is once again a "
+                      "fact about how fast this process happened to run")
 
     def test_the_editors_verification_path_asks_and_its_live_path_does_not(self):
         editor = (ROOT / "src" / "model_based" / "editor.html").read_text()

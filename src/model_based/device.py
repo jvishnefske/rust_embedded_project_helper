@@ -106,6 +106,59 @@ class MemoryLayout:
 
 
 @dataclass(frozen=True, slots=True)
+class PayloadSlot:
+    """Where a wasm payload lives on a part running the host firmware.
+
+    A region of flash the application deliberately does not use, so that a
+    RUNNING board can be given a new model over the same link its telemetry
+    comes out of -- no reset into a ROM loader, no rebuild, no toolchain. The
+    numbers differ per part for reasons that are facts about the silicon and
+    not preferences: how big a sector is, whether the region is visible in the
+    address space, and how much of it an interpreter can actually use.
+
+    `memory_mapped` is the one that changes the host firmware's design rather
+    than a constant in it. On a Cortex-M the flash is in the address space, so
+    an interpreter parses the module straight out of it and the payload may be
+    as large as the slot. On an ESP32-C3 the slot is outside the mapped window
+    and is reached through `esp-storage`, which reads into RAM -- so the
+    payload has to fit in RAM as well as in flash, and `max_payload` is the
+    smaller of the two.
+    """
+
+    #: Byte offset of the slot in the part's flash.
+    offset: int
+    #: Bytes reserved. The payload's header, timer table and wasm all fit here.
+    size: int
+    #: The erase granularity. A loader may only erase whole multiples of this,
+    #: which is why BEGIN takes a size and erases sectors rather than bytes.
+    erase_size: int
+    #: Whether the region is readable through the CPU's address space.
+    memory_mapped: bool
+    #: The largest payload this part can actually run, which is not the same as
+    #: the largest that fits: see the class docstring.
+    max_payload: int
+    doc: str = ""
+
+    @property
+    def sectors(self) -> int:
+        """How many erase units the slot spans."""
+        return (self.size + self.erase_size - 1) // self.erase_size
+
+    def erase_span(self, length: int) -> int:
+        """Bytes a loader must erase to make room for ``length`` bytes.
+
+        Rounded up to a whole sector, because that is the only thing flash can
+        be asked to forget. Erasing only what is needed rather than the whole
+        slot is worth the arithmetic: on a 256 KiB slot it is the difference
+        between a deploy that pauses for a moment and one that pauses long
+        enough for somebody to think it has hung.
+        """
+        return min(self.size,
+                   ((length + self.erase_size - 1) // self.erase_size)
+                   * self.erase_size)
+
+
+@dataclass(frozen=True, slots=True)
 class Chip:
     """What the flasher and the image builder need to know about a part."""
 
@@ -138,6 +191,11 @@ class Chip:
     stm32: Stm32 | None = None
     #: Present when this project generates the part's linker script.
     memory: MemoryLayout | None = None
+    #: Where a wasm payload may be written on a part running the host
+    #: firmware. ``None`` means this loader cannot deploy to this part: no
+    #: region of its flash has been set aside, and guessing at one is how a
+    #: deploy erases something the application was using.
+    payload_slot: PayloadSlot | None = None
 
     def requires_esp(self) -> EspFlash:
         """The ESP flash description, or a refusal that names the reason.
@@ -195,6 +253,16 @@ class Chip:
 #: ESP32 and ESP32-S2 are still absent: both are Xtensa, both would work the
 #: same way, and neither has been built or flashed here. Listing a part nobody
 #: has run is how a catalogue becomes a promise it cannot keep.
+#:
+#: The STM32F407VG is the first entry here that NO PHYSICAL BOARD HAS ANSWERED
+#: FOR. It is listed because it runs under Renode, in CI, on every pull
+#: request -- which is a real substrate and a real check, and is still not
+#: silicon. Its `doc` says so, `mbsys` prints that string, and the distinction
+#: is deliberate rather than an oversight waiting to be tidied away: an
+#: emulator does not model the flash controller's lock bits or its BSY flag,
+#: so a missing-unlock or missing-erase bug passes there and fails on a desk.
+#: The honest reading of this row is "the toolchain, the image and the
+#: behaviour are checked; the programming sequence is not".
 CHIPS: dict[str, Chip] = {
     c.name: c
     for c in (
@@ -204,6 +272,13 @@ CHIPS: dict[str, Chip] = {
                           "esp32c3",
                           drom=(0x3C000000, 0x3C800000),
                           irom=(0x42000000, 0x42800000)),
+             payload_slot=PayloadSlot(
+                 offset=0x3C0000, size=256 * 1024, erase_size=4096,
+                 memory_mapped=False, max_payload=64 * 1024,
+                 doc="the last 256 KiB of a 4 MiB part, past every partition "
+                     "the image builder writes; not in the MMU's window, so "
+                     "esp-storage reads it into RAM and the payload is capped "
+                     "at what fits there"),
              doc="RISC-V, single core; the default here because rustup has its target"),
         Chip("esp32c6", "esp", "riscv32imac-unknown-none-elf",
              flash_bytes=4 * 1024 * 1024, ram_bytes=512 * 1024,
@@ -223,6 +298,32 @@ CHIPS: dict[str, Chip] = {
                           drom=(0x3C000000, 0x3E000000),
                           irom=(0x42000000, 0x44000000)),
              doc="Xtensa dual core; needs the forked toolchain from espup"),
+        Chip("stm32f407vg", "stm32", "thumbv7em-none-eabihf",
+             flash_method="probe-rs", flash_bytes=1024 * 1024,
+             ram_bytes=128 * 1024,
+             stm32=Stm32(hal_feature="stm32f407vg",
+                         probe_target="STM32F407VGTx"),
+             payload_slot=PayloadSlot(
+                 offset=0x0E0000, size=128 * 1024, erase_size=128 * 1024,
+                 memory_mapped=True, max_payload=64 * 1024,
+                 doc="sector 11, the last of the part's twelve and the only "
+                     "128 KiB one, so the slot is exactly one erase unit; it "
+                     "is in the CPU's address space at 0x080E0000, so the "
+                     "interpreter parses the module straight out of flash "
+                     "and never needs a RAM copy of it. The payload is "
+                     "capped well under the slot anyway, because linear "
+                     "memory has to fit in 128 KiB of SRAM alongside the "
+                     "interpreter"),
+             # 128 KiB is the CONTIGUOUS SRAM, which is the number that
+             # constrains a heap. The part also has 64 KiB of CCM, and it is
+             # deliberately not counted here: CCM is not on the AHB bus, the
+             # linker script embassy-stm32 generates does not put the heap
+             # there, and counting it would turn "the image fits" into a
+             # sentence that is arithmetically true and operationally false.
+             doc="Cortex-M4F. RUNS UNDER RENODE ONLY -- no physical board has "
+                 "answered for this entry. The emulator does not model the "
+                 "flash controller's lock bits or its BSY flag, so the "
+                 "programming sequence is the one thing CI cannot check"),
     )
 }
 
@@ -274,8 +375,17 @@ def identify_magic(magic: int) -> tuple[str | None, str]:
     nothing known, which is the one case where "check your wiring" is the
     right advice rather than a guess.
     """
+    # `chip.esp`, not `chip.magic`. The chip-detect register is an ESP ROM
+    # loader idea and nothing else has one, so the property raises for a part
+    # of another family -- by design, since a zero here would quietly mean
+    # "identify never matches anything". This loop used to read it for every
+    # entry in the catalogue, which was correct while every entry was an ESP
+    # part and became a crash the moment one was not: `mbsys` could no longer
+    # identify ANY board, because the STM32 row raised before the ESP rows
+    # were reached. Dispatching on the family is the fix the `requires_esp`
+    # docstring asks for, said here rather than at the call site that noticed.
     for chip in CHIPS.values():
-        if magic in chip.magic:
+        if chip.esp is not None and magic in chip.esp.magic:
             return chip.name, "supported"
     if magic in UNSUPPORTED:
         name, reason = UNSUPPORTED[magic]

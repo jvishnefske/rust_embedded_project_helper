@@ -20,7 +20,7 @@ from pathlib import Path
 
 from model_based import expr
 from model_based.blocks import BlockError
-from model_based.device import architecture
+from model_based.device import architecture, CHIPS
 from model_based.firmware import firmware_sources
 from model_based.project import (
     document_from_dict,
@@ -402,6 +402,258 @@ def cmd_firmware(args) -> int:
     print(f"  mbsys watch  {args.path}              the same, with no board",
           file=sys.stderr)
     return 0
+
+
+def cmd_wasm(args) -> int:
+    """Compiles the document straight to a WebAssembly module. No cargo.
+
+    The counterpart of `mbsys firmware`: same document, same semantics, and
+    the artefact comes out in milliseconds rather than a minute because
+    nothing here shells out to a compiler. That is what makes it usable from a
+    slider in the editor, and it is why this command reports the IMPORTS as
+    well as the size -- a module that imports nothing is byte-identical to the
+    model's own interpreter and to the Rust build, and one that imports `sinf`
+    is bit-identical to the interpreter and within a couple of ulps of the
+    build. Which of those a model is in is a fact about the model, so the tool
+    that emits it is the right place to say so.
+    """
+    from model_based.wasm_emit import WasmEmitError, emit_module, imported_functions
+
+    document = _load(args.path)
+    if document.device is None:
+        print("error: the document has no `device` section", file=sys.stderr)
+        return 1
+    try:
+        module = emit_module(document)
+    except WasmEmitError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_bytes(module)
+        print(args.out)
+    print(f"{len(module):,} bytes", file=sys.stderr)
+    timers = document.device.timers
+    print("  timers      "
+          + (", ".join(f"{t.event} ({t.hz:g} Hz)" for t in timers) or "none"),
+          file=sys.stderr)
+    imports = imported_functions(document)
+    print("  imports     " + (", ".join(f"env.{n}" for n in imports) or "none"),
+          file=sys.stderr)
+    print("  precision   " + (
+        "bit-identical to the model's interpreter; within a few ulps of a "
+        "libm build" if imports else
+        "byte-identical to the model's interpreter and to the Rust build"),
+        file=sys.stderr)
+    return 0
+
+
+def cmd_host_firmware(args) -> int:
+    """Builds the model-independent host firmware for a part, and measures it.
+
+    Model-independent is the whole claim, and it is why this command takes a
+    CHIP and not a document. One build serves every model that part will ever
+    run; a second model is a payload, not a rebuild. The digests printed are
+    what makes that checkable -- two people on two machines should get the
+    same `sources` digest for the same chip, and a HELLO from a deployed part
+    reports the firmware it is running.
+
+    The sizes are printed because they are the question nobody can answer from
+    the source: whether the image fits under the slot it reserves, on the real
+    part rather than on an emulator that is generous about memory.
+    """
+    from model_based.wasm_host import HOST_CHIPS, HostError, build_host
+
+    if args.chip not in HOST_CHIPS:
+        print(f"error: no host firmware for {args.chip!r}; "
+              f"there is one for {', '.join(HOST_CHIPS)}", file=sys.stderr)
+        return 1
+    try:
+        built = build_host(args.chip, interface=args.interface) if args.interface \
+            else build_host(args.chip)
+    except HostError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    chip = CHIPS[args.chip]
+    slot = built.slot
+    print(built.elf)
+    print(f"  target      {built.target}", file=sys.stderr)
+    print(f"  flash       {built.flash:,} bytes"
+          f" of {chip.flash_bytes:,}", file=sys.stderr)
+    print(f"  ram         {built.ram:,} bytes"
+          f" of {chip.ram_bytes:,} (heap {built.heap:,})", file=sys.stderr)
+    print(f"  slot        0x{slot.offset:06x}, {slot.size:,} bytes, "
+          f"payload up to {slot.max_payload:,}", file=sys.stderr)
+    print(f"  sources     {built.sources_sha256[:16]}", file=sys.stderr)
+    print(f"  elf         {built.elf_sha256[:16]}", file=sys.stderr)
+    room = slot.offset - built.flash
+    if room < 0:
+        print(f"  OVERLAP     the image is {-room:,} bytes into its own "
+              "payload slot", file=sys.stderr)
+        return 1
+    print(f"  room        {room:,} bytes between the image and the slot",
+          file=sys.stderr)
+    return 0
+
+
+def cmd_host_flash(args) -> int:
+    """Writes the host firmware to a part, once, over the ESP ROM loader.
+
+    The one command in this path that still needs the old route, and only for
+    ESP parts: the host firmware is an ordinary image and has to arrive the
+    ordinary way. After this, models arrive as payloads over `mbsys deploy`
+    and nothing resets the part again.
+    """
+    from model_based.esp_image import build_image
+    from model_based.esp_rom import Flasher, SerialLink
+    from model_based.wasm_host import HOST_CHIPS, HostError, build_host
+
+    if args.chip not in HOST_CHIPS:
+        print(f"error: no host firmware for {args.chip!r}; "
+              f"there is one for {', '.join(HOST_CHIPS)}", file=sys.stderr)
+        return 1
+    chip = CHIPS[args.chip]
+    if chip.family != "esp":
+        print(f"error: {args.chip} is a {chip.family} part; this project does "
+              f"not write its flash. Use its own route -- "
+              f"`probe-rs download --chip {chip.requires_stm32().probe_target}` "
+              "-- on the ELF that `mbsys host-firmware` prints.", file=sys.stderr)
+        return 1
+    try:
+        built = build_host(args.chip)
+    except HostError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    image = build_image(built.elf.read_bytes(), chip)
+    link = SerialLink(args.port, chip=chip)
+    flasher = Flasher(link)
+    try:
+        link.reset(into_bootloader=True)
+        flasher.sync()
+        flasher.attach_spi()
+        flasher.write_image(image.data, chip.flash_offset)
+        digest = flasher.flash_md5(chip.flash_offset, len(image.data))
+    finally:
+        link.close()
+    import hashlib
+    expected = hashlib.md5(image.data).hexdigest()
+    print(f"wrote {len(image.data):,} bytes at 0x{chip.flash_offset:x}")
+    print(f"  device md5  {digest}", file=sys.stderr)
+    print(f"  image md5   {expected}", file=sys.stderr)
+    if digest != expected:
+        print("  MISMATCH    the part does not hold what was sent",
+              file=sys.stderr)
+        return 1
+    print(file=sys.stderr)
+    print(f"  mbsys deploy DOC.json --port {args.port}   send it a model",
+          file=sys.stderr)
+    return 0
+
+
+def cmd_deploy(args) -> int:
+    """A model into a RUNNING part, as a payload, and then the comparison.
+
+    The ledger is `verify.Report`'s, and deliberately: this is the same claim
+    `mbsys verify` makes -- the thing on the part is the thing in the document,
+    and here is the evidence -- reached a different way. The stage that carries
+    it is `verify-payload`, where the part hashes its own flash.
+    """
+    import hashlib
+
+    from model_based.payload import pack_payload
+    from model_based.payload_loader import LoaderLink, PayloadLoader
+    from model_based.verify import (
+        Report, Stage, compare_observed, default_script, document_digest,
+        exchange,
+    )
+    from model_based.wasm_emit import emit_module
+
+    document = _load(args.path)
+    if document.device is None:
+        print("error: the document has no `device` section", file=sys.stderr)
+        return 1
+    binding = document.device
+    report = Report()
+
+    def stage(name, title, ok, detail, **evidence):
+        report.add(Stage(name, title, ok, detail, evidence, 0.0))
+        return ok
+
+    stage("model", "The model validates", True, document.name,
+          document_sha256=document_digest(document))
+    module = emit_module(document, binding)
+    stage("wasm", "Module emitted", True, f"{len(module):,} bytes, no compiler")
+    blob = pack_payload(document, binding, module)
+    stage("payload", "Payload built", True, f"{len(blob):,} bytes")
+
+    if args.virtual:
+        from model_based.payload_loader import VirtualHost, VirtualHostLink
+        base = VirtualHostLink(VirtualHost(chip=args.chip))
+        where = f"a virtual host for {args.chip}"
+    elif args.port:
+        from model_based.esp_rom import SerialLink
+        base = SerialLink(args.port, chip=CHIPS[args.chip])
+        where = args.port
+    else:
+        print("error: give --port DEV, or --virtual for a host in this process",
+              file=sys.stderr)
+        return 1
+
+    link = LoaderLink(base)
+    loader = PayloadLoader(link)
+    try:
+        stage("connect", "Port open", True, where)
+        started = time.monotonic()
+        hello = loader.wait_until_ready()
+        stage("hello", "Loader answered", True,
+              f"{hello.chip}, protocol {hello.protocol}, slot "
+              f"{hello.payload_status}",
+              firmware_sha256=hello.firmware_sha256,
+              seconds=round(time.monotonic() - started, 2))
+        attested = loader.deploy(blob, clock="stream")
+        stage("write", "Payload written", True, f"{len(blob):,} bytes")
+        mine = hashlib.sha256(module).hexdigest()
+        ok = attested.payload_sha256 == mine
+        stage("verify-payload", "Device digest matches the payload", ok,
+              "the part hashed its own flash and it is this module" if ok
+              else f"the part holds {attested.payload_sha256}, this is {mine}",
+              device_sha256=attested.payload_sha256, module_sha256=mine)
+        if not ok:
+            return _print_deploy(report)
+        # The timer count is re-read from the part, not taken from the HELLO
+        # above: that one was sent BEFORE the deploy and reports the stored
+        # payload, so on an empty slot it says zero and the ledger would
+        # cheerfully print "0 timer(s)" next to a model that has two.
+        running = loader.hello()
+        agreed_timers = running.timer_count == len(binding.timers)
+        stage("boot", "Payload running", agreed_timers,
+              f"instantiated, {running.timer_count} timer(s)" if agreed_timers
+              else f"the part reports {running.timer_count} timer(s) and this "
+                   f"binding declares {len(binding.timers)}",
+              timers=running.timer_count)
+        if not agreed_timers:
+            return _print_deploy(report)
+        steps = default_script(document, binding)
+        said = exchange(link, steps)
+        agreed, rows = compare_observed(document, binding, steps, said)
+        stage("behaviour", "Telemetry agrees with the model", agreed,
+              f"{sum(1 for r in rows if r['match'])}/{len(rows)} frames match",
+              rows=rows)
+    finally:
+        base.close()
+    return _print_deploy(report)
+
+
+def _print_deploy(report) -> int:
+    for item in report.stages:
+        print(f"{'ok  ' if item.ok else 'FAIL'} {item.name:<15} {item.title}")
+        for line in item.detail.splitlines():
+            print(f"                     {line}")
+    print()
+    print("DEPLOYED" if report.ok else "NOT DEPLOYED")
+    return 0 if report.ok else 1
 
 
 def cmd_verify(args) -> int:
@@ -1134,6 +1386,36 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_firmware)
 
     p = sub.add_parser(
+        "wasm", help="emit a WebAssembly module from the document, without cargo")
+    p.add_argument("path", type=Path)
+    p.add_argument("-o", "--out", type=Path,
+                   help="write the module here (default: report only)")
+    p.set_defaults(func=cmd_wasm)
+
+    p = sub.add_parser(
+        "host-firmware",
+        help="build the model-independent host firmware for a part")
+    p.add_argument("--chip", required=True, help="which part")
+    p.add_argument("--interface", help="override the byte-stream interface")
+    p.set_defaults(func=cmd_host_firmware)
+
+    p = sub.add_parser(
+        "host-flash", help="write the host firmware to a part, once")
+    p.add_argument("--chip", required=True, help="which part")
+    p.add_argument("--port", required=True, metavar="DEV", help="a serial port")
+    p.set_defaults(func=cmd_host_flash)
+
+    p = sub.add_parser(
+        "deploy", help="send a model to a running part as a wasm payload")
+    p.add_argument("path", type=Path)
+    p.add_argument("--port", metavar="DEV", help="a real serial port")
+    p.add_argument("--virtual", action="store_true",
+                   help="a host in this process instead of a board")
+    p.add_argument("--chip", default="esp32c3",
+                   help="which part, for --virtual and for the serial reset")
+    p.set_defaults(func=cmd_deploy)
+
+    p = sub.add_parser(
         "verify", help="build, flash and interrogate a virtual device end to end"
     )
     p.add_argument("path", type=Path)
@@ -1159,8 +1441,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("path", type=Path)
     p.add_argument("--substrate", action="append",
-                   help="restrict to these (repeatable): oracle host virtual "
-                        "browser mesh mcu")
+                   help="restrict to these (repeatable): oracle host wasm "
+                        "wasm-direct virtual browser mesh mcu")
     p.add_argument("--port", help="serial port of a real part, for the mcu row")
     p.add_argument("--namespace", default="mbse", help="for the mesh row")
     p.add_argument("--url", help="an already-running editor, for the browser row")

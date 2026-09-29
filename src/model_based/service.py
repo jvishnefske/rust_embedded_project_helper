@@ -14,15 +14,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -546,6 +549,124 @@ def example_document() -> dict[str, Any]:
 
 
 # ==========================================================================
+# Pyodide: this package, on the page's own `sys.path`.
+#
+# The page can already ask the server to build things. What it cannot do is
+# build them when the server is not there -- and "open the editor, deploy to
+# the part in front of you" should not require a Python process on the other
+# side of a network. So the deployment path is written once, in Python, and
+# runs either here or in the tab, depending on who is available.
+# ==========================================================================
+
+#: The Pyodide release the page loads, pinned rather than floating.
+#:
+#: `.../pyodide/v0.26.4/full/` and not `.../pyodide/latest/full/`. A floating
+#: version is an untested runtime arriving in somebody's browser without a
+#: commit: the day it moves, the page's Python changes underneath a deployment
+#: nobody touched, and the resulting bug report is about a model. Moving it is
+#: a diff, reviewed like any other.
+#:
+#: 0.26.4 is the last of the 0.26 line and ships CPython 3.12, which satisfies
+#: this project's `requires-python = ">=3.11"`.
+PYODIDE_VERSION = "0.26.4"
+
+#: The default `indexURL`: the directory `loadPyodide` fetches its own wasm and
+#: stdlib from. A trailing slash, because that is what `indexURL` wants.
+PYODIDE_URL = f"https://cdn.jsdelivr.net/pyodide/v{PYODIDE_VERSION}/full/"
+
+#: Every member of the archive carries this timestamp instead of its mtime.
+#:
+#: The zip has to be byte-identical across restarts or the ETag is noise: a
+#: checkout has whatever mtimes `git` happened to write, a container rebuild
+#: has different ones, and a browser that had the archive cached would fetch
+#: 300 KB again for a package that did not change. 1980-01-01 is the zero of
+#: the DOS timestamp the format stores, so it is the one date that cannot be
+#: mistaken for information.
+ARCHIVE_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
+
+
+def pyodide_archive() -> bytes:
+    """This package's `.py` files as a zip, deterministically.
+
+    A ZIP AND NOT A WHEEL. There is no build backend in the tab: installing a
+    wheel means `micropip`, which means a package index, a resolver and a
+    network round trip per dependency, to install a package that has no
+    dependencies. `pyodide.unpackArchive` takes these bytes and puts the
+    directory straight on `sys.path`, which is the whole of what is needed.
+    The archive is around 200 KB, which is smaller than the editor page that
+    asks for it.
+
+    WHAT IS DELIBERATELY LEFT OUT. Anything that is not a `.py` file in this
+    package: `editor.html` (the page asking for the archive already is it), the
+    example documents (the page has the document it is editing), the tests, and
+    everything outside the package directory. Nothing here needs a compiler --
+    that is the property that makes a zip enough, and it is worth keeping: a
+    single C extension in this package would turn this endpoint into a build
+    system.
+
+    Rebuilt per request rather than cached, because the cost is a few
+    milliseconds of deflate against a source tree an editor reloads once per
+    page, and because a cache would mean a developer's edit needs a restart
+    rather than a refresh to reach the tab.
+    """
+    package = Path(__file__).parent
+    buffer = io.BytesIO()
+    # Sorted, so the member order is a fact about the package and not about
+    # the order the filesystem happened to walk it.
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for source in sorted(package.rglob("*.py")):
+            if "__pycache__" in source.parts:
+                continue
+            arcname = f"{package.name}/{source.relative_to(package).as_posix()}"
+            info = zipfile.ZipInfo(arcname, date_time=ARCHIVE_TIMESTAMP)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            # 0644, spelled the way the zip format spells it. Taken from the
+            # constant rather than from the file, for the same reason the
+            # timestamp is.
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, source.read_bytes())
+    return buffer.getvalue()
+
+
+def _weak(etag: str) -> str:
+    """An ETag with any `W/` prefix taken off, for comparison."""
+    return etag[2:] if etag.startswith("W/") else etag
+
+
+@app.get("/pyodide/model_based.zip", include_in_schema=False)
+def pyodide_package(if_none_match: str | None = Header(None)) -> Response:
+    """The archive, with an ETag strong enough to be worth revalidating.
+
+    Strong rather than weak: these bytes are a digest of themselves, so two
+    responses with the same ETag really are byte-identical and a client may
+    treat them as interchangeable for anything, including a subresource
+    integrity check.
+
+    `If-None-Match` gets a 304 with no body. The editor asks for this on every
+    load, and 300 KB per reload of a package that changes on deploys is the
+    difference between a tool that feels local and one that does not.
+    """
+    blob = pyodide_archive()
+    etag = f'"{hashlib.sha256(blob).hexdigest()}"'
+    if if_none_match is not None:
+        offered = {_weak(value.strip()) for value in if_none_match.split(",")}
+        if etag in offered or "*" in offered:
+            return Response(status_code=304, headers={"ETag": etag})
+    return Response(
+        content=blob,
+        media_type="application/zip",
+        headers={
+            "ETag": etag,
+            # Revalidate every time: the archive is the code, and a cached
+            # copy of yesterday's code running against today's server is the
+            # one bug this endpoint could introduce that nobody would guess.
+            "Cache-Control": "no-cache",
+            "Content-Disposition": 'attachment; filename="model_based.zip"',
+        },
+    )
+
+
+# ==========================================================================
 # The device: plan, bridge, observe.
 #
 # The split between these three is the design. Everything that needs a
@@ -558,7 +679,7 @@ def example_document() -> dict[str, Any]:
 # ==========================================================================
 
 from model_based.device import CHIPS, device_from_dict  # noqa: E402
-from model_based.esp_rom import Application, VirtualDevice  # noqa: E402
+from model_based.esp_rom import Application, Link, VirtualDevice, VirtualLink  # noqa: E402
 from model_based.esp32 import chip_summary  # noqa: E402
 from model_based.codegen_wasm import ABI as WASM_ABI, WASM_TARGET  # noqa: E402
 from model_based.verify import (  # noqa: E402
@@ -817,40 +938,139 @@ def device_verify(body: dict[str, Any]) -> dict[str, Any]:
     return verify_document(document, binding, build=body.get("build", True)).as_dict()
 
 
-@app.websocket("/device/serial")
-async def device_serial(websocket: WebSocket, key: str = "",
-                        clock: str = "") -> None:
-    """A virtual ESP32 on the other end of a socket.
+#: What `?target=` may name, and the only things it may name.
+#:
+#: Three ends for one socket. `virtual-device` is the ESP ROM loader in Python,
+#: which is what the browser's flasher was written against. `virtual-host` is
+#: the payload loader answered in this process. `renode` is the payload loader
+#: answered by the real host firmware, executing real instructions in an
+#: emulator. The bridge below is the same code for all three, because the only
+#: thing that differs is which `Link` is on the far end.
+SERIAL_TARGETS = ("virtual-device", "virtual-host", "renode")
 
-    This exists so the FLASHER can be tested. The browser's SLIP framing,
-    command packets and digest check are the code that will one day be pointed
-    at somebody's board; running them against a Python implementation of the
-    same documented protocol is how they get exercised before that day.
 
-    Binary messages are serial bytes in both directions. Text messages are the
-    control lines -- what DTR and RTS do to a real part, named by their effect.
+class _NoLink(Exception):
+    """Why this deployment cannot put the requested thing on the socket.
+
+    Carried as an exception rather than returned as a `None` so that the
+    refusal reason travels with the refusal: the one failure this endpoint
+    must never have is accepting a socket and then saying nothing, and a
+    reason that gets dropped on the way out is how that happens.
     """
-    await websocket.accept()
+
+
+def _virtual_device_link(key: str, clock: str) -> Link:
+    """Today's behaviour, unchanged: a virtual ESP32 running the host build."""
     entry = _BRIDGES.get(key)
     if entry is None:
-        await websocket.close(code=1008, reason="unknown bridge key; plan first")
-        return
-
+        raise _NoLink("unknown bridge key; plan first")
     simulator = Path(entry["simulator"])
     # `clock=stream` makes the simulator's timers fire on the input stream
     # rather than on the wall clock, which is what the verification flow needs
     # and what the live view must NOT have: a node that only speaks when
     # spoken to is precisely not the thing being watched.
     args = ("--clock=stream",) if clock == "stream" else ()
-    device = VirtualDevice(
+    return VirtualLink(VirtualDevice(
         chip=entry["chip"],
         application=Application(simulator, args) if simulator.exists() else None,
-    )
+    ))
+
+
+def _virtual_host_link() -> Link:
+    """The payload loader, answered by Python running the payload itself."""
+    try:
+        from model_based.payload_loader import VirtualHost, VirtualHostLink
+    except ImportError:
+        raise _NoLink("this build has no model_based.payload_loader") from None
+    try:
+        host = VirtualHostLink(VirtualHost())
+    except ImportError:
+        # `wasmtime` is imported where the payload is actually run, so its
+        # absence can arrive here rather than at the import above.
+        raise _NoLink("virtual-host needs wasmtime (pip install wasmtime)") from None
+    except (AttributeError, TypeError, OSError) as exc:
+        raise _NoLink(f"the virtual host would not start: {exc}"[:110]) from None
+    return _as_link(host, "the virtual host")
+
+
+def _renode_link(key: str, chip: str) -> tuple[Link, Any]:
+    """A Renode instance of its own, and the session to shut down after it.
+
+    Per connection rather than shared: two tabs pointed at one emulator would
+    interleave their loader conversations into one stream, and the resulting
+    digest mismatch would be blamed on the payload.
+    """
+    try:
+        from model_based import renode as renode_module
+    except ImportError:
+        raise _NoLink("this build has no model_based.renode") from None
+    if renode_module.renode_binary() is None:
+        raise _NoLink("renode is not on PATH (install it from renode.io)")
+
+    # Where the part's name comes from was left open, so: `?chip=` first,
+    # because a page that wants Renode may have nothing planned -- the whole
+    # point of the emulator is reaching a part nobody has -- and the planned
+    # bridge second, so a caller that just planned a build does not have to
+    # repeat what it already told the server.
+    wanted = chip or (_BRIDGES.get(key) or {}).get("chip") or ""
+    if not wanted:
+        raise _NoLink("renode needs a part: pass ?chip=... or plan first")
+
+    try:
+        from model_based.wasm_host import build_host
+    except ImportError:
+        raise _NoLink(f"the host firmware was not built for {wanted}") from None
+    try:
+        build = build_host(wanted)
+        elf = getattr(build, "elf", None)
+    except (AttributeError, TypeError, ValueError, OSError) as exc:
+        raise _NoLink(f"the host firmware was not built: {exc}"[:110]) from None
+    if elf is None or not Path(elf).exists():
+        raise _NoLink(f"the host firmware was not built for {wanted}")
+
+    try:
+        session = renode_module.Renode.start(elf)
+        link = session.link()
+    except (AttributeError, TypeError, OSError) as exc:
+        raise _NoLink(f"renode would not start: {exc}"[:110]) from None
+    return _as_link(link, "renode"), session
+
+
+def _as_link(candidate: Any, what: str) -> Link:
+    """Whatever the collaborator handed back, as something the bridge can use.
+
+    `payload_loader` and `renode` are landing alongside this, and whether the
+    thing they return IS a `Link` or HAS one is their call to make. Both
+    spellings are accepted, and anything that is neither is refused here --
+    where the reason can still be spoken into the socket -- rather than
+    failing on the first `write` with the socket already open and silent.
+    """
+    if hasattr(candidate, "write") and hasattr(candidate, "read_available"):
+        return candidate
+    maker = getattr(candidate, "link", None)
+    if callable(maker):
+        made = maker()
+        if hasattr(made, "write") and hasattr(made, "read_available"):
+            return made
+    raise _NoLink(f"{what} did not provide a serial link")
+
+
+async def _bridge(websocket: WebSocket, link: Link) -> None:
+    """Move bytes between a socket and a `Link`, and know nothing else.
+
+    Written against `Link` and nothing more, which is the point of the
+    refactor: there is one copy of the pump, the receive loop and the control
+    channel, and adding an end to the socket adds a `Link` rather than a third
+    near-copy of this loop to keep in step with the other two.
+
+    Binary messages are serial bytes in both directions. Text messages are the
+    control lines -- what DTR and RTS do to a real part, named by their effect.
+    """
 
     async def pump() -> None:
-        """Anything the running application says, unprompted."""
+        """Anything the far end says, unprompted."""
         while True:
-            data = device.poll()
+            data = link.read_available()
             if data:
                 await websocket.send_bytes(data)
             await asyncio.sleep(0.005)
@@ -863,7 +1083,12 @@ async def device_serial(websocket: WebSocket, key: str = "",
                 break
             payload = message.get("bytes")
             if payload is not None:
-                reply = device.feed(payload)
+                link.write(payload)
+                # Drained here as well as in the pump so an answer to a
+                # command goes out with the command rather than up to a poll
+                # interval later: a flasher measuring its own round trips
+                # should be measuring the protocol, not this loop's sleep.
+                reply = link.read_available()
                 if reply:
                     await websocket.send_bytes(reply)
                 continue
@@ -871,14 +1096,78 @@ async def device_serial(websocket: WebSocket, key: str = "",
             if text:
                 control = json.loads(text)
                 if control.get("signal") == "reset":
-                    device.reset(into_bootloader=bool(control.get("bootloader", True)))
+                    try:
+                        link.reset(into_bootloader=bool(control.get("bootloader", True)))
+                    except NotImplementedError:
+                        # A far end with no reset line says so, rather than
+                        # letting the caller believe a part was rebooted.
+                        await websocket.send_text(json.dumps(
+                            {"reset": False,
+                             "reason": "this link has no reset line"}))
+                        continue
                     await websocket.send_text(json.dumps({"reset": True}))
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
         pumping.cancel()
-        if device.application is not None:
-            device.application.stop()
+
+
+@app.websocket("/device/serial")
+async def device_serial(websocket: WebSocket, key: str = "", clock: str = "",
+                        target: str = "", chip: str = "") -> None:
+    """Something that speaks a serial protocol, on the other end of a socket.
+
+    This exists so the code in the BROWSER can be tested. The flasher's SLIP
+    framing, command packets and digest check -- and now the payload loader's
+    deploy and digest -- are code that will one day be pointed at somebody's
+    board; running them against an implementation of the same documented
+    protocol in this process is how they get exercised before that day.
+
+    `target` picks which end that is, and defaults to the ESP ROM loader so
+    every caller written before this parameter existed keeps working:
+
+    - `virtual-device`  a virtual ESP32 running the generated host build.
+    - `virtual-host`    the payload loader, answered by Python.
+    - `renode`          the payload loader, answered by the host firmware
+                        executing real instructions under an emulator.
+
+    An unavailable target is REFUSED WITH A REASON before the bridge starts.
+    That is the expensive failure this endpoint can have: a socket that
+    connects, reports itself open to the page, and then never says anything
+    looks exactly like a model that produces no telemetry, and the hours go
+    into the model. A close code and a sentence cost nothing and name the
+    thing to install.
+    """
+    await websocket.accept()
+    wanted = target or "virtual-device"
+    if wanted not in SERIAL_TARGETS:
+        await websocket.close(
+            code=1008,
+            reason=f"unknown target {target!r}; use {', '.join(SERIAL_TARGETS)}")
+        return
+
+    session: Any = None
+    try:
+        if wanted == "virtual-device":
+            link = _virtual_device_link(key, clock)
+        elif wanted == "virtual-host":
+            link = _virtual_host_link()
+        else:
+            link, session = _renode_link(key, chip)
+    except _NoLink as exc:
+        await websocket.close(code=1008, reason=str(exc))
+        return
+
+    try:
+        await _bridge(websocket, link)
+    finally:
+        link.close()
+        # Renode is a process of its own, started for this connection. Nothing
+        # else will notice that the socket went away.
+        if session is not None:
+            stop = getattr(session, "stop", None) or getattr(session, "close", None)
+            if callable(stop):
+                stop()
 
 
 #: The tools a `missing` line may tell somebody to install, and the only ones.
@@ -889,7 +1178,54 @@ async def device_serial(websocket: WebSocket, key: str = "",
 #: names nothing to run -- and passes for a reason naming a tool this project
 #: has never heard of. What an operator needs from that field is the name of a
 #: thing they can go and install; this is the list of names that qualify.
-INSTALLABLE = ("rustup", "espup", "cargo", "probe-rs")
+INSTALLABLE = ("rustup", "espup", "cargo", "probe-rs", "wasmtime", "renode")
+
+
+def _hosts(probe: Any) -> dict[str, Any]:
+    """Which of the two payload hosts this deployment can actually run.
+
+    Same discipline as `chips`: a `missing` line names a thing somebody can go
+    and install, because "virtual-host: unavailable" is a fact nobody can act
+    on. The modules are imported here rather than at the top of the file
+    because they are optional -- a deployment that only serves the editor has
+    no reason to carry a wasm runtime -- and because an absent one should read
+    as an unavailable host rather than as a service that will not start.
+    """
+    host_missing: list[str] = []
+    try:
+        import wasmtime  # noqa: F401
+    except ImportError:
+        host_missing.append("wasmtime is not installed (pip install wasmtime)")
+    else:
+        try:
+            # The name the bridge reaches for, not merely the module: a build
+            # that half-landed the loader would otherwise report a host this
+            # deployment cannot actually put on a socket, and `/capabilities`
+            # exists precisely so that answer is trustworthy.
+            from model_based.payload_loader import VirtualHost  # noqa: F401
+        except ImportError:
+            host_missing.append("model_based.payload_loader has no VirtualHost in "
+                                "this build, so wasmtime has nothing to host")
+
+    renode_missing: list[str] = []
+    version: str | None = None
+    try:
+        from model_based import renode as renode_module
+    except ImportError:
+        renode_missing.append("model_based.renode is missing from this build, so "
+                              "a renode binary here could not be driven")
+    else:
+        binary = renode_module.renode_binary()
+        if binary is None:
+            renode_missing.append("renode is not on PATH (install it from renode.io)")
+        else:
+            version = probe(binary, "--version")
+
+    return {
+        "virtual-host": {"available": not host_missing, "missing": host_missing},
+        "renode": {"available": not renode_missing, "missing": renode_missing,
+                   "version": version},
+    }
 
 
 @app.get("/capabilities")
@@ -902,6 +1238,13 @@ def capabilities() -> dict[str, Any]:
     wall of cargo output after pressing a button is the worst version of the
     news; an operator should be able to curl it, and the editor should be able
     to say so before the button is pressed.
+
+    `pyodide` says where the page's own Python comes from. The version is
+    pinned in `PYODIDE_VERSION`, and `MBSE_PYODIDE_URL` overrides the URL it
+    is fetched from: that is the escape hatch for an air-gapped deployment, or
+    one whose browsers cannot reach a CDN, and it should point at a copy of
+    the SAME release served from wherever they can reach. `hosts` says which
+    ends `/device/serial` can put on a socket here, and why not, when not.
     """
     import subprocess as _sp
 
@@ -965,6 +1308,22 @@ def capabilities() -> dict[str, Any]:
             "buildable": not wasm_missing,
             "missing": wasm_missing,
         },
+        # Where the page's own Python comes from, and where it puts this
+        # package. `MBSE_PYODIDE_URL` is the escape hatch for a deployment
+        # that cannot reach a CDN -- an air-gapped network, or a browser
+        # behind a policy that blocks jsdelivr -- and points at a copy of the
+        # same release served from anywhere else. The archive is always local,
+        # because it is this package and no CDN has it.
+        "pyodide": {
+            "version": PYODIDE_VERSION,
+            "url": os.environ.get("MBSE_PYODIDE_URL") or PYODIDE_URL,
+            "archive": "/pyodide/model_based.zip",
+        },
+        # Which ends `/device/serial?target=` can actually put on a socket
+        # here. Said before the connection for the same reason the rest is
+        # said before the button: a bridge that accepts and then goes silent
+        # is the most expensive way to learn that a runtime is missing.
+        "hosts": _hosts(probe),
         # Web Serial is gated on a secure context, which the SERVER decides by
         # how it is exposed. Said here so an operator sees it next to the rest.
         "note": (

@@ -261,6 +261,82 @@ Corollaries worth keeping:
 
 ---
 
+## The wasm payload path, and the four things it does not prove
+
+A model can now reach a part two ways. The original one is that **the model IS
+the firmware image**: a cargo build, a reset into the ROM loader, a whole image
+written, about a minute per change. The second is that a **model-independent
+host firmware** runs a **wasm payload** written into a flash slot on a running
+board, over the same link the telemetry comes out of — no reset, no rebuild,
+and in the browser no cargo anywhere.
+
+The second is not a replacement. It trades native code for an interpreter, and
+adds a loader and a container to the surface somebody has to trust. What makes
+it worth having is that the payload is produced by a **Python emitter that
+also runs under Pyodide**, so the browser and the server run one implementation
+of the model's semantics rather than two — and byte-identity against
+`sim --clock=stream` is the test that keeps it one.
+
+The limits below are stated here because each is the kind of thing a green tick
+hides, and each was found rather than anticipated.
+
+**Renode does not model flash programming.** Its `MappedMemory` accepts a write
+whatever the flash controller's lock bits say and never asserts `BSY`. So a
+missing unlock, a missing erase, or a write racing the busy flag all pass in
+CI and fail on a desk. Two things push back: the Rust unit tests run the loader
+against a slot that **refuses writes to unerased bytes**, which catches the
+missing erase; and `HARDWARE.md` step 9c asks a person to do the three things
+an emulator cannot answer. Neither closes it. A green `renode` job means the
+protocol, the container and the behaviour are right; it says nothing about the
+programming sequence.
+
+**Imported transcendentals are bit-identical to the oracle, not to the Rust
+build.** Arithmetic-only models compile to native wasm ops and are byte-
+identical to everything. A model using `sin`, `pow` or `atan2` imports it from
+`env` by its libm name, and the three hosts bind three implementations: the
+board `libm::sinf`, the page `Math.fround(Math.sin(x))`, wasmtime
+`expr.single(math.sin(x))`. The first two agree with the oracle exactly and
+with each other to within 2 ulps. `wasm_emit.imported_functions()` says which
+class a given model is in, so this is a question with an answer rather than a
+caveat.
+
+**The ESP slot's safety depends on the partition table already on the part.**
+espflash's default table gives `factory` the rest of the flash, which includes
+the slot. The host therefore reads the partition table at boot and refuses
+`BEGIN` with `E_SLOT_UNSAFE` when anything overlaps — it does not assume the
+slot is free, because the cost of being wrong is overwriting the application
+that is running.
+
+**A refused deploy keeps the old model running only where the slot is not
+memory-mapped.** This was planned as an unconditional property and is not one.
+On the ESP32-C3 the slot sits outside the MMU's window, so the interpreter
+holds a RAM copy of the module and a payload that fails its CRC leaves the
+running one untouched. On the STM32F407 the slot IS in the address space and
+the interpreter parses the module in place, so `BEGIN` must erase the sector
+the running code is executing out of — there is one slot and no staging area,
+and "keep the old one" is not a choice the host has. `wasm_host`'s `BEGIN`
+says so in one line, `keep = !slot.memory_mapped()`.
+
+What holds on both, and is the property that actually matters, is that a
+payload which failed its CRC is **never run**. The magic word is written last,
+after the host has checked what landed, so a slot that failed mid-deploy reads
+as `empty` — a true statement — rather than as `valid` over bytes nobody
+verified. A memory-mapped part therefore goes quiet after a bad deploy and can
+be given a good one immediately; it does not brick and it does not lie. Buying
+the stronger property back would cost a second slot, which on the F407 means
+another 128 KiB sector and a bank-switching scheme, and nothing has needed it
+yet.
+
+**`stm32f407vg` entered the catalogue having run in an emulator only.** Its
+`doc` string says so, `mbsys` prints that string, and a test asserts that every
+STM32 in the catalogue names the substrate that answered for it. The rule that
+kept the catalogue honest was "a part is listed once something has been built
+and run for it"; the rule now is the same one with the substrate named, because
+"ran under Renode" and "ran on a board" are different claims and collapsing
+them is how a catalogue becomes a promise it cannot keep.
+
+---
+
 ## Rules for working on the editor
 
 **A UI test clicks.** Calling the handler through `page.evaluate` is not

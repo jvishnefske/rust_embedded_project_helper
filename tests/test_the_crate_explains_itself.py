@@ -22,7 +22,14 @@ import json
 import unittest
 from pathlib import Path
 
-from model_based.esp32 import CHIPS, firmware_sources
+from model_based.esp32 import CHIPS
+# The DISPATCHER, not `esp32.firmware_sources`. This file loops over the whole
+# catalogue, and importing one family's generator directly made every part in
+# it an ESP part by assumption -- which was invisible while every part was one,
+# and became `stm32f407vg is a stm32 part: it has no ESP flash description`
+# the moment one was not. `firmware.py` exists to ask "which family is this"
+# in a single place; a test that bypasses it is testing a path no caller uses.
+from model_based.firmware import firmware_sources
 from model_based.project import document_from_dict
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -212,12 +219,27 @@ class TestEveryGeneratedFileSaysWhatItIs(unittest.TestCase):
 
 
 class TestEveryChipGetsAReadmeThatFits(unittest.TestCase):
+    @staticmethod
+    def _for_chip(raw, name, chip):
+        """The worked example retargeted at ``chip``, interface included.
+
+        Setting only `chip` was enough while every part was an ESP32: the
+        example asks for `usb-serial-jtag`, and every ESP part offers it. An
+        STM32 does not -- `INTERFACES_BY_FAMILY` says so, and the binding is
+        refused with "would otherwise produce a firmware that runs and says
+        nothing into the port you are watching", which is the refusal doing
+        exactly its job. The test wants a README, not an argument about
+        interfaces, so it asks for the one the part actually has.
+        """
+        raw["device"]["chip"] = name
+        raw["device"]["interface"] = chip.default_interface
+        return document_from_dict(raw)
+
     def test_each_chip_names_its_own_toolchain_route(self):
         raw = json.loads(NODE.read_text())
         for name, chip in sorted(CHIPS.items()):
             with self.subTest(name):
-                raw["device"]["chip"] = name
-                document = document_from_dict(raw)
+                document = self._for_chip(raw, name, chip)
                 readme = firmware_sources(document, document.device)["README.md"]
                 self.assertIn(chip.target, readme)
                 if chip.toolchain == "stable":
@@ -248,8 +270,7 @@ class TestEveryChipGetsAReadmeThatFits(unittest.TestCase):
                 self.assertIn(chip.family, self.ROUTES,
                               f"{name} is a {chip.family} part and this test "
                               "has never seen that family's flashing route")
-                raw["device"]["chip"] = name
-                document = document_from_dict(raw)
+                document = self._for_chip(raw, name, chip)
                 readme = firmware_sources(document, document.device)["README.md"]
                 for token in self.ROUTES[chip.family]:
                     self.assertIn(token, readme)
@@ -263,18 +284,31 @@ class TestEveryChipGetsAReadmeThatFits(unittest.TestCase):
     def test_every_route_the_table_names_is_reachable(self):
         """The other half of the same rule as `test_device.TOOLCHAINS`.
 
-        `stm32` sits in `ROUTES` before any STM32 sits in `CHIPS`, which is
-        deliberate -- the generator for it exists and is tested -- but the gap
-        has to be visible rather than silently permanent. This asserts the
-        catalogue is a SUBSET of the routes, and names the ones nobody can
-        reach yet, so the day one becomes reachable is a day somebody notices.
+        `stm32` used to sit in `ROUTES` with no STM32 in `CHIPS`: the
+        generator existed and was tested, but nothing could reach it. This
+        test held that gap open and said that the day it closed was a day
+        somebody should notice.
+
+        That day has come. `stm32f407vg` is in the catalogue, so every route
+        the table names is now reachable and the expected difference is empty
+        in BOTH directions -- no family with a part but no route, and none
+        with a route but no part.
+
+        Keeping the second assertion rather than deleting it is the point. It
+        now catches the opposite drift: a route added in anticipation of a
+        family, which is how the first gap appeared. If that is deliberate
+        again, this docstring is where it gets written down, and the expected
+        set is where it gets named.
         """
         catalogued = {c.family for c in CHIPS.values()}
-        self.assertEqual(set(), catalogued - set(self.ROUTES))
         self.assertEqual(
-            {"stm32"}, set(self.ROUTES) - catalogued,
+            set(), catalogued - set(self.ROUTES),
+            "a part is catalogued whose family has no flashing route, so its "
+            "README cannot tell anybody how to get an image onto it")
+        self.assertEqual(
+            set(), set(self.ROUTES) - catalogued,
             "the set of families with a route but no part in the catalogue "
-            "changed; if a part was added, say so here")
+            "changed; if a route was added ahead of a part, say so here")
 
 
 if __name__ == "__main__":

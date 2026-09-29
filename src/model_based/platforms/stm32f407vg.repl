@@ -1,0 +1,75 @@
+// The STM32F407VG as the part actually is, rather than as Renode's bundled
+// description generously assumes.
+//
+// WHY THIS FILE EXISTS. Renode ships `platforms/cpus/stm32f4.repl`, and it
+// describes the LARGEST member of the family: 2 MiB of flash at 0x08000000
+// and 256 KiB of SRAM at 0x20000000. The F407VG has half of the first and
+// half of the second. An image that fits Renode's part and not the real one
+// must not pass -- a green run against a description more forgiving than the
+// silicon proves nothing at all, and the two failures it hides are exactly
+// the ones a simulator is being asked about: a link that overflows the real
+// flash, and a `.bss` that runs off the end of the real SRAM. Both of those
+// are silent here and fatal on a bench, which is the worst way round.
+//
+// So the numbers below are the datasheet's:
+//
+//     flash   1 MiB       0x100000    at 0x08000000
+//     sram    128 KiB     0x20000     at 0x20000000, contiguous
+//
+// WHAT IS DELIBERATELY NOT DESCRIBED. The part also carries 64 KiB of CCM at
+// 0x10000000. It is not here, and that is a decision rather than an omission:
+// CCM hangs off the D-bus only, no DMA controller and no other AHB master can
+// reach it, and it is not general heap. Describing it as ordinary memory
+// would make Renode accept a placement -- a DMA buffer, most obviously --
+// that the silicon quietly refuses, which is the same mistake as the oversized
+// flash pointing the other way.
+//
+// HOW THE OVERRIDE WORKS. `size` is a CONSTRUCTOR parameter of
+// `Memory.MappedMemory`, and `systickFrequency` is one of
+// `IRQControllers.NVIC`. Renode gathers the entries for a variable across the
+// whole `using` hierarchy and merges their attributes -- last one wins --
+// BEFORE it picks a constructor, so setting them from here is effective.
+// Renode does log a warning that a non-creating entry carries constructor
+// parameters; that warning is expected and is not a failure. Re-declaring the
+// peripherals with their types instead is NOT the way to do this: a variable
+// may be declared exactly once across the file hierarchy.
+
+using "platforms/cpus/stm32f4.repl"
+
+flash:
+    size: 0x100000
+
+sram:
+    size: 0x20000
+
+// 16 MHz, because that is the clock the generated firmware actually runs at.
+// `stm32.py` emits `embassy_stm32::init(Default::default())`, which leaves the
+// RCC on the HSI and never starts the PLL. Renode's bundled description says
+// 72 MHz. Left alone, every SysTick-derived interval inside the firmware would
+// elapse four and a half times too quickly, and a model with timers in it
+// would be compared against a run whose clock was wrong -- a disagreement
+// that looks like a modelling error and is not one.
+nvic:
+    systickFrequency: 16000000
+
+// WITHOUT THIS THE CORE NEVER LEAVES THE RESET VECTOR. On the real F407 the
+// BOOT pins alias flash into 0x00000000, so a core that fetches its initial
+// stack pointer from 0x0 and its reset vector from 0x4 gets the two words at
+// the bottom of flash. Renode's `stm32f4.repl` does not model that alias, and
+// nothing is mapped at 0x0.
+//
+// Renode tries to guess the vector table from the first non-null section on
+// the bus, and on this platform it guesses 0x0 -- so the core reads 0 for both
+// words and goes straight into lockup at 0xEFFFFFFE. Everything downstream of
+// that is a machine that boots, reports no error, and executes nothing: the
+// log says `Setting initial values: PC = 0x0, SP = 0x0` and then silence.
+// Found the hard way, on the first ELF anybody handed it.
+//
+// `InitVectorTableOffset` is a property rather than a constructor parameter,
+// and `CortexM` re-applies it out of `OnLeavingResetState`. That is why it is
+// set here rather than poked in from the script: a Monitor `sysbus.cpu
+// VectorTableOffset 0x08000000` would be undone by the next `machine Reset`,
+// and `machine Reset` is exactly the operation this platform exists to
+// support.
+cpu:
+    InitVectorTableOffset: 0x08000000

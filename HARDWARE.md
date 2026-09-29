@@ -534,7 +534,79 @@ build driven through exactly this sequence. `uptime_ms` and `seq` will differ;
 
 ---
 
-## Step 9 — Tidy up
+## Step 9 — The wasm payload path: flash the host once, deploy for ever
+
+Everything above reflashes a whole firmware image for every change: a cargo
+build on the server, a reset into the ROM loader, ~75 KiB over the wire, about
+a minute. This step is the other shape. The part gets a **model-independent
+host firmware** once, and after that a new model reaches it as a **wasm
+payload** written into a flash slot on a *running* board, over the same link
+the telemetry comes out of. No reset, no rebuild, no toolchain — and in the
+browser, no cargo anywhere at all.
+
+This is the step with the least evidence behind it. The chain runs in CI under
+Renode on an emulated STM32F407, which executes real instructions and is still
+an emulator: **Renode's flash accepts a write whatever the controller's lock
+bits say and never asserts BSY**, so a missing-unlock or missing-erase bug
+passes there and fails here. That is precisely what this step is for.
+
+### 9a — Flash the host firmware, once
+
+```sh
+mbsys host-firmware --chip esp32c3        # build it; prints sizes and digests
+mbsys host-flash --chip esp32c3 --port /dev/ttyACM0
+```
+
+`host-firmware` prints the flash and RAM figures and the slot it reserves.
+**Record them**: whether the image actually fits alongside the slot is a
+number this project has only ever computed, never observed.
+
+### 9b — Deploy a model into the running part
+
+```sh
+mbsys deploy examples/sensor-node.json --port /dev/ttyACM0
+```
+
+Expect a ledger with stages `model, wasm, payload, connect, hello, write,
+verify-payload, boot, behaviour`. The one that matters is **`verify-payload`**:
+the part hashes the bytes *in its own flash* and they must equal the module
+the host packed. That is an attestation, not a transfer receipt.
+
+### 9c — The things an emulator cannot answer
+
+Do these in order and report each, because each is a different failure:
+
+1. **Deploy a second, different model with no power cycle.** Change a gain in
+   the document first, so the telemetry visibly differs. The point is that the
+   erase happened and the new bytes took.
+2. **Corrupt one deliberately.** Deploy, and while it is running, deploy a
+   payload you have truncated by a few bytes. Expected: refused with a CRC
+   error, **and the previous model keeps running** — the node must not go
+   dark because a deploy was bad.
+3. **Power-cycle the board.** Unplug it, plug it back in. The stored payload
+   must come back by itself, with no host involved.
+4. **Deploy from the browser.** `mbsys serve`, open the Device pane, and use
+   the Deploy card: *Build payload in this page*, then *Deploy to a board*.
+   The module is emitted by Python running in the tab under Pyodide — no
+   server-side build. No test can answer a Web Serial port chooser, which is
+   why this one is here and not in CI.
+
+### What to send back for step 9
+
+- The full output of `mbsys host-firmware --chip esp32c3` — the size figures
+  especially.
+- The whole `mbsys deploy` ledger, both digests from `verify-payload`.
+- For each of 9c.1–9c.4: what happened, in one line, and the ledger if it
+  failed.
+- **9c.2 is the one to be most careful about.** "The node went dark after a
+  bad deploy" is a serious finding and the emulator would never show it.
+- Roughly how long a redeploy takes, against the ~1 minute of a full reflash.
+  If it is not dramatically faster, the whole feature is not worth its
+  complexity and that is worth knowing.
+
+---
+
+## Step 10 — Tidy up
 
 ```sh
 rm -rf /tmp/sensor-node-fw /tmp/tele.csv
@@ -564,9 +636,14 @@ Paste these, in order. Say which board and which USB socket for each.
    whether `seq` kept incrementing across the Send. Also: was it obvious from
    the UI that both boxes default to `0`?
 8. **Step 8b** — all four lines of the transcript.
-9. **Anything that surprised you**, and roughly how long it took. Anything you
-   had to work out that this document did not tell you is a defect in this
-   document.
+9. **Step 9** — the `host-firmware` size figures, the `deploy` ledger with both
+   `verify-payload` digests, and one line for each of 9c.1–9c.4. This is the
+   first time the payload loader will have touched real flash; everything
+   known about it so far comes from an emulator that does not model a flash
+   controller.
+10. **Anything that surprised you**, and roughly how long it took. Anything you
+    had to work out that this document did not tell you is a defect in this
+    document.
 
 ### Known gaps, so you do not report them twice
 
@@ -574,3 +651,12 @@ Paste these, in order. Say which board and which USB socket for each.
   cannot be demonstrated from the browser alone on a bare board (step 8a).
 - The tuning number boxes default to `0`, and sending those defaults silently
   zeroes both `lp.a` and `trim.k`.
+- Nothing in CI can check the flash PROGRAMMING SEQUENCE. Renode's flash is a
+  `MappedMemory`: it accepts writes regardless of the controller's lock state
+  and never sets `BSY`. A missing unlock, a missing erase, or a write that
+  races the busy flag all pass there. The Rust unit tests use a slot that
+  refuses writes to unerased bytes, which catches the missing erase and
+  nothing else. Step 9c exists because of this paragraph.
+- `stm32f407vg` is in the catalogue having run under Renode only. If you have
+  an F407 board, that is a gap worth closing and this document does not yet
+  describe how — say so rather than improvising, and it will get a step.
