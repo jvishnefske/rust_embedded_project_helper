@@ -1,0 +1,1 @@
+{"elements": [{"id": "a", "kind": "k"}], "relations": [{"source": "a", "kind": "self", "target": "a"}]}

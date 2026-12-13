@@ -85,6 +85,9 @@ class SlipReader:
                     self.noise.append(byte)
                 continue
             if byte == SLIP_END:
+                # An escape cut short by the end of a frame belongs to that
+                # frame. Carried over, it rewrote the first byte of the next.
+                self.escaped = False
                 if self.buffer:
                     packets.append(bytes(self.buffer))
                     self.buffer.clear()
@@ -300,6 +303,20 @@ class Application:
                     pass
 
 
+#: The shortest payload each command can be parsed from. FLASH_END's word
+#: is optional, so it has its own check: none, or all four bytes.
+_MIN_PAYLOAD = {
+    READ_REG: 4,
+    CHANGE_BAUDRATE: 4,
+    FLASH_DATA: 16,
+    SPI_FLASH_MD5: 8,
+}
+
+
+#: Commands a ROM ignores, silently, until SPI_ATTACH.
+_NEEDS_SPI = (FLASH_BEGIN, FLASH_DATA, FLASH_END, SPI_FLASH_MD5, ERASE_FLASH)
+
+
 @dataclass
 class FlashWrite:
     offset: int
@@ -381,6 +398,12 @@ class VirtualDevice:
             return b""
         payload = packet[8:8 + size]
         self.log.append(COMMAND_NAMES.get(command, f"0x{command:02x}"))
+        short = len(payload) < _MIN_PAYLOAD.get(command, 0) or (
+            command == FLASH_END and 0 < len(payload) < 4)
+        if short and (command not in _NEEDS_SPI or self.spi_attached):
+            # What the ROM says to a payload too short for its command, rather
+            # than a `struct.error` out of the device and into the bridge.
+            return pack_response(command, 0, status=1, error=0x05)
 
         if command == SYNC:
             return pack_response(SYNC, 0)
@@ -397,8 +420,7 @@ class VirtualDevice:
         if command == CHANGE_BAUDRATE:
             (self.baud,) = struct.unpack("<I", payload[:4])
             return pack_response(CHANGE_BAUDRATE, 0)
-        if command in (FLASH_BEGIN, FLASH_DATA, FLASH_END, SPI_FLASH_MD5,
-                       ERASE_FLASH) and not self.spi_attached:
+        if command in _NEEDS_SPI and not self.spi_attached:
             # Silence, not an error. Answering here would make this device
             # easier to talk to than a real one, and every test that passed
             # against it would be a test that failed on a bench.
@@ -413,6 +435,10 @@ class VirtualDevice:
                 # it here is how a flasher reaches a bench and is refused.
                 return pack_response(FLASH_BEGIN, 0, status=1, error=0x05)
             size, blocks, block_size, offset = struct.unpack_from("<IIII", payload, 0)
+            if offset + size > len(self.flash):
+                # A slice assignment past the end GROWS a bytearray: this was
+                # a 4 MiB part that became a 4 GiB one on request.
+                return pack_response(FLASH_BEGIN, 0, status=1, error=0x06)
             self._write = FlashWrite(offset=offset, size=size)
             # Erasing is what the real ROM does here, and a verification that
             # skipped it would read back stale bytes from a previous image.
@@ -427,11 +453,13 @@ class VirtualDevice:
             if self._write is None:
                 return pack_response(FLASH_DATA, 0, status=1, error=0x05)
             at = self._write.offset + self._write.written
+            if at + len(body) > len(self.flash):
+                return pack_response(FLASH_DATA, 0, status=1, error=0x08)
             self.flash[at:at + len(body)] = body
             self._write.written += len(body)
             return pack_response(FLASH_DATA, 0)
         if command == FLASH_END:
-            (stay,) = struct.unpack("<I", payload[:4]) if payload else (1,)
+            (stay,) = struct.unpack_from("<I", payload, 0) if payload else (1,)
             response = pack_response(FLASH_END, 0)
             self._write = None
             if stay == 0:

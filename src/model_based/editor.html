@@ -3829,8 +3829,15 @@ class SlipReader {
         continue;
       }
       if (byte === SLIP_END) {
-        if (this.buffer.length) { packets.push(Uint8Array.from(this.buffer)); this.buffer = []; }
-        this.inFrame = false;
+        // As in esp_rom.py: an escape cut short by END dies with its frame,
+        // and an END with nothing before it is the start of the next frame
+        // rather than the end of an empty one (C0 C0 <packet> C0).
+        this.escaped = false;
+        if (this.buffer.length) {
+          packets.push(Uint8Array.from(this.buffer));
+          this.buffer = [];
+          this.inFrame = false;
+        }
         continue;
       }
       if (this.escaped) {

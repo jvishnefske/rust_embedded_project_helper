@@ -134,6 +134,7 @@ FUNCTIONS: dict[str, Func] = {
         _f("remainder", 2, "IEEE remainder, rounding the quotient to nearest"),
         _f("copysign", 2, "magnitude of x with the sign of y"),
         _f("ldexp", 2, "x * 2**n", rust="libm::ldexpf({}, ({}) as i32)",
+           py="math.ldexp({}, int({}))",
            note="n is an integer exponent; it is truncated on the way in"),
         Func("isnan", 1, "bool", "true when x is NaN",
              "isnan({})", "math.isnan({})", "({}).is_nan()"),
@@ -291,6 +292,10 @@ class Token:
     pos: int
 
 
+_NAME_START = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
+_NAME_CONTINUE = _NAME_START | frozenset("0123456789")
+
+
 def tokenize(source: str) -> list[Token]:
     tokens: list[Token] = []
     i, n = 0, len(source)
@@ -313,14 +318,24 @@ def tokenize(source: str) -> list[Token]:
                         i += 1
             text = source[start:i]
             try:
-                float(text)
+                value = float(text)
             except ValueError:
                 raise ExprError(f"{text!r} is not a number", start) from None
+            if math.isinf(value):
+                # Every rendering would spell this `inf`, which is a name in C
+                # and Python rather than a number. `inf` is the constant.
+                raise ExprError(
+                    f"{text!r} is too large to be a number; write inf", start
+                )
             tokens.append(Token("num", text, start))
             continue
-        if ch.isalpha() or ch == "_":
+        if ch in _NAME_START:
+            # ASCII names only -- the intersection, like everything else
+            # here. `isalnum` let in `x²`, which is a syntax error in all
+            # three renderings, and `և`, which Python silently normalises to
+            # a different name (`եւ`) while C and Rust do not.
             start = i
-            while i < n and (source[i].isalnum() or source[i] == "_"):
+            while i < n and source[i] in _NAME_CONTINUE:
                 i += 1
             tokens.append(Token("name", source[start:i], start))
             continue
@@ -365,11 +380,38 @@ def _show(token: Token) -> str:
     return "end of expression" if token.kind == "end" else repr(token.text)
 
 
+#: How deeply an expression may nest. Everything downstream -- the type
+#: checker, the interpreter, the three renderings -- walks the tree
+#: recursively, so an unbounded depth is a `RecursionError` out of whichever
+#: of them meets it first. No equation a person writes comes near this.
+MAX_DEPTH = 128
+
+
+def depth(node: Node) -> int:
+    """The height of the tree, counted without recursion."""
+    deepest = 0
+    stack: list[tuple[Node, int]] = [(node, 1)]
+    while stack:
+        current, level = stack.pop()
+        deepest = max(deepest, level)
+        if isinstance(current, Unary):
+            stack.append((current.operand, level + 1))
+        elif isinstance(current, Binary):
+            stack.extend(((current.left, level + 1), (current.right, level + 1)))
+        elif isinstance(current, Call):
+            stack.extend((arg, level + 1) for arg in current.args)
+        elif isinstance(current, Cond):
+            stack.extend((child, level + 1)
+                         for child in (current.test, current.then, current.other))
+    return deepest
+
+
 class _Parser:
     def __init__(self, tokens: list[Token], source: str) -> None:
         self.tokens = tokens
         self.source = source
         self.i = 0
+        self.nesting = 0
         #: Equations this document declares, name -> arity. Empty unless a
         #: caller says otherwise, so an expression parsed on its own still
         #: only knows the maths intersection.
@@ -400,6 +442,18 @@ class _Parser:
         return node
 
     def expression(self, min_prec: int) -> Node:
+        self.nesting += 1
+        try:
+            if self.nesting > MAX_DEPTH:
+                raise ExprError(
+                    f"the expression nests more than {MAX_DEPTH} levels deep",
+                    self.peek.pos,
+                )
+            return self._expression(min_prec)
+        finally:
+            self.nesting -= 1
+
+    def _expression(self, min_prec: int) -> Node:
         left = self.unary()
         while True:
             token = self.peek
@@ -503,7 +557,13 @@ def parse(source: str, declared: dict[str, int] | None = None) -> Node:
         raise ExprError("empty expression", 0)
     parser = _Parser(tokenize(source), source)
     parser.declared = dict(declared or {})
-    return parser.parse()
+    node = parser.parse()
+    # A long chain of one left-associative operator (`a + b + c + ...`) is
+    # parsed in a loop, so the guard above never sees it, but the tree it
+    # builds is just as deep.
+    if depth(node) > MAX_DEPTH:
+        raise ExprError(f"the expression nests more than {MAX_DEPTH} levels deep", 0)
+    return node
 
 
 def expand(node: Node, bodies: dict[str, tuple[tuple[str, ...], Node]]) -> Node:
