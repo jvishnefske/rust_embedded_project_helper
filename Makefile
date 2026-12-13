@@ -7,7 +7,7 @@
 # were. Python targets are prefixed `py-`. `make all` runs both.
 
 .PHONY: all check build test coverage clean fmt fmt-check lint \
-        py-install py-test py-test-bare py-e2e test-all help
+        py-install py-test py-test-bare py-e2e py-fuzz test-all help
 
 # ---------------------------------------------------------------- everything
 all: check build test py-test
@@ -58,10 +58,26 @@ py-test-bare:
 py-e2e:
 	pytest -rs tests/test_e2e_browser.py
 
+# Runs every atheris target in fuzz/ for FUZZ_SECONDS each (needs
+# `pip install atheris`; see fuzz/README.md). New inputs go to fuzz/work/,
+# crashes to fuzz/artifacts/; the checked-in seeds are only read.
+FUZZ_SECONDS ?= 60
+PYTHON ?= python
+FUZZ_TARGETS = expr esp_image slip virtual_device io
+
+py-fuzz:
+	@mkdir -p fuzz/artifacts
+	@for t in $(FUZZ_TARGETS); do \
+	  mkdir -p fuzz/work/$$t; \
+	  $(PYTHON) fuzz/fuzz_$$t.py -max_total_time=$(FUZZ_SECONDS) -timeout=25 \
+	    -rss_limit_mb=2048 -artifact_prefix=fuzz/artifacts/$$t- \
+	    fuzz/work/$$t fuzz/corpus/$$t || exit 1; \
+	done
+
 # ---------------------------------------------------------------- housekeeping
 clean:
 	cargo clean
-	rm -rf coverage .pytest_cache
+	rm -rf coverage .pytest_cache fuzz/work fuzz/artifacts
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +
 
 help:
@@ -83,5 +99,6 @@ help:
 	@echo "  py-test       - pytest, listing why each test skipped"
 	@echo "  py-test-bare  - unittest on a bare interpreter (currently fails; see target)"
 	@echo "  py-e2e        - the browser end-to-end tests"
+	@echo "  py-fuzz       - every atheris target for FUZZ_SECONDS (default 60)"
 	@echo ""
 	@echo "  clean         - build artifacts, coverage, __pycache__"

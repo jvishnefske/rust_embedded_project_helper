@@ -1,0 +1,1 @@
+tgamma(0.5) + lgamma(x)

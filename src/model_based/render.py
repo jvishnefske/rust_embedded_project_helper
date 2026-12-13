@@ -22,6 +22,7 @@ dependency. Predicates (`isnan`) stay in `core` as methods.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Callable
 
@@ -38,6 +39,7 @@ from model_based.expr import (
     Unary,
     Var,
     parse,
+    single,
 )
 
 VarRenderer = Callable[[str], str]
@@ -46,8 +48,9 @@ VarRenderer = Callable[[str], str]
 def rust_float(value: float) -> str:
     """A Rust ``f32`` literal.
 
-    ``repr`` yields Rust-compatible syntax for every finite float; the
-    non-finite cases have no literal syntax in Rust at all and are named.
+    ``repr`` yields Rust-compatible syntax for every float in `f32` range; the
+    non-finite cases, and anything that rounds to one in `f32`, have no
+    literal syntax in Rust at all and are named.
     """
     value = float(value)
     if value != value:
@@ -56,6 +59,11 @@ def rust_float(value: float) -> str:
         return "f32::INFINITY"
     if value == float("-inf"):
         return "f32::NEG_INFINITY"
+    if math.isinf(single(value)):
+        # Finite as an `f64` but past `f32::MAX`: rustc refuses the literal
+        # (`overflowing_literals` is deny-by-default), and the value the
+        # generated code would hold is the infinity `single` rounds it to.
+        return "f32::INFINITY" if value > 0 else "f32::NEG_INFINITY"
     text = repr(value)
     return text if ("." in text or "e" in text or "E" in text) else text + ".0"
 
@@ -70,6 +78,17 @@ class Backend:
     constant: Callable[[str], str]
     call: Callable[[str], str]          # function name -> template
     conditional: Callable[[str, str, str], str]
+    #: Comparisons do not nest in this language's sense: Python CHAINS them
+    #: (`a < b == c` is `a < b and b == c`) and Rust refuses the chain
+    #: outright. Either way a comparison whose operand is a comparison at the
+    #: same precedence needs parentheses on BOTH sides, not just the right.
+    comparisons_associate: bool = True
+    #: A conditional inside a conditional. Python's `b if a else c` and C's
+    #: `a ? b : c` both read an unparenthesised nested one differently from
+    #: the tree (`a ? (b ? c : d) : e` came out as `c if b else d if a else
+    #: e`, which Python reads as `c if b else (d if a else e)`). Rust's braces
+    #: make it unambiguous, and rustc warns about parentheses there.
+    parenthesise_nested_conditionals: bool = True
 
 
 _C_BINARY = {
@@ -103,6 +122,8 @@ RUST = Backend(
     constant=lambda name: CONSTANTS[name].rust,
     call=lambda name: FUNCTIONS[name].rust,
     conditional=lambda t, a, b: f"if {t} {{ {a} }} else {{ {b} }}",
+    comparisons_associate=False,
+    parenthesise_nested_conditionals=False,
 )
 
 C = Backend(
@@ -125,11 +146,13 @@ PYTHON = Backend(
     constant=lambda name: CONSTANTS[name].py,
     call=lambda name: FUNCTIONS[name].py,
     conditional=lambda t, a, b: f"{a} if {t} else {b}",
+    comparisons_associate=False,
 )
 
 BACKENDS: dict[str, Backend] = {b.name: b for b in (RUST, C, PYTHON)}
 
 _CONDITIONAL_PREC = 0  # looser than every operator, so it is always parenthesised
+_COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">="})
 
 
 def render(node: Node, backend: Backend, var: VarRenderer | None = None) -> str:
@@ -163,7 +186,9 @@ def _render(node: Node, be: Backend, var: VarRenderer) -> tuple[str, int]:
         spelling, prec = be.binary[node.op]
         left, left_prec = _render(node.left, be, var)
         right, right_prec = _render(node.right, be, var)
-        if left_prec < prec:
+        if left_prec < prec or (
+                left_prec == prec and node.op in _COMPARISONS
+                and not be.comparisons_associate):
             left = f"({left})"
         # The right operand of a left-associative operator needs parentheses at
         # EQUAL precedence too: `a - (b - c)` is not `a - b - c`.
@@ -171,12 +196,13 @@ def _render(node: Node, be: Backend, var: VarRenderer) -> tuple[str, int]:
             right = f"({right})"
         return f"{left} {spelling} {right}", prec
     if isinstance(node, Cond):
-        text = be.conditional(
-            render(node.test, be, var),
-            render(node.then, be, var),
-            render(node.other, be, var),
-        )
-        return text, _CONDITIONAL_PREC
+        parts = []
+        for child in (node.test, node.then, node.other):
+            text, child_prec = _render(child, be, var)
+            if child_prec == _CONDITIONAL_PREC and be.parenthesise_nested_conditionals:
+                text = f"({text})"
+            parts.append(text)
+        return be.conditional(*parts), _CONDITIONAL_PREC
     raise ExprError(f"cannot render {node!r}")  # pragma: no cover
 
 

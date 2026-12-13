@@ -26,7 +26,9 @@ Layout::
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import operator
 import struct
 from dataclasses import dataclass
 
@@ -49,6 +51,11 @@ WP_PIN_DISABLED = 0xEE
 FLASH_MODES = {"qio": 0, "qout": 1, "dio": 2, "dout": 3}
 FLASH_SIZES = {"1MB": 0, "2MB": 1, "4MB": 2, "8MB": 3, "16MB": 4, "32MB": 5}
 FLASH_FREQUENCIES = {"40m": 0, "26m": 1, "20m": 2, "80m": 0xF}
+
+
+#: The fixed sizes of a 32-bit ELF's file header and of one section header.
+ELF32_HEADER_LEN = 52
+ELF32_SECTION_HEADER_LEN = 40
 
 
 class ImageError(ValueError):
@@ -114,6 +121,8 @@ def read_elf(blob: bytes) -> tuple[int, list[Segment]]:
     """
     if blob[:4] != b"\x7fELF":
         raise ImageError("not an ELF file")
+    if len(blob) < ELF32_HEADER_LEN:
+        raise ImageError("truncated: shorter than a 32-bit ELF header")
     if blob[4] != 1:
         raise ImageError("expected a 32-bit ELF; the ESP32 parts are 32-bit")
     if blob[5] != 1:
@@ -126,6 +135,14 @@ def read_elf(blob: bytes) -> tuple[int, list[Segment]]:
     SHF_ALLOC = 0x2
     SHT_NOBITS = 8
 
+    if count and entry_size < ELF32_SECTION_HEADER_LEN:
+        raise ImageError(
+            f"section headers of {entry_size} bytes; a 32-bit ELF's are "
+            f"{ELF32_SECTION_HEADER_LEN}"
+        )
+    if section_offset + count * entry_size > len(blob):
+        raise ImageError("truncated: the section header table runs past the end")
+
     segments: list[Segment] = []
     for index in range(count):
         base = section_offset + index * entry_size
@@ -136,6 +153,12 @@ def read_elf(blob: bytes) -> tuple[int, list[Segment]]:
             continue
         if address == 0:
             continue  # allocated but unplaced; nothing to load it to
+        if offset + size > len(blob):
+            # Slicing would quietly flash a short segment -- an image that
+            # builds, checksums and boots into whatever follows it.
+            raise ImageError(
+                f"truncated: section {index} runs past the end of the file"
+            )
         segments.append(Segment(address, blob[offset:offset + size]))
     if not segments:
         raise ImageError("the ELF has no allocated sections with content")
@@ -200,6 +223,16 @@ def _stamp_elf_hash(segments: list[Segment], elf: bytes) -> list[Segment]:
     patched = bytearray(first.data)
     patched[APP_DESCRIPTOR_SHA256:APP_DESCRIPTOR_SHA256 + 32] = hashlib.sha256(elf).digest()
     return [Segment(first.address, bytes(patched)), *segments[1:]]
+
+
+def _xor_bytes(data: bytes, seed: int) -> int:
+    """`seed` XORed with every byte of `data` -- the image checksum's step.
+
+    In C, through `reduce`, rather than a Python loop: a flash-mapped segment
+    brings up to 64 KiB of padding with it, and the loop was most of the time
+    it took to build or read an image.
+    """
+    return functools.reduce(operator.xor, data, seed)
 
 
 def _padding_for(offset: int, address: int) -> int:
@@ -290,8 +323,7 @@ def build_image(
     for segment in placed:
         out += struct.pack("<II", segment.address, segment.length)
         out += segment.data
-        for byte in segment.data:
-            checksum ^= byte
+        checksum = _xor_bytes(segment.data, checksum)
 
     # The checksum byte is the last byte of a 16-byte block, so the image up to
     # and including it is a whole number of blocks.
@@ -306,6 +338,8 @@ def parse_image(blob: bytes) -> dict:
     """Reads an image back. Used to check what was built, and what was flashed."""
     if not blob or blob[0] != ESP_MAGIC:
         raise ImageError("not an ESP-IDF image: wrong magic byte")
+    if len(blob) < IMAGE_HEADER_LEN:
+        raise ImageError("truncated: shorter than an image header")
     (magic, count, flash_mode, flash_config, entry, wp, _d0, _d1, _d2,
      chip_id, min_rev, min_full, max_full, _reserved, digest) = struct.unpack_from(
         "<BBBBIBBBBHBHH4sB", blob, 0
@@ -314,18 +348,24 @@ def parse_image(blob: bytes) -> dict:
     segments = []
     checksum = CHECKSUM_SEED
     for _ in range(count):
+        if offset + SEGMENT_HEADER_LEN > len(blob):
+            raise ImageError("truncated: a segment header runs past the end of the image")
         address, length = struct.unpack_from("<II", blob, offset)
         offset += SEGMENT_HEADER_LEN
         data = blob[offset:offset + length]
         if len(data) != length:
             raise ImageError("truncated: a segment runs past the end of the image")
-        for byte in data:
-            checksum ^= byte
+        checksum = _xor_bytes(data, checksum)
         segments.append(Segment(address, data))
         offset += length
 
     tail = len(blob) - 32 if digest else len(blob)
-    stored_checksum = blob[tail - 1] if tail else None
+    if tail <= offset:
+        # The checksum byte follows the last segment and the digest follows
+        # it. Without this, a short image read its "checksum" out of segment
+        # data or, given a digest flag, out of the header.
+        raise ImageError("truncated: no checksum after the last segment")
+    stored_checksum = blob[tail - 1]
     result = {
         "magic": magic,
         "chip_id": chip_id,

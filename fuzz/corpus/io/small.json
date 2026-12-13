@@ -1,0 +1,7 @@
+{"elements": [{"id": "pump", "kind": "component", "name": "Pump", "attrs": {"rated": "5 bar"}},
+              {"id": "ctl", "kind": "component"}],
+ "relations": [{"source": "ctl", "kind": "controls", "target": "pump"}],
+ "requirements": [{"id": "R1", "text": "The pump shall deliver 5 bar."},
+                  {"id": "R1.1", "text": "Pressure is measured.", "parent": "R1", "attrs": {"priority": "high"}}],
+ "traces": [{"source": "pump", "kind": "satisfies", "requirement": "R1"},
+            {"source": "R1.1", "kind": "refines", "requirement": "R1"}]}
