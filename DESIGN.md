@@ -208,6 +208,12 @@ stopped building against one generated last week. Tilde requirements only. A
 generated tree that does not regenerate the same way cannot be reviewed, which
 is the same argument as computing the layout rather than storing it.
 
+Sometimes the pin has to name a patch. esp-hal 1.2.0 to 1.2.2 build an
+ESP32-S3 image whose reset path cannot link with the esp toolchain's rustc
+1.100 ("dangerous relocation: l32r: literal placed after use": the literals
+for `__pre_init` in `.rwtext` land in flash, above the code that loads them).
+1.2.3 fixes it, so the requirement is `~1.2.3`, not `~1.2`.
+
 ## External mode goes over declared channels
 
 Monitoring and tuning a running node are carried by the model's **own
