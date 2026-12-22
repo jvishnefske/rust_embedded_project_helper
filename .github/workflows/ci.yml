@@ -21,6 +21,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Read-only. Nothing here writes to the repository, and the token is handed to
+# espup below, a downloaded binary, so it should be able to do no more than read.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # Fail fast on a dependency that wants to ask a question.
@@ -163,6 +168,13 @@ jobs:
       # espup takes about a minute and 2.5 GB, which is the price of these
       # tests running at all rather than being quietly skipped.
       - name: Xtensa toolchain
+        # espup asks the GitHub API which toolchain release is latest.
+        # Unauthenticated, that shares a 60-an-hour limit with every other
+        # job on the runner's address, and the step dies with "rate limit
+        # exceeded" before it downloads anything. The job's own token lifts
+        # the limit; the workflow-level permissions keep it read-only.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$HOME/.local/bin"
           curl -sSfL https://github.com/esp-rs/espup/releases/latest/download/espup-x86_64-unknown-linux-gnu \
