@@ -1935,6 +1935,17 @@ a crate generated today stopped building against one generated last week. It
 is a tilde now, which admits patches only. A generated tree that does not
 regenerate the same way is not reviewable.
 
+Later the same pin had to move forward, deliberately. esp-hal 1.1 switched the
+ESP32-S3's reset path to `.rwtext` in a `global_asm!` item of its own, and with
+rustc 1.100 (what `espup` installs) its literals landed in flash rather than
+beside the code in IRAM. Every ESP32-S3 firmware build then failed to link
+with "dangerous relocation: l32r: literal placed after use", and the browser
+end-to-end job with it. esp-hal 1.2.3 is the first release that keeps the
+section switch and the literals in one block, so the manifest now asks for
+`~1.2.3` (not `~1.2`, which admits the broken 1.2.0 to 1.2.2) with
+`esp-bootloader-esp-idf ~0.6`, and the firmware imports `UsbSerialJtag` from
+`esp_hal::usb::usb_serial_jtag`, where 1.2 moved it.
+
 ### External mode: watching a node run, and changing it while it does
 
 The two established toolchains both make this the centrepiece of their
