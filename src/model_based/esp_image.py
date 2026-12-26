@@ -86,8 +86,13 @@ class Image:
     @property
     def md5(self) -> str:
         """What the ROM loader reports back after a write, so it is the digest
-        a flash is actually verified against."""
-        return hashlib.md5(self.data).hexdigest()
+        a flash is actually verified against.
+
+        MD5 because the ROM's SPI_FLASH_MD5 command answers in MD5 and nothing
+        else: this is a transfer checksum compared with the part's own, not a
+        security control. The image's integrity digest is the SHA-256 above
+        (and the one appended to the image itself)."""
+        return hashlib.md5(self.data, usedforsecurity=False).hexdigest()
 
     def summary(self) -> dict:
         return {

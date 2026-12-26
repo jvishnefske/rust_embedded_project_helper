@@ -54,9 +54,9 @@ def pi_controller() -> BlockGraph:
 class TestCodegen(unittest.TestCase):
     def test_output_is_deterministic(self):
         graph = pi_controller()
-        self.assertEqual(
-            generate_lib_rs(graph, catalogue()), generate_lib_rs(graph, catalogue())
-        )
+        first = generate_lib_rs(graph, catalogue())
+        second = generate_lib_rs(graph, catalogue())
+        self.assertEqual(first, second)
 
     def test_stateful_output_is_hoisted_and_update_sunk(self):
         """The delay's value is read first and written last.

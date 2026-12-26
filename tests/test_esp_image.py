@@ -152,10 +152,13 @@ class TestImage(unittest.TestCase):
 
     def test_the_digest_reported_is_the_one_a_device_would_compute(self):
         image = self.build()
-        self.assertEqual(image.md5, hashlib.md5(image.data).hexdigest())
+        # MD5 because SPI_FLASH_MD5 answers in MD5: a checksum, not security.
+        self.assertEqual(image.md5,
+                         hashlib.md5(image.data, usedforsecurity=False).hexdigest())
 
     def test_output_is_deterministic(self):
-        self.assertEqual(self.build().data, self.build().data)
+        first, second = self.build(), self.build()
+        self.assertEqual(first.data, second.data)
 
     def test_a_chip_this_cannot_build_for_is_refused(self):
         """esp32s2 is recognised by `identify_magic` and absent from `CHIPS`:

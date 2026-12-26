@@ -174,10 +174,9 @@ class TestRoundTrip(unittest.TestCase):
             "channels": [{"name": "x", "type": "T", "transport": "inproc"}],
             "nodes": [],
         })
-        self.assertEqual(
-            [str(f) for f in validate_channels(system)],
-            [str(f) for f in validate_channels(system)],
-        )
+        first = [str(f) for f in validate_channels(system)]
+        second = [str(f) for f in validate_channels(system)]
+        self.assertEqual(first, second)
 
 
 if __name__ == "__main__":

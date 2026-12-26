@@ -21,6 +21,7 @@ the requirement end). Any other order rejects a valid file.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from model_based.model import Element, Model
@@ -116,8 +117,29 @@ def loads(text: str) -> tuple[Model, RequirementSet]:
     return model, requirements
 
 
-def load(path: str | Path) -> tuple[Model, RequirementSet]:
-    return loads(Path(path).read_text(encoding="utf-8"))
+class OutsideRootError(ValueError):
+    """Raised for a document path that resolves outside the directory it is
+    allowed to come from."""
+
+
+def load(path: str | Path, *, root: str | Path | None = None) -> tuple[Model, RequirementSet]:
+    """Reads a model document from a file below ``root``.
+
+    ``root`` defaults to the current directory: the CLI validates documents
+    from the tree it is run in. A relative ``path`` is taken relative to
+    ``root``. Both are resolved first -- symlinks followed, ``..`` collapsed --
+    so neither ``../../etc/passwd`` nor a link that points out of the tree
+    gets past the check, and the check is on a whole leading directory, not a
+    string prefix (``/srv/ab/x`` is not below ``/srv/a``). A path that
+    resolves anywhere else is refused with `OutsideRootError` (a ValueError,
+    which is what `mbse` reports) and never opened.
+    """
+    base = os.path.realpath(Path.cwd() if root is None else root)
+    target = os.path.realpath(os.path.join(base, os.fspath(path)))
+    if not target.startswith(os.path.join(base, "")):
+        raise OutsideRootError(f"{os.fspath(path)!r} is outside {base}")
+    with open(target, encoding="utf-8") as handle:
+        return loads(handle.read())
 
 
 def dumps(model: Model, requirements: RequirementSet, *, indent: int = 2) -> str:

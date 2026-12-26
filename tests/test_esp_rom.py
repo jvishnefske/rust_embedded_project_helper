@@ -96,7 +96,8 @@ class TestVirtualDevice(unittest.TestCase):
         result = responses(device, flash_program(image, 0x10000))
         self.assertTrue(all(r.ok for r in result))
         digest = responses(device, [flash_md5_request(0x10000, len(image))])[-1]
-        self.assertEqual(digest.body.decode(), hashlib.md5(image).hexdigest())
+        self.assertEqual(digest.body.decode(),
+                         hashlib.md5(image, usedforsecurity=False).hexdigest())
 
     def test_a_block_whose_checksum_is_wrong_is_refused(self):
         device = VirtualDevice()
@@ -127,7 +128,8 @@ class TestVirtualDevice(unittest.TestCase):
         # the digest below needs the attach that flash_program already sent
         device.flash[0x10000 + 7] ^= 0xFF          # one bit of one byte
         digest = responses(device, [flash_md5_request(0x10000, len(image))])[-1]
-        self.assertNotEqual(digest.body.decode(), hashlib.md5(image).hexdigest())
+        self.assertNotEqual(digest.body.decode(),
+                            hashlib.md5(image, usedforsecurity=False).hexdigest())
 
     def test_an_unknown_command_is_refused_rather_than_ignored(self):
         device = VirtualDevice()

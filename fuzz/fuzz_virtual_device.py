@@ -93,7 +93,10 @@ def TestOneInput(data: bytes) -> None:
     assert [r.command for r in responses] == [
         SPI_ATTACH, FLASH_BEGIN, FLASH_DATA, FLASH_END, SPI_FLASH_MD5], responses
     assert all(r.ok for r in responses), responses
-    assert responses[-1].body == hashlib.md5(body).hexdigest().encode(), responses[-1]
+    # SPI_FLASH_MD5 is MD5 by the ROM protocol's definition: a transfer
+    # checksum, not a security control.
+    expected = hashlib.md5(body, usedforsecurity=False).hexdigest().encode()
+    assert responses[-1].body == expected, responses[-1]
     assert len(DEVICE.flash) == FLASH_BYTES
 
 

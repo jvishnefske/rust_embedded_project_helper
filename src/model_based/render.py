@@ -53,7 +53,7 @@ def rust_float(value: float) -> str:
     literal syntax in Rust at all and are named.
     """
     value = float(value)
-    if value != value:
+    if math.isnan(value):
         return "f32::NAN"
     if value == float("inf"):
         return "f32::INFINITY"

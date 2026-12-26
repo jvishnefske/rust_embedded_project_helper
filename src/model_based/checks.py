@@ -38,6 +38,7 @@ from success in every summary that counts passes.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from model_based.expr import CONSTANTS, FUNCTIONS, ExprError, evaluate, parse, typecheck
@@ -277,7 +278,7 @@ def _run_one(trace, check: Check) -> CheckResult:
             environment = {"x": value, "t": time}
             environment.update(_read(trace, names, anchor_reads, index))
             held = evaluate(anchor_node, environment, precision="single")
-            if held is True or held == 1.0:
+            if _held(held):
                 found = time
                 break
         if found is None:
@@ -318,7 +319,7 @@ def _run_one(trace, check: Check) -> CheckResult:
         # and a condition over it is arithmetic on a number that is not one.
         # `x <= 40.0` is true of `-inf`, so without this a diverged run
         # reports PASS with `[-inf, 0]` printed beside it as its evidence.
-        if value != value or value in (float("inf"), float("-inf")):
+        if not math.isfinite(value):
             return CheckResult(
                 check.id, False, samples=seen, failed_at=time,
                 failed_value=value, verifies=check.verifies,
@@ -340,7 +341,7 @@ def _run_one(trace, check: Check) -> CheckResult:
                                samples=seen, failed_at=time, failed_value=value,
                                message=f"the condition could not be evaluated "
                                        f"at t={time:g}: {exc}")
-        satisfied = held is True or held == 1.0
+        satisfied = _held(held)
         if satisfied:
             if not matched:
                 first = time
@@ -413,6 +414,20 @@ def _ranged(signal: str, low, high, spans: dict[str, list[float]]) -> str:
     if len(parts) == 1:
         return parts[0]
     return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _held(value: float | bool) -> bool:
+    """Whether a condition's value means it held.
+
+    A comparison evaluates to a `bool`, but a conditional over numbers
+    (`x > 0 ? 1 : 0`) evaluates to the NUMBER one, and both have always
+    counted. The tolerance is `isclose`'s default relative 1e-9, far inside
+    the 2**-23 that separates 1.0 from its `f32` neighbours, so for a value
+    narrowed to single precision this is exactly "is one".
+    """
+    if isinstance(value, bool):
+        return value
+    return math.isclose(value, 1.0)
 
 
 def _read(trace, names: dict[str, str], wanted, index: int) -> dict[str, float]:
@@ -537,7 +552,7 @@ def telemetry_overflow(document, trace, machine) -> list[Finding]:
         names = machine.state_names()
         columns = [trace.series.get(f"state:{n}") for n in names]
         if all(c is not None for c in columns):
-            ordinals = [next((i for i, c in enumerate(columns) if c[k] == 1.0), 0)
+            ordinals = [next((i for i, c in enumerate(columns) if c[k] > 0.5), 0)
                         for k in range(len(trace.t))]
 
     findings: list[Finding] = []

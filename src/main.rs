@@ -1470,8 +1470,10 @@ fn main() -> ! {{
 
         // Update glue configuration
         let glue_path = self.project_root.join("glue.toml");
-        let mut config: GlueConfig = if glue_path.exists() {
-            let content = fs::read_to_string(&glue_path)?;
+        // This runs on the async runtime, so the file I/O goes through
+        // tokio::fs rather than blocking a runtime worker thread.
+        let mut config: GlueConfig = if tokio::fs::try_exists(&glue_path).await? {
+            let content = tokio::fs::read_to_string(&glue_path).await?;
             toml::from_str(&content)?
         } else {
             GlueConfig {
@@ -1504,7 +1506,7 @@ fn main() -> ! {{
 
         // Save updated configuration
         let content = toml::to_string_pretty(&config)?;
-        fs::write(&glue_path, content)?;
+        tokio::fs::write(&glue_path, content).await?;
 
         println!("✅ Glue configuration saved to glue.toml");
         println!("\nNext steps:");

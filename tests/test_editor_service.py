@@ -10,11 +10,15 @@ Skips cleanly when FastAPI is absent, so the suite still runs on a bare Python.
 """
 
 import unittest
+from pathlib import Path
 
 try:
     from fastapi.testclient import TestClient
 
+    import model_based
     from model_based.service import app
+
+    EDITOR_HTML = Path(model_based.__file__).with_name("editor.html")
 
     CLIENT = TestClient(app)
 except Exception:  # pragma: no cover - exercised only on a bare interpreter
@@ -87,6 +91,30 @@ class TestSystem(unittest.TestCase):
             response = CLIENT.get(path)
             self.assertEqual(response.status_code, 200)
             self.assertIn("model-based", response.text)
+
+    def test_the_editor_page_is_the_packaged_file_byte_for_byte(self):
+        packaged = EDITOR_HTML.read_bytes()
+        for path in ("/", "/editor"):
+            response = CLIENT.get(path)
+            self.assertEqual(response.content, packaged, path)
+            self.assertEqual(response.headers["content-type"],
+                             "text/html; charset=utf-8", path)
+            self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+            self.assertIn("frame-ancestors 'none'",
+                          response.headers["content-security-policy"])
+
+    def test_nothing_in_the_request_is_reflected_into_the_page(self):
+        """The XSS regression: a query string, a header or a cookie carrying
+        markup must not reach the body, which is the packaged file unchanged."""
+        payload = "<script>alert('mbse-xss')</script>"
+        packaged = EDITOR_HTML.read_bytes()
+        for path in ("/", "/editor"):
+            response = CLIENT.get(path, params={"q": payload, "name": payload},
+                                  headers={"Referer": payload, "X-Name": payload},
+                                  cookies={"doc": "mbse-xss"})
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("mbse-xss", response.text)
+            self.assertEqual(response.content, packaged)
 
     def test_the_example_validates_silently(self):
         """It is the first screen anybody sees."""

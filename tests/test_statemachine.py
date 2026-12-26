@@ -189,7 +189,8 @@ class TestGeneration(unittest.TestCase):
         self.assertIn("0 => true,", source)
 
     def test_output_is_deterministic(self):
-        self.assertEqual(generate_machine_rs(door()), generate_machine_rs(door()))
+        first, second = generate_machine_rs(door()), generate_machine_rs(door())
+        self.assertEqual(first, second)
 
     def test_no_dynamic_dispatch(self):
         source = generate_machine_rs(door())

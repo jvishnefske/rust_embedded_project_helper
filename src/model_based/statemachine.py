@@ -609,7 +609,7 @@ def validate_machine(machine: StateMachine) -> list[Finding]:
                 "WARNING", "unread-variable", variable.name,
                 "nothing reads it; it is state the machine does not use",
             ))
-        elif variable.name not in written and variable.initial == 0.0:
+        elif variable.name not in written and not variable.initial:
             findings.append(Finding(
                 "WARNING", "constant-variable", variable.name,
                 "read but never written, and initialised to zero",
