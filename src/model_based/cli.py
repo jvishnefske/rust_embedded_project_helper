@@ -14,7 +14,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="mbse", description="Validate a model-based systems engineering document."
     )
-    parser.add_argument("path", type=Path, help="model document (JSON)")
+    parser.add_argument(
+        "path", type=Path,
+        help="model document (JSON), in or below the current directory",
+    )
     parser.add_argument(
         "--strict",
         action="store_true",

@@ -81,8 +81,9 @@ class TestDocument(unittest.TestCase):
 
     def test_findings_are_deterministically_ordered(self):
         document = example()
-        self.assertEqual([str(f) for f in validate_document(document)],
-                         [str(f) for f in validate_document(document)])
+        first = [str(f) for f in validate_document(document)]
+        second = [str(f) for f in validate_document(document)]
+        self.assertEqual(first, second)
 
     def test_json_survives_a_round_trip(self):
         document = example()
@@ -205,7 +206,8 @@ class TestGeneration(unittest.TestCase):
         self.assertEqual("ERROR", loops[0].severity)
 
     def test_output_is_deterministic(self):
-        self.assertEqual(generate_sources(example()), generate_sources(example()))
+        first, second = generate_sources(example()), generate_sources(example())
+        self.assertEqual(first, second)
 
     def test_the_generated_crate_has_no_dynamic_dispatch(self):
         for name, text in generate_sources(example()).items():

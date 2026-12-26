@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from model_based import expr as expr_mod
@@ -329,15 +329,32 @@ def compile_project(graph_in: GraphIn) -> dict[str, Any]:
 _EDITOR_HTML = Path(__file__).with_name("editor.html")
 
 
+# The page is a static file shipped inside the package. Nothing a request
+# carries reaches its body, and serving the file as a file -- rather than
+# reading it into a string and handing that string to an HTML response --
+# keeps it that way by construction. The headers stop a browser from sniffing
+# it as anything but the HTML it is, and from letting another site frame it.
+_EDITOR_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    "Cache-Control": "no-cache",
+}
+
+
+def _editor_page() -> FileResponse:
+    return FileResponse(_EDITOR_HTML, media_type="text/html; charset=utf-8",
+                        headers=_EDITOR_HEADERS)
+
+
 @app.get("/", include_in_schema=False)
-def index() -> HTMLResponse:
+def index() -> FileResponse:
     """The editor is the front page: this service exists to serve it."""
-    return HTMLResponse(_EDITOR_HTML.read_text(encoding="utf-8"))
+    return _editor_page()
 
 
 @app.get("/editor", include_in_schema=False)
-def editor() -> HTMLResponse:
-    return HTMLResponse(_EDITOR_HTML.read_text(encoding="utf-8"))
+def editor() -> FileResponse:
+    return _editor_page()
 
 
 @app.get("/language")

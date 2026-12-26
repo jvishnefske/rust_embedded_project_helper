@@ -120,7 +120,8 @@ class TestSemantics(unittest.TestCase):
 
     def test_rendering_is_deterministic(self):
         for source, _ in self.CASES:
-            self.assertEqual(all_renderings(source), all_renderings(source))
+            first, second = all_renderings(source), all_renderings(source)
+            self.assertEqual(first, second, source)
 
 
 class TestCatalogue(unittest.TestCase):

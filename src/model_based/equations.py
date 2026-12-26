@@ -98,7 +98,7 @@ def validate_equations(equations: list[Equation]) -> list[Finding]:
         # in a unit that runs once a fault has already happened.
         for sub in expr.walk(node):
             if isinstance(sub, expr.Binary) and sub.op == "/" and \
-                    isinstance(sub.right, expr.Num) and sub.right.value == 0.0:
+                    isinstance(sub.right, expr.Num) and not sub.right.value:
                 findings.append(Finding(
                     "ERROR", "division-by-zero", equation.name,
                     "divides by a literal zero",

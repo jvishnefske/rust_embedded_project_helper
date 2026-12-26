@@ -87,7 +87,8 @@ class TestSerialLink(unittest.TestCase):
         image = bytes(range(256)) * 24
         flasher.write_image(image, 0x10000)
         self.assertEqual(
-            flasher.flash_md5(0x10000, len(image)), hashlib.md5(image).hexdigest()
+            flasher.flash_md5(0x10000, len(image)),
+            hashlib.md5(image, usedforsecurity=False).hexdigest(),
         )
 
     def test_progress_is_reported_while_writing(self):

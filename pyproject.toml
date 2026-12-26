@@ -16,13 +16,20 @@ dependencies = []
 # browser's flasher talk to a virtual device is a WebSocket, and uvicorn
 # answers 404 to the upgrade without it.
 service = ["fastapi>=0.110", "uvicorn>=0.29", "websockets>=12"]
-dev = ["fastapi>=0.110", "uvicorn>=0.29", "websockets>=12", "httpx>=0.27"]
+dev = ["fastapi>=0.110", "uvicorn>=0.29", "websockets>=12", "httpx>=0.27", "pytest>=8"]
 # The end-to-end test drives the real editor in a real browser.
 e2e = ["playwright>=1.44"]
 # Flashing an actual board over an actual serial port.
 hardware = ["pyserial>=3.5"]
+# Coverage-guided fuzzing of the parsers; see fuzz/README.md.
+fuzz = ["atheris==3.1.0"]
 
-
+# Versions are locked in uv.lock; CI installs from the hash-pinned exports of
+# it under requirements/ (`make lock` regenerates both).
+[dependency-groups]
+# The wheel's build backend, so CI builds the package without fetching an
+# unpinned one into an isolated environment.
+build = ["hatchling>=1.24"]
 
 [project.scripts]
 mbse = "model_based.cli:main"

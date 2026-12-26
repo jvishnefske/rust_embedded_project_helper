@@ -467,7 +467,11 @@ class VirtualDevice:
             return response
         if command == SPI_FLASH_MD5:
             address, length = struct.unpack_from("<II", payload, 0)
-            digest = hashlib.md5(self.flash[address:address + length]).hexdigest()
+            # The ROM protocol defines this command as MD5; it is a checksum of
+            # what landed in flash, compared with the host's, not a security
+            # control.
+            digest = hashlib.md5(self.flash[address:address + length],
+                                 usedforsecurity=False).hexdigest()
             # The ROM answers with the digest as thirty-two hex characters;
             # the stub loader answers with sixteen raw bytes. This is the ROM.
             return pack_response(SPI_FLASH_MD5, 0, digest.encode("ascii"))

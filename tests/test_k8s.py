@@ -47,7 +47,8 @@ class TestYaml(unittest.TestCase):
         self.assertIn("e: true", text)
 
     def test_output_is_deterministic(self):
-        self.assertEqual(generate_yaml(example()), generate_yaml(example()))
+        first, second = generate_yaml(example()), generate_yaml(example())
+        self.assertEqual(first, second)
 
 
 class TestPorts(unittest.TestCase):

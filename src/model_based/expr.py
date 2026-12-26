@@ -823,8 +823,8 @@ def catalogue_json() -> dict[str, Any]:
             for fn in sorted(FUNCTIONS.values(), key=lambda f: (f.arity, f.name))
         ],
         "constants": [
-            {"name": k.name, "value": k.value if k.value == k.value and
-             abs(k.value) != float("inf") else str(k.value),
+            {"name": k.name, "value": k.value if math.isfinite(k.value)
+             else str(k.value),
              "c": k.c, "python": k.py, "rust": k.rust, "doc": k.doc}
             for k in CONSTANTS.values()
         ],

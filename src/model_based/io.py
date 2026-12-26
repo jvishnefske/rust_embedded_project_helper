@@ -21,6 +21,7 @@ the requirement end). Any other order rejects a valid file.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from model_based.model import Element, Model
@@ -116,8 +117,37 @@ def loads(text: str) -> tuple[Model, RequirementSet]:
     return model, requirements
 
 
-def load(path: str | Path) -> tuple[Model, RequirementSet]:
-    return loads(Path(path).read_text(encoding="utf-8"))
+class OutsideRootError(ValueError):
+    """Raised for a document path that resolves outside the directory it is
+    allowed to come from."""
+
+
+def confine(path: str | Path, root: str | Path) -> Path:
+    """``path`` resolved inside ``root``, or `OutsideRootError`.
+
+    A relative path is taken relative to ``root``. Both are resolved first --
+    symlinks followed, ``..`` collapsed -- so neither ``../../etc/passwd`` nor a
+    link that points out of the tree gets past the comparison, which is made
+    on whole path components rather than on string prefixes (``/srv/a`` is
+    not inside ``/srv/ab``).
+    """
+    base = os.path.realpath(root)
+    candidate = os.path.realpath(os.path.join(base, os.fspath(path)))
+    if os.path.commonpath([base, candidate]) != base:
+        raise OutsideRootError(f"{os.fspath(path)!r} is outside {base}")
+    return Path(candidate)
+
+
+def load(path: str | Path, *, root: str | Path | None = None) -> tuple[Model, RequirementSet]:
+    """Reads a model document from a file under ``root``.
+
+    ``root`` defaults to the current directory: the CLI validates documents
+    from the tree it is run in, and a path that climbs out of it is refused
+    with `OutsideRootError` (a ValueError) rather than read.
+    """
+    target = confine(path, Path.cwd() if root is None else root)
+    with open(target, encoding="utf-8") as handle:
+        return loads(handle.read())
 
 
 def dumps(model: Model, requirements: RequirementSet, *, indent: int = 2) -> str:

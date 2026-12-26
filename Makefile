@@ -7,7 +7,7 @@
 # were. Python targets are prefixed `py-`. `make all` runs both.
 
 .PHONY: all check build test coverage clean fmt fmt-check lint \
-        py-install py-test py-test-bare py-e2e py-fuzz test-all help
+        py-install py-test py-test-bare py-e2e py-fuzz lock test-all help
 
 # ---------------------------------------------------------------- everything
 all: check build test py-test
@@ -37,8 +37,20 @@ lint:
 check: fmt-check lint
 
 # ---------------------------------------------------------------- model-based
+# The same install CI does: locked, hash-checked wheels only, then this
+# package as a wheel built by the locked hatchling.
 py-install:
-	pip install -e '.[dev]' pytest
+	$(PYTHON) -m pip install --only-binary ':all:' --require-hashes -r requirements/ci.txt
+	$(PYTHON) -m hatchling build -t wheel
+	$(PYTHON) -m pip install --only-binary ':all:' --no-index --no-deps --find-links dist 'model-based==0.1.0'
+
+# Re-resolves uv.lock from pyproject.toml and rewrites the hash-pinned
+# requirements/ exports CI installs from. Run after changing a dependency.
+lock:
+	uv lock
+	uv export --frozen --no-emit-project --extra dev --group build --no-header -o requirements/ci.txt
+	uv export --frozen --no-emit-project --extra dev --extra e2e --group build --no-header -o requirements/e2e.txt
+	uv export --frozen --no-emit-project --extra fuzz --group build --no-header -o requirements/fuzz.txt
 
 # The main suite. `-rs` lists the reason for every skip: roughly ninety tests
 # need a board, a cluster, a browser or a serial port, and a run that quietly
@@ -63,7 +75,7 @@ py-e2e:
 # crashes to fuzz/artifacts/; the checked-in seeds are only read.
 FUZZ_SECONDS ?= 60
 PYTHON ?= python
-FUZZ_TARGETS = expr esp_image slip virtual_device io
+FUZZ_TARGETS = expr esp_image slip virtual_device io path
 
 py-fuzz:
 	@mkdir -p fuzz/artifacts
@@ -95,7 +107,8 @@ help:
 	@echo "  coverage      - tarpaulin HTML + lcov into coverage/"
 	@echo ""
 	@echo "model-based (Python)"
-	@echo "  py-install    - pip install -e '.[dev]' pytest"
+	@echo "  py-install    - locked wheels from requirements/ci.txt, then this package"
+	@echo "  lock          - re-resolve uv.lock and rewrite requirements/*.txt"
 	@echo "  py-test       - pytest, listing why each test skipped"
 	@echo "  py-test-bare  - unittest on a bare interpreter (currently fails; see target)"
 	@echo "  py-e2e        - the browser end-to-end tests"

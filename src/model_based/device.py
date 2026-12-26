@@ -21,6 +21,7 @@ in a test.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -725,7 +726,7 @@ def _coerce(value: float, ty: str) -> Any:
         return bool(value)
     if ty in ("f32", "f64"):
         return expr.single(value) if ty == "f32" else value
-    if value != value:                       # NaN, which Rust sends to zero
+    if math.isnan(value):                    # NaN, which Rust sends to zero
         return 0
     low, high = field_range(ty)
     if value <= low:
@@ -913,7 +914,7 @@ class DeviceRun:
             # that has to say. Comparing frames will not catch it -- both
             # halves clamp the same way, on purpose, so they agree on the
             # wrong answer.
-            if f.ty not in ("f32", "f64", "bool") and computed == computed:
+            if f.ty not in ("f32", "f64", "bool") and not math.isnan(computed):
                 low, high = field_range(f.ty)
                 if computed < low or computed > high:
                     self.clamped.append({

@@ -12,6 +12,7 @@ generated code that reorders between runs cannot be reviewed by diff.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from model_based.blocks import BlockError, BlockKind
@@ -296,7 +297,7 @@ def _fmt(value: float) -> str:
     which would be a compile error in the generated crate.
     """
     value = float(value)
-    if value != value:
+    if math.isnan(value):
         return "f32::NAN"
     if value == float("inf"):
         return "f32::INFINITY"
