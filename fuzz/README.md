@@ -10,7 +10,7 @@ Coverage-guided fuzzing of the Python side with [atheris](https://github.com/goo
 | `slip` | `esp_rom.SlipReader.feed`, `slip_encode`, `parse_response` | packets and noise do not depend on how the stream is cut into reads; nothing leaks from earlier bytes into the next frame; encode/feed round-trips; responses re-pack to themselves |
 | `virtual_device` | `esp_rom.VirtualDevice.feed` (one device, reset between inputs) | never raises; flash stays 4 MiB; every reply is a well-formed response; a write inside the flash reads back through `SPI_FLASH_MD5` |
 | `io` | `io.loads`, `io.dumps` | only `ValueError` escapes (what `mbse` catches); `dumps` → `loads` → `dumps` is stable |
-| `path` | `io.confine` (what `io.load` and `mbse PATH` read through) | only `ValueError` escapes; an accepted path is absolute, resolved and inside the root (checked by `pathlib`'s `is_relative_to`); a refused one really resolves outside it, through `..`, absolute paths, prefix-sharing siblings and symlinks |
+| `path` | `io.load`'s root check (what `mbse PATH` reads through) | a path resolving anywhere but below the root is refused and never opened, and one below it is never refused (judged by `pathlib`'s `is_relative_to`), across `..`, absolute paths, prefix-sharing siblings and symlinks; only `OSError`/`ValueError` escape |
 
 `expr`, `io`, `path` read the input as UTF-8 text. `esp_image` uses the first byte to pick raw bytes (odd) or a
 structured ELF (even). `slip` uses the first byte to split the input into a stream and the read sizes.

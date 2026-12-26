@@ -122,30 +122,22 @@ class OutsideRootError(ValueError):
     allowed to come from."""
 
 
-def confine(path: str | Path, root: str | Path) -> Path:
-    """``path`` resolved inside ``root``, or `OutsideRootError`.
-
-    A relative path is taken relative to ``root``. Both are resolved first --
-    symlinks followed, ``..`` collapsed -- so neither ``../../etc/passwd`` nor a
-    link that points out of the tree gets past the comparison, which is made
-    on whole path components rather than on string prefixes (``/srv/a`` is
-    not inside ``/srv/ab``).
-    """
-    base = os.path.realpath(root)
-    candidate = os.path.realpath(os.path.join(base, os.fspath(path)))
-    if os.path.commonpath([base, candidate]) != base:
-        raise OutsideRootError(f"{os.fspath(path)!r} is outside {base}")
-    return Path(candidate)
-
-
 def load(path: str | Path, *, root: str | Path | None = None) -> tuple[Model, RequirementSet]:
-    """Reads a model document from a file under ``root``.
+    """Reads a model document from a file below ``root``.
 
     ``root`` defaults to the current directory: the CLI validates documents
-    from the tree it is run in, and a path that climbs out of it is refused
-    with `OutsideRootError` (a ValueError) rather than read.
+    from the tree it is run in. A relative ``path`` is taken relative to
+    ``root``. Both are resolved first -- symlinks followed, ``..`` collapsed --
+    so neither ``../../etc/passwd`` nor a link that points out of the tree
+    gets past the check, and the check is on a whole leading directory, not a
+    string prefix (``/srv/ab/x`` is not below ``/srv/a``). A path that
+    resolves anywhere else is refused with `OutsideRootError` (a ValueError,
+    which is what `mbse` reports) and never opened.
     """
-    target = confine(path, Path.cwd() if root is None else root)
+    base = os.path.realpath(Path.cwd() if root is None else root)
+    target = os.path.realpath(os.path.join(base, os.fspath(path)))
+    if not target.startswith(os.path.join(base, "")):
+        raise OutsideRootError(f"{os.fspath(path)!r} is outside {base}")
     with open(target, encoding="utf-8") as handle:
         return loads(handle.read())
 
